@@ -283,7 +283,7 @@ alert(startmessage) if $silentstart != true
                     if Elten.build_id.to_s!="" and Elten.build_id.to_s!=bid.to_s and build_info.present? and $denyupdate != true
                       Log.info("New update available (BuildID: #{bid.to_s}, Version: #{$update_version_string.to_s})")
 if $portable != 1
-              $scene = Scene_Update_Confirmation.new
+              $scene = Scene_Update_Confirmation.new(at_startup: true)
       return
     else
       alert(p_("Loading", "A new version of the program is available."))
