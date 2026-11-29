@@ -482,7 +482,9 @@ def make_window
   def load_ii
     return if !defined?(EltenAPI::InvisibleInterface) || (EltenAPI::InvisibleInterface.respond_to?(:available?) && !EltenAPI::InvisibleInterface.available?)
     setting_category(p_("Settings", "Invisible interface"))
+    make_setting(p_("Settings", "Enable the Invisible Interface"), :bool, "InvisibleInterface", "Enabled")
             ii={
+            p_("Settings", "Automatic")=>"automatic",
             "ALT+CTRL+WINDOWS"=>"alt_ctrl_windows",
             "ALT+WINDOWS+SHIFT"=>"alt_shift_windows",
             "ALT+CTRL+SHIFT"=>"alt_ctrl_shift",
