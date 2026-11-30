@@ -52,7 +52,7 @@ module EltenAPI
       normalized
     end
 
-    def load_configuration(interactive: true)
+    def load_configuration(interactive: true, apply: false)
         Log.info("Loading configuration")
         migrate_configuration
         LocalConfig.load
@@ -148,6 +148,7 @@ if $rvc==nil
                 end
                 Configuration.enablebraille = load_configuration_boolean("Interface", "EnableBraille", false)
                 Configuration.usevoicedictionary = load_configuration_boolean("Voice", "UseVoiceDictionary", true)
+                voice_changes = SpeechOutput.list.filter_map(&:load_settings)
           Configuration.language = readconfig("Interface", "Language", "")
           if Configuration.language.include?("_")
             Configuration.language.gsub!("_","-")
@@ -209,6 +210,7 @@ use_soundtheme(stheme)
                             SpeechOutput.apply_current_settings if defined?(SpeechOutput)
                           end
       configure_activity_reporting if interactive
+      voice_changes.each(&:call) if apply
     end
 
     def configure_activity_reporting

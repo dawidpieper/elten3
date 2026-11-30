@@ -86,6 +86,7 @@ module EltenAPI
     end
   
       @@current_speechsequence=nil
+      @@sequence_output=nil
       def current_speechsequence
         return @@current_speechsequence
         end
@@ -109,7 +110,7 @@ module EltenAPI
         $speech_wait = false
         speech_wait(defer: false)
       end
-      @@current_speechsequence = nil if break_sequence
+      @@current_speechsequence = @@sequence_output = nil if break_sequence
       $speechid = id || rand(2**32)
       interrupt = stop && !queued
       method = interrupt ? 1 : 0
@@ -150,7 +151,7 @@ if spelling and use_dictionary && Configuration.usevoicedictionary==false
     end
 output=speech_output
 nvda = nvda_output
-if nvda != nil && output == nvda && !nvda.check && spelling && use_dictionary
+if spelling && use_dictionary && output == nvda && !output.spelling_supported?
     text_d = get_character_name(text_d)
     spelling=false
 end
@@ -165,29 +166,34 @@ def speak_sequence(seq, pan: 50, limit: nil)
   seq=limit_speech_sequence(seq, limit)
   if $speech_wait && speech_output_nvda?
     $speech_wait = false
-    speech_wait
+    speech_wait(defer: false)
   end
   $speechid=seq.id if seq.respond_to?(:id)
   output=speech_output
-  nvda = nvda_output
-  if nvda != nil && output == nvda && !nvda.check
-    seq.reset
-    seq.start(pan)
-    output.speak_sequence(seq)
-    @@current_speechsequence=seq
-    return
-  elsif nvda != nil && output == nvda
-    seq.reset
-    seq.start(pan)
-    output.speak_sequence(seq)
-    @@current_speechsequence=seq
-  else
-    seq.reset
-seq.start(pan)
-output.speak_sequence(seq)
-@@current_speechsequence=seq    
+  voice = SpeechOutput.configured_voice
+  seq.reset
+  seq.start(pan)
+  status = output.speak_sequence(seq)
+  @@current_speechsequence = seq
+  indexed = output.indexed_supported?
+  @@sequence_output = indexed && seq.indexed? && status == 0 ? output : nil
+  @@sequence_voice = voice
+  seq unless output == nvda_output && !indexed
 end
+
+def update_speech_sequence
+  seq = @@current_speechsequence
+  output = @@sequence_output
+  return unless seq && output
+  if @@sequence_voice != SpeechOutput.configured_voice
+    @@sequence_output = nil
+    return
   end
+  index, id = output.index
+  return unless index && id == seq.id && @@current_speechsequence.equal?(seq)
+  seq.execute(index) { @@current_speechsequence.equal?(seq) && @@sequence_voice == SpeechOutput.configured_voice }
+  @@sequence_output = nil if seq.finished? && @@current_speechsequence.equal?(seq)
+end
 
                              def speech_getindex
                                speech_output.index
@@ -211,7 +217,7 @@ end
   def speech_stop(audio=true)
     Programs.emit_event(:speech_stop)
         $speech_wait=false
-    @@current_speechsequence=nil
+    @@current_speechsequence = @@sequence_output = nil
       speech_output.stop
   
   end
@@ -222,6 +228,7 @@ end
       while (active = output.speech_wait_status)
         loop_update(false)
       end
+      update_speech_sequence if active == false
       $speech_wait = true if defer && active.nil?
       nil
     end
@@ -498,7 +505,6 @@ class SpeechSequence
     return self if max_chars<=0
     remaining=max_chars
     limited_commands=[]
-    changed=false
     @commands.each do |command|
       text=command.to_s
       length=text.length
@@ -511,29 +517,33 @@ class SpeechSequence
         remaining-=length
       else
         limited_commands.push(text[0...remaining]) if remaining>0
-        changed=true
-        remaining=0
-        break
+        return SpeechSequence.new(limited_commands)
       end
     end
-    changed=true if limited_commands.size!=@commands.size
-    changed ? SpeechSequence.new(limited_commands) : self
+    self
+  end
+
+  def finished?
+    @lastindex >= @indexes.size
   end
 
   def execute(index, pos=nil)
-    sleep(0.01) while @running
-    @running=true
-    index=index.to_i
-    (@lastindex+1..index).each do |i|
-      (@indexed_commands[i]||[]).each do |command|
-        command.execute(pos||@pos||50)
+    target = [index.to_i, @indexes.size].min
+    return if @running || target <= @lastindex
+    @running = true
+    begin
+      (@lastindex + 1..target).each do |i|
+        @lastindex = i
+        (@indexed_commands[i] || []).each do |command|
+          return if block_given? && !yield
+          command.execute(pos || @pos)
+          return if @lastindex != i
+        end
       end
+    ensure
+      @running = false
     end
-    @running=false
-    @lastindex=index
-  ensure
-    @running=false
-    end
+  end
 
     def run
       speak_sequence(self)

@@ -163,7 +163,6 @@ configure_activity_reporting
 if defined?(NVDA)
   Log.info("Initializing NVDA Support")
   NVDA.init
-  loop_update while !NVDA.waiting?
 end
 EltenAPI::InvisibleInterface.reset_for_loading if defined?(EltenAPI::InvisibleInterface) && EltenAPI::InvisibleInterface.respond_to?(:reset_for_loading)
 Log.info("Connecting to Elten server")
@@ -225,32 +224,7 @@ end
   else
       delay(1)
       end
-v=45
-if nvda_running && defined?(NVDA) && (!NVDA.check || NVDA.getversion!=v)
-  if !NVDA.check
-  str=p_("Loading", "Elten has detected that you are using NVDA. To support some features of this screen reader, the Elten add-on for NVDA must be installed. Do you want to install it now?")
-elsif NVDA.getversion!=v
-  str=p_("Loading", "A new version of the Elten add-on for NVDA is available. The version you are using is no longer supported by this Elten release and may cause errors. Do you want to update it now?")
-    end
-  addon_path=EltenPath.join(File.dirname($path), "data", "elten.nvda-addon")
-  if FileTest.exists?(addon_path)
-    confirm(str) do
-      next unless NVDA.install_addon(addon_path)
-      NVDA.destroy
-      t = Time.now.to_f
-      waiting do
-        loop_update while Time.now.to_f - t < 30 && NVDA.controller_running?
-        delay(1)
-        loop_update while Time.now.to_f - t < 30 && !NVDA.controller_running?
-        loop_update while Time.now.to_f - t < 30 && FileTest.exists?(EltenPath.join(Dirs.temp, "nvda.pipe"))
-        NVDA.init
-        delay(1)
-      end
-    end
-  else
-    alert(p_("Loading", "The Elten add-on for NVDA is not available in this build. Install or update it manually to enable full NVDA integration."))
-  end
-end
+NVDA.check_addon_installation if defined?(NVDA)
 Log.info("NVDA Version: "+NVDA.getnvdaversion.to_s) if defined?(NVDA) && NVDA.check
 10.times {
 Log.info("Veryfying server key...")
