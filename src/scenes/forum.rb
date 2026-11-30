@@ -988,7 +988,7 @@ return result
       g = @sgroups[@grpsel.index - @grpheadindex]
       copy_forum_url_option(menu, "group", g.id)
       menu.option(p_("Forum", "Show all threads"), nil, :shift_enter) {
-      groupopen(@grpsel.index, type, true)
+        groupopen(@grpsel.index, type, true, announce_header: false)
       }
       featured_threads = featured_threads_for(g, @threads)
       if featured_threads.any?
