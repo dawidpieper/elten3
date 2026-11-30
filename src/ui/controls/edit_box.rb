@@ -83,16 +83,15 @@ end
           @audioplayer.pause
         end
         return
-      elsif @audioplayer!=nil and @audioplayed==false
-      if speech_output_nvda? or !speech_actived
-        if Configuration.autoplay==:always || (Configuration.autoplay==:without_transcription && (@flags&Flags::Transcripted)==0)
-        Programs.emit_event(:player_play)
-      dialog_mute
-      @audioplayer.play
-      @audioplayed=true
-      end
-    end
+      elsif @audioplayer && @audioplayed == false
+        autoplay = Configuration.autoplay == :always || (Configuration.autoplay == :without_transcription && (@flags & Flags::Transcripted).zero?)
+        if autoplay && !speech_output.speech_wait_status
+          Programs.emit_event(:player_play)
+          dialog_mute
+          @audioplayer.play
+          @audioplayed = true
         end
+      end
       if @audioplayer!=nil && !@audioplayer.paused? && @audioplayer.completed == false
           @audioplayer.update
           return

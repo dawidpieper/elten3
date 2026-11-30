@@ -45,6 +45,7 @@ class NVDA < SpeechOutput
     end
 
     CONTROLLER = interface("dff50b99-f7fd-4ca7-a82c-daeb3e025295")
+    CONTROLLER3 = interface("019e4216-a9a1-7540-a217-e1a2d2793025")
     CONTROLLER_INTERNAL = interface("b8934cdf-d229-40f0-a082-0f60d39f44d7")
     ERROR_INVALID_PARAMETER = 87
     RPC_S_INVALID_BINDING = 1702
@@ -57,6 +58,12 @@ class NVDA < SpeechOutput
       def speak(text) = call(CONTROLLER, 1, wide_string(text))
       def stop = call(CONTROLLER, 2)
       def install_addon(path) = call(CONTROLLER_INTERNAL, 10, wide_string(path))
+
+      def speaking?
+        speaking = nil
+        call(CONTROLLER3, 0, out_size: 4) { |buffer| speaking = !buffer[0].zero? }
+        speaking
+      end
 
       private
 
@@ -81,7 +88,7 @@ class NVDA < SpeechOutput
         "ncalrpc:[NvdaCtlr.#{session.unpack1("V")}.#{name}]\0".encode("UTF-16LE")
       end
 
-      def call(interface, procedure, payload = "")
+      def call(interface, procedure, payload = "", out_size: 0)
         return ERROR_INVALID_PARAMETER if payload.bytesize > 0xffff_ffff
         address = endpoint
         return RPC_S_INVALID_BINDING unless address
@@ -98,14 +105,20 @@ class NVDA < SpeechOutput
           message.bufferLength = payload.bytesize
           status = I_RpcGetBuffer(message)
           return status unless status.zero?
+          buffer_owned = true
           begin
             message.buffer[0, payload.bytesize] = payload unless payload.empty?
+            message.bufferLength = payload.bytesize
+            buffer_owned = false
             status = I_RpcSendReceive(message)
             return status unless status.zero?
-            return RPC_X_BAD_STUB_DATA if message.bufferLength < 4
-            message.buffer[0, 4].unpack1("l<")
+            buffer_owned = true
+            return RPC_X_BAD_STUB_DATA if message.bufferLength < out_size + 4
+            result = message.buffer[out_size, 4].unpack1("l<")
+            yield message.buffer if result.zero? && block_given?
+            result
           ensure
-            I_RpcFreeBuffer(message)
+            I_RpcFreeBuffer(message) if buffer_owned
           end
         ensure
           RpcBindingFree(handle)
@@ -138,7 +151,9 @@ class NVDA < SpeechOutput
   ReadFile = Fiddle::Function.new(KERNEL32["ReadFile"], [F_HANDLE, F_PTR, F_INT, F_PTR, F_PTR], F_INT, FIDDLE_ABI)
   GetCurrentProcessId = Fiddle::Function.new(KERNEL32["GetCurrentProcessId"], [], F_INT, FIDDLE_ABI)
   PIPE_POLL_INTERVAL = 0.025
+  SPEECH_START_GRACE = 0.25
   MAX_UNACKNOWLEDGED = 10
+  @controller_mutex = Mutex.new
   @write_mutex = Mutex.new
   @write_ready = ConditionVariable.new
   @lifecycle_mutex = Mutex.new
@@ -161,6 +176,7 @@ class NVDA < SpeechOutput
       @gestures = []
       @checktime = 0
       @cbckindexing = false
+      @addon_reports_speech = false
       @index = nil
       @indid = nil
       @iswaiting = true
@@ -333,7 +349,10 @@ SetSecurityDescriptorDacl.call(sd, 1, acl, 0)
         @index = last["index"]
         @indid = last["indid"]
       when 4
-        write({ "ac" => "init", "pid" => pid }, nil, true) if status["statuses"].include?("connected")
+        if status["statuses"].include?("connected")
+          @addon_reports_speech = status["statuses"].include?("isspeaking")
+          write({ "ac" => "init", "pid" => pid }, nil, true)
+        end
         @cbckindexing = true if status["statuses"].include?("cbckindexing")
       end
     end
@@ -523,8 +542,10 @@ end
             end
     def stop
       unless check
-        return 1 unless controller_running?
-        return RPC.stop
+        return @controller_mutex.synchronize do
+          @controller_speech_deadline = nil
+          controller_running? ? RPC.stop : 1
+        end
       end
       return if @stopped
       @index = @indid = nil
@@ -662,6 +683,26 @@ end
       RPC.running?
     end
 
+    def speaking?
+      (check ? addon_speaking? : RPC.speaking?) == true
+    end
+
+    def speech_wait_status
+      return addon_speaking? if check
+      @controller_mutex.synchronize do
+        speaking = RPC.speaking?
+        if speaking == false && @controller_speech_deadline
+          return true if Process.clock_gettime(Process::CLOCK_MONOTONIC) < @controller_speech_deadline
+        end
+        @controller_speech_deadline = nil
+        speaking
+      end
+    end
+
+    private def addon_speaking?
+      write({ "ac" => "isspeaking" })&.fetch("speaking", nil) if @addon_reports_speech
+    end
+
     def install_addon(path)
       !path.to_s.empty? && RPC.install_addon(path).zero?
     rescue StandardError
@@ -699,7 +740,11 @@ end
         return 0
       end
       return 1 unless controller_running?
-      RPC.speak(text)
+      @controller_mutex.synchronize do
+        status = RPC.speak(text)
+        @controller_speech_deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + SPEECH_START_GRACE if status.zero?
+        status
+      end
     rescue Exception
       1
     end

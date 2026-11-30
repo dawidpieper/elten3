@@ -102,23 +102,19 @@ module EltenAPI
     def speak(text, stop: true, use_dictionary: true, id: nil, break_sequence: true, pan: 50, limit: nil)
       if text.is_a?(SpeechSequence)
         return speak_sequence(text, pan: pan, limit: limit)
-        end
-      Programs.emit_event(:speech_speak)
-      if break_sequence
-        @@current_speechsequence=nil
       end
-      id=rand(2**32) if id==nil
-      $speechid=id
-      swait=false
-      method=stop ? 1 : 0
-                  if $speech_wait==true
-      method=0
-      $speech_wait=false
-      swait=true
-      speech_wait if !speech_output_nvda?
-    end
-            output=speech_output
-            output.set_paused(false) if text!=nil and text!="" and method!=0 and output.pause_supported?
+      Programs.emit_event(:speech_speak)
+      queued = $speech_wait == true
+      if queued
+        $speech_wait = false
+        speech_wait(defer: false)
+      end
+      @@current_speechsequence = nil if break_sequence
+      $speechid = id || rand(2**32)
+      interrupt = stop && !queued
+      method = interrupt ? 1 : 0
+      output = speech_output
+      output.set_paused(false) if text!=nil and text!="" and method!=0 and output.pause_supported?
   text = text.to_s.dup
   text.force_encoding(Encoding::UTF_8) if text.encoding != Encoding::UTF_8
   text = text.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
@@ -158,7 +154,7 @@ if nvda != nil && output == nvda && !nvda.check && spelling && use_dictionary
     text_d = get_character_name(text_d)
     spelling=false
 end
-output.speak_text(text_d, method: method, spelling: spelling, interrupt: stop && !swait, pitch: Configuration.voicepitch)
+output.speak_text(text_d, method: method, spelling: spelling, interrupt: interrupt, pitch: Configuration.voicepitch)
 $speech_lasttext = text_d
 end
 text_d = text if text_d == nil
@@ -167,6 +163,10 @@ end
 
 def speak_sequence(seq, pan: 50, limit: nil)
   seq=limit_speech_sequence(seq, limit)
+  if $speech_wait && speech_output_nvda?
+    $speech_wait = false
+    speech_wait
+  end
   $speechid=seq.id if seq.respond_to?(:id)
   output=speech_output
   nvda = nvda_output
@@ -204,12 +204,8 @@ end
 #
 # @return [Boolean] if the speech is ued, returns true, otherwise the return value is false
 def speech_actived(ignoreaudio=false)
-          if !speech_output.speaking?
-    return(false)
-  else
-    return(true)
-  end
-  end
+  !!speech_output.speaking?
+end
 
   # Stops the speech
   def speech_stop(audio=true)
@@ -221,16 +217,14 @@ def speech_actived(ignoreaudio=false)
   end
   
   # Waits for a speech to finish reading of the previous message
-      def speech_wait
-        if !speech_output_nvda?
-    while speech_actived == true
-loop_update(false)
-end
-else
-  $speech_wait = true
-  end
-  return
-end
+    def speech_wait(defer: true)
+      output = speech_output
+      while (active = output.speech_wait_status)
+        loop_update(false)
+      end
+      $speech_wait = true if defer && active.nil?
+      nil
+    end
 
 # Returns the character dictionary name
 #

@@ -26,6 +26,12 @@ import buildVersion
 import types
 import re
 
+connectionStatuses = ["connected"]
+if is_python_3_or_above:
+	connectionStatuses.append("cbckindexing")
+if callable(getattr(speech, "isSpeaking", None)):
+	connectionStatuses.append("isspeaking")
+
 stopThreads=False
 eltenindex=None
 eltenindexid=None
@@ -117,8 +123,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 							eltenpipein=open("\\\\.\\pipe\\"+nvdapipeid+"out", 'rb', 0)
 							eltenpipeout=open("\\\\.\\pipe\\"+nvdapipeid+"in", 'wb', 0)
 							eltenpipest=open("\\\\.\\pipe\\"+nvdapipeid+"st", 'wb', 0)
-							eltenqueue['statuses'].append("connected")
-							if(is_python_3_or_above): 							eltenqueue['statuses'].append("cbckindexing")
+							eltenqueue['statuses'].extend(connectionStatuses)
 						except:
 							log.exception("Elten pipe")
 							wrongpipeid=pipeid
@@ -186,7 +191,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 					lastSend=time.time()
 				if(eltenpipest!=None and eltenpipest!=-1 and len(eltenqueue['statuses'])>0):
 					r=eltenqueue['statuses'][:]
-					eltenqueue['statuses']=[]
+					del eltenqueue['statuses'][:len(r)]
 					j={'msgtype':4, 'statuses':r}
 					w=json.dumps(j)+"\n"
 					if(is_python_3_or_above): w=w.encode("utf-8")
@@ -333,8 +338,13 @@ def elten_command(ac):
 				reg.update()
 			eltenbraille.update()
 			braille.handler.update()
+		if ac['ac'] == 'isspeaking' and 'isspeaking' in connectionStatuses:
+			done = threading.Event()
+			queueHandler.queueFunction(queueHandler.eventQueue, done.set, _immediate=True)
+			if done.wait(0.5):
+				return {'speaking': speech.isSpeaking()}
 		if(ac['ac']=='getversion'):
-			return {'version': 44}
+			return {'version': 45}
 		if(ac['ac']=='getnvdaversion'):
 			return {'version': buildVersion.version}
 		if(ac['ac']=='getindex'):

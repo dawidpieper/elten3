@@ -200,6 +200,10 @@ class SpeechOutput
       false
     end
 
+    def speech_wait_status
+      !!speaking?
+    end
+
     def stop
       1
     end
