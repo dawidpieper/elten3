@@ -234,21 +234,19 @@ elsif NVDA.getversion!=v
     end
   addon_path=EltenPath.join(File.dirname($path), "data", "elten.nvda-addon")
   if FileTest.exists?(addon_path)
-    suc=false
-confirm(str) {
-suc=true
-  NVDA.install_addon(addon_path)
-     NVDA.destroy
-   t=Time.now.to_f
- waiting {
- loop_update while Time.now.to_f-t<30 and NVDA.controller_running?
- delay(1)
- loop_update while Time.now.to_f-t<30 and !NVDA.controller_running?
-  loop_update while Time.now.to_f-t<30 and FileTest.exists?(EltenPath.join(Dirs.temp, "nvda.pipe"))
-  NVDA.init
-  delay(1)
-  }
- }
+    confirm(str) do
+      next unless NVDA.install_addon(addon_path)
+      NVDA.destroy
+      t = Time.now.to_f
+      waiting do
+        loop_update while Time.now.to_f - t < 30 && NVDA.controller_running?
+        delay(1)
+        loop_update while Time.now.to_f - t < 30 && !NVDA.controller_running?
+        loop_update while Time.now.to_f - t < 30 && FileTest.exists?(EltenPath.join(Dirs.temp, "nvda.pipe"))
+        NVDA.init
+        delay(1)
+      end
+    end
   else
     alert(p_("Loading", "The Elten add-on for NVDA is not available in this build. Install or update it manually to enable full NVDA integration."))
   end

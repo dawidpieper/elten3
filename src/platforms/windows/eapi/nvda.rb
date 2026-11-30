@@ -4,7 +4,117 @@
 # Elten is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details. 
 # You should have received a copy of the GNU General Public License along with Elten. If not, see <https://www.gnu.org/licenses/>. 
 
+require "fiddle/import"
+
 class NVDA < SpeechOutput
+  module RPC
+    extend Fiddle::Importer
+    dlload "rpcrt4.dll", "user32.dll", "kernel32.dll"
+    extern "unsigned long RpcBindingFromStringBindingW(void*, void*)", :stdcall
+    extern "unsigned long RpcBindingFree(void*)", :stdcall
+    extern "unsigned long I_RpcGetBuffer(void*)", :stdcall
+    extern "unsigned long I_RpcSendReceive(void*)", :stdcall
+    extern "unsigned long I_RpcFreeBuffer(void*)", :stdcall
+    extern "unsigned long UuidFromStringA(void*, void*)", :stdcall
+    extern "int ProcessIdToSessionId(unsigned long, void*)", :stdcall
+    extern "unsigned long GetCurrentThreadId()", :stdcall
+    extern "void* GetThreadDesktop(unsigned long)", :stdcall
+    extern "int GetUserObjectInformationW(void*, int, void*, unsigned long, void*)", :stdcall
+
+    ClientInterface = struct([
+      "unsigned int length", "unsigned char uuid[16]", "unsigned short major", "unsigned short minor",
+      "unsigned char syntax[16]", "unsigned short syntaxMajor", "unsigned short syntaxMinor",
+      "void* dispatchTable", "unsigned int endpointCount", "void* endpoints", "void* reserved",
+      "void* interpreterInfo", "unsigned int flags"
+    ])
+    Message = struct([
+      "void* handle", "unsigned long dataRepresentation", "void* buffer", "unsigned int bufferLength",
+      "unsigned int procedure", "void* transferSyntax", "void* interfaceInfo", "void* runtime",
+      "void* manager", "void* importContext", "unsigned long flags"
+    ])
+
+    def self.interface(uuid)
+      descriptor = ClientInterface.malloc(Fiddle::RUBY_FREE)
+      descriptor.to_ptr[0, ClientInterface.size] = "\0" * ClientInterface.size
+      descriptor.length = ClientInterface.size
+      descriptor.major = 1
+      descriptor.syntaxMajor = 2
+      UuidFromStringA(uuid, descriptor.to_ptr + ClientInterface.offsetof("uuid"))
+      UuidFromStringA("8a885d04-1ceb-11c9-9fe8-08002b104860", descriptor.to_ptr + ClientInterface.offsetof("syntax"))
+      descriptor
+    end
+
+    CONTROLLER = interface("dff50b99-f7fd-4ca7-a82c-daeb3e025295")
+    CONTROLLER_INTERNAL = interface("b8934cdf-d229-40f0-a082-0f60d39f44d7")
+    ERROR_INVALID_PARAMETER = 87
+    RPC_S_INVALID_BINDING = 1702
+    RPC_X_BAD_STUB_DATA = 1783
+    NDR_LITTLE_ENDIAN = 0x10
+    UTF16_NUL = "\0".encode("UTF-16LE").freeze
+
+    class << self
+      def running? = call(CONTROLLER, 0).zero?
+      def speak(text) = call(CONTROLLER, 1, wide_string(text))
+      def stop = call(CONTROLLER, 2)
+      def install_addon(path) = call(CONTROLLER_INTERNAL, 10, wide_string(path))
+
+      private
+
+      def wide_string(text)
+        wide = text.to_s.encode("UTF-16LE", invalid: :replace, undef: :replace).partition(UTF16_NUL).first
+        units = wide.bytesize / 2 + 1
+        [units, 0, units].pack("V3") + wide.b + UTF16_NUL.b
+      end
+
+      def endpoint
+        session = [0].pack("V")
+        return if ProcessIdToSessionId(Process.pid, session).zero?
+        desktop = GetThreadDesktop(GetCurrentThreadId())
+        return if desktop.null?
+        bytes = [0].pack("V")
+        GetUserObjectInformationW(desktop, 2, nil, 0, bytes)
+        size = bytes.unpack1("V")
+        return if size < 2
+        name = "\0".b * size
+        return if GetUserObjectInformationW(desktop, 2, name, size, bytes).zero?
+        name = name.byteslice(0, size - 2).force_encoding("UTF-16LE").encode("UTF-8")
+        "ncalrpc:[NvdaCtlr.#{session.unpack1("V")}.#{name}]\0".encode("UTF-16LE")
+      end
+
+      def call(interface, procedure, payload = "")
+        return ERROR_INVALID_PARAMETER if payload.bytesize > 0xffff_ffff
+        address = endpoint
+        return RPC_S_INVALID_BINDING unless address
+        handle = [0].pack("J")
+        status = RpcBindingFromStringBindingW(address, handle)
+        return status unless status.zero?
+        begin
+          message = Message.malloc(Fiddle::RUBY_FREE)
+          message.to_ptr[0, Message.size] = "\0" * Message.size
+          message.handle = handle.unpack1("J")
+          message.interfaceInfo = interface.to_ptr
+          message.dataRepresentation = NDR_LITTLE_ENDIAN
+          message.procedure = procedure
+          message.bufferLength = payload.bytesize
+          status = I_RpcGetBuffer(message)
+          return status unless status.zero?
+          begin
+            message.buffer[0, payload.bytesize] = payload unless payload.empty?
+            status = I_RpcSendReceive(message)
+            return status unless status.zero?
+            return RPC_X_BAD_STUB_DATA if message.bufferLength < 4
+            message.buffer[0, 4].unpack1("l<")
+          ensure
+            I_RpcFreeBuffer(message)
+          end
+        ensure
+          RpcBindingFree(handle)
+        end
+      end
+    end
+  end
+  private_constant :RPC
+
   FIDDLE_ABI = defined?(Fiddle::Function::STDCALL) ? Fiddle::Function::STDCALL : Fiddle::Function::DEFAULT
   F_INT = Fiddle::TYPE_INT
   F_HANDLE = Fiddle::SIZEOF_VOIDP == 8 ? Fiddle::TYPE_LONG_LONG : Fiddle::TYPE_INT
@@ -411,17 +521,16 @@ end
           def sleepmode=(st)
                         write({'ac'=>'sleepmode', 'st'=>st})
             end
-          def stop
-            if !check
-              return 1 if !remote_running?
-              return remote_cancel_speech.call
-            end
-            return if @stopped==true
-            @index=nil
-            @indid=nil
-            @stopped=true
-                                                            write({'ac'=>'stop'},nil,true)!=nil
-                                    end
+    def stop
+      unless check
+        return 1 unless controller_running?
+        return RPC.stop
+      end
+      return if @stopped
+      @index = @indid = nil
+      @stopped = true
+      !write({ "ac" => "stop" }, nil, true).nil?
+    end
         def avail
           dtotal = [0].pack("I")
           PeekNamedPipe.call(@pipein, nil, 0, nil, dtotal, nil)
@@ -546,17 +655,16 @@ end
     end
 
     def usable?
-      check || remote_running?
+      check || controller_running?
     end
 
     def controller_running?
-      remote_running?
+      RPC.running?
     end
 
     def install_addon(path)
-      return false if path.to_s == ""
-      remote_install_addon.call(wide(path)) == 0
-    rescue Exception
+      !path.to_s.empty? && RPC.install_addon(path).zero?
+    rescue StandardError
       false
     end
 
@@ -590,8 +698,8 @@ end
         end
         return 0
       end
-      return 1 if !remote_running?
-      remote_speak_text.call(wide(text), method.to_i)
+      return 1 unless controller_running?
+      RPC.speak(text)
     rescue Exception
       1
     end
@@ -618,38 +726,6 @@ end
       getindex(true)
     rescue Exception
       [nil, nil]
-    end
-
-    private
-
-    def remote_handle
-      @remote_handle ||= Fiddle.dlopen(EltenRuntimePaths.find_library("nvdaHelperRemote"))
-    end
-
-    def remote_test_running
-      @remote_test_running ||= Fiddle::Function.new(remote_handle["nvdaController_testIfRunning"], [], F_INT, FIDDLE_ABI)
-    end
-
-    def remote_speak_text
-      @remote_speak_text ||= Fiddle::Function.new(remote_handle["nvdaController_speakText"], [F_PTR, F_INT], F_INT, FIDDLE_ABI)
-    end
-
-    def remote_cancel_speech
-      @remote_cancel_speech ||= Fiddle::Function.new(remote_handle["nvdaController_cancelSpeech"], [], F_INT, FIDDLE_ABI)
-    end
-
-    def remote_install_addon
-      @remote_install_addon ||= Fiddle::Function.new(remote_handle["nvdaControllerInternal_installAddonPackageFromPath"], [F_PTR], F_INT, FIDDLE_ABI)
-    end
-
-    def remote_running?
-      remote_test_running.call == 0
-    rescue Exception
-      false
-    end
-
-    def wide(text)
-      (text.to_s.encode("UTF-16LE", invalid: :replace, undef: :replace) + [0].pack("S").force_encoding("UTF-16LE")).b
     end
   end
 end
