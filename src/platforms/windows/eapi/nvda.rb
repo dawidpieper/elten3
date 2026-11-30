@@ -158,6 +158,7 @@ class NVDA < SpeechOutput
   @write_ready = ConditionVariable.new
   @lifecycle_mutex = Mutex.new
   @writes = []
+  @addon_layers = %w[gestures typingecho]
   @queued_stops = 0
   @reads = {}
 
@@ -177,6 +178,7 @@ class NVDA < SpeechOutput
       @checktime = 0
       @cbckindexing = false
       @addon_reports_speech = false
+      @layer_support = nil
       @index = nil
       @indid = nil
       @iswaiting = true
@@ -252,6 +254,7 @@ SetSecurityDescriptorDacl.call(sd, 1, acl, 0)
             break
           end
 
+          @write_mutex.synchronize { sync_output_layers } if @layer_support
           @iswaiting = false if @iswaiting && now - @starttime > 1
           if (size = avail) > 0
             each_pipe_message(replies, read(size)) do |reply|
@@ -266,7 +269,7 @@ SetSecurityDescriptorDacl.call(sd, 1, acl, 0)
           sent_since_poll = false
         end
 
-        while !write_failed && @in_flight.size < MAX_UNACKNOWLEDGED && @exiting != :close
+        while !@layer_support.nil? && !write_failed && @in_flight.size < MAX_UNACKNOWLEDGED && @exiting != :close
           command = partially_written ? frame_command : next_pipe_write
           break unless command
           unless frame_command.equal?(command)
@@ -295,7 +298,7 @@ SetSecurityDescriptorDacl.call(sd, 1, acl, 0)
           if !@writes.empty? && @in_flight.size == MAX_UNACKNOWLEDGED && sent_since_poll
             # Check for ACKs once on filling the window. An unanswered poll waits normally.
             next_poll = 0
-          elsif !@exiting && (@writes.empty? || write_failed || @in_flight.size == MAX_UNACKNOWLEDGED)
+          elsif !@exiting && (@layer_support.nil? || @writes.empty? || write_failed || @in_flight.size == MAX_UNACKNOWLEDGED)
             remaining = next_poll - Process.clock_gettime(Process::CLOCK_MONOTONIC)
             @write_ready.wait(@write_mutex, remaining) if remaining > 0
           end
@@ -343,18 +346,61 @@ SetSecurityDescriptorDacl.call(sd, 1, acl, 0)
       when 1
         acknowledge(status["id"])
       when 2
-        @gestures.concat(status["gestures"])
+        @gestures.concat(status["gestures"]) if !@layer_support || @addon_layers.include?("gestures")
       when 3
+        return if @layer_support && !@addon_layers.include?("speech")
         last = status["indexes"].last
         @index = last["index"]
         @indid = last["indid"]
       when 4
         if status["statuses"].include?("connected")
           @addon_reports_speech = status["statuses"].include?("isspeaking")
-          write({ "ac" => "init", "pid" => pid }, nil, true)
+          @write_mutex.synchronize do
+            sync_output_layers if status["statuses"].include?("layers")
+            @layer_support = status["statuses"].include?("layers")
+            init = { "ac" => "init", "pid" => pid }
+            init["layers"] = @addon_layers if @layer_support
+            enqueue_write(init, true)
+          end
         end
         @cbckindexing = true if status["statuses"].include?("cbckindexing")
       end
+    end
+
+    def addon_layers=(layers)
+      @write_mutex.synchronize do
+        @layer_voice = Configuration.voice.to_s
+        @layer_braille = !!Configuration.enablebraille
+        update_layers(layers)
+      end
+    end
+
+    private def sync_output_layers
+      voice = Configuration.voice.to_s
+      braille = !!Configuration.enablebraille
+      return if @layer_voice == voice && @layer_braille == braille
+      layers = @addon_layers.dup
+      if @layer_voice != voice
+        layers.delete("speech")
+        default_voice = voice.empty? || voice == "?"
+        layers << "speech" if voice == "NVDA" || (default_voice && SpeechOutput.default_output == self)
+        @layer_voice = voice
+      end
+      if @layer_braille != braille
+        layers.delete("braille")
+        layers << "braille" if braille
+        @layer_braille = braille
+      end
+      update_layers(layers)
+    end
+
+    private def update_layers(layers)
+      return if @addon_layers.sort == layers.sort
+      @addon_layers = layers.dup.freeze
+      @index = @indid = nil unless layers.include?("speech")
+      @gestures&.clear unless layers.include?("gestures")
+      @oldbraille = @oldrawbraille = nil unless layers.include?("braille")
+      enqueue_write({ "ac" => "layers", "layers" => @addon_layers }, true) if @layer_support
     end
 
     def initialized?
@@ -575,14 +621,8 @@ end
       end
 
       @write_mutex.synchronize do
-        ac["tp"] = 1
-        ac["id"] ||= @@lastid + 1
-        @@lastid = ac["id"]
-        ac["async"] = true if async
-        wake_sender = @writes.empty?
-        @writes << ac
-        @queued_stops += 1 if ac["ac"] == "stop"
-        @write_ready.signal if wake_sender
+        sync_output_layers if @layer_support
+        enqueue_write(ac, async)
       end
       return if async
 
@@ -595,6 +635,17 @@ end
       reply = @reads.delete(ac["id"])
       Log.warning("NVDA is not responding...") unless reply
       reply
+    end
+
+    private def enqueue_write(ac, async)
+      ac["tp"] = 1
+      ac["id"] ||= @@lastid + 1
+      @@lastid = ac["id"]
+      ac["async"] = true if async
+      wake_sender = @writes.empty?
+      ac["ac"] == "init" ? @writes.unshift(ac) : @writes.push(ac)
+      @queued_stops += 1 if ac["ac"] == "stop"
+      @write_ready.signal if wake_sender
     end
 
             def availst
@@ -637,6 +688,10 @@ end
     private def close_pipes
       return unless @initialized
       stop_pipe_worker
+      @write_mutex.synchronize do
+        @layer_support = nil
+        @writes.delete_if { |command| %w[init layers].include?(command["ac"]) }
+      end
       @pipethread = nil
       pipefile = EltenPath.join(Dirs.temp, "nvda.pipe")
       File.delete(pipefile) if File.exist?(pipefile)
