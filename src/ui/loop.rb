@@ -321,6 +321,8 @@ end
       $errcou=nil
           end
       update_speech_sequence
+      update_notification_speech
+      SpeechOutput.outputs.each(&:update_braille_timeout)
       if $totray==true
         $totray=false
   if tray_supported?

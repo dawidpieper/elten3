@@ -169,6 +169,17 @@ class SpeechOutput
       false
     end
 
+    def set_braille_timeout(seconds)
+      @braille_deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
+    end
+
+    def update_braille_timeout
+      return unless @braille_deadline && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= @braille_deadline
+
+      @braille_deadline = nil
+      restore_braille
+    end
+
     def voice_dictionary_supported?
       true
     end
@@ -211,6 +222,10 @@ class SpeechOutput
 
     def speech_wait_status
       !!speaking?
+    end
+
+    def poll_speech_wait_status
+      speech_wait_status
     end
 
     def stop

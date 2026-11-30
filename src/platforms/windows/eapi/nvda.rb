@@ -645,7 +645,7 @@ SetSecurityDescriptorDacl.call(sd, 1, acl, 0)
       @addon_layers = layers.dup.freeze
       @index = @indid = nil unless layers.include?("speech")
       @gestures&.clear unless layers.include?("gestures")
-      @oldbraille = @oldrawbraille = nil unless layers.include?("braille")
+      @oldbraille = @oldrawpos = @oldrawcursor = @braille_deadline = nil unless layers.include?("braille")
       enqueue_write({ "ac" => "layers", "layers" => @addon_layers }, true) if @layer_support
     end
 
@@ -653,79 +653,59 @@ SetSecurityDescriptorDacl.call(sd, 1, acl, 0)
               @initialized==true
             end
     def braille(text, pos=nil, push=false, type=0, index=nil, cursor=nil)
-      return if Configuration.enablebraille==false
-                        text=text+""
-                        realtext=""
-                        @oldbraille="" if @oldbraille==nil
-                                                                        case type
-                        when -1
-                          return if index>=@oldbraille.length
-                                                    indexb=index
-                          realtext=@oldbraille[0...index].to_s+@oldbraille[(indexb+1)..-1].to_s
-                                                    index=realtext[0...index].length
-                          @oldrawbraille=""
-                                                when 1
-                                                  return if index>@oldbraille.length
-                                                                                                    realtext=@oldbraille[0...index].to_s+text+@oldbraille[index..-1].to_s
-                          index=realtext[0...index].length
-                          @oldrawbraille=""
-                          when 0
-            if @oldrawbraille!=text or @oldrawpos!=pos or push
-        @oldrawbraille=text
-        @oldrawpos=pos
+      return if Configuration.enablebraille == false
+      previous = @oldbraille || ""
+      case type
+      when -1
+        return if index >= previous.length
+        current = previous.dup
+        current.slice!(index)
+      when 1
+        return if index > previous.length
+        current = previous.dup.insert(index, text)
       else
-        return
+        return if !push && text == @oldbraille && pos == @oldrawpos && cursor == @oldrawcursor
+        current = text.dup
       end
-                                                                                                                                                                              realtext=text
-                                                                                                                                                  end
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         if pos!=nil
-                          pos=realtext[0...pos].length+1
-                          pos=0 if pos<0
-                          pos=realtext.length-1 if pos>=realtext.length
-                        else
-                          pos=0
-                        end
-                        if cursor!=nil
-                          cursor=realtext[0...cursor].length
-                        end
-                                                                                                                                                  if @oldbraille!=realtext or push
-        @oldpos=pos
-        @oldcursor=cursor
-                              ac={'ac'=>'braille', 'text'=>text}
-      ac['pos']=pos if pos!=nil
-      ac['cursor']=cursor
-      ac['index']=index if index!=nil
-      ac['type']=type if type!=nil
-      if realtext==""
-        ac['type']=0
-        ac['text']=""
-        ac['pos']=0
+
+      @oldrawpos, @oldrawcursor = pos, cursor
+      pos = pos.nil? || current.empty? ? 0 : (current[0...pos].length + 1).clamp(0, current.length - 1)
+      cursor = current[0...cursor].length unless cursor.nil?
+      changed = current != previous || push
+      return unless changed || pos != @oldpos || cursor != @oldcursor
+
+      @oldbraille, @oldpos, @oldcursor = current, pos, cursor
+      if @braille_deadline
+        return unless @braille_dismissible
+        @braille_deadline = nil
+        return restore_braille
       end
-      write(ac,nil,true) if @braille_alert==nil
-      @oldbraille=realtext
-    elsif (pos!=nil and @oldpos!=pos) or @oldcursor!=cursor
-                        @oldpos=pos
-                        @oldcursor=cursor
-      write({'ac'=>'braillepos', 'pos'=>pos,'cursor'=>cursor},nil,true) if @braille_alert==nil
+      return restore_braille if current.empty?
+
+      if changed
+        message = { "ac" => "braille", "text" => text, "type" => type, "pos" => pos }
+        message["index"] = index unless index.nil?
+      else
+        message = { "ac" => "braillepos", "pos" => pos }
+      end
+      message["cursor"] = cursor unless cursor.nil?
+      write(message, nil, true)
     end
-  end
-  def braille_alert(text)
-    return if Configuration.enablebraille==false
-    return if text==@braillealert
-    @braillealertthr.exit if @braillealertthr!=nil
-    @braille_alert=text
-    ac={'ac'=>'braille', 'text'=>text}
-              write(ac,nil,true)
-              @braillealertthr=Thread.new {
-              s=text.length/16.0
-              s=1 if s<1
-              s=5 if s>5
-              sleep(s)
-              @braille_alert=nil
-                            braille(@oldrawbraille||"", @oldrawpos, true)
-                            @braillealertthr=nil
-              }
+
+    def braille_alert(text, timeout: nil, queued: false)
+      return if Configuration.enablebraille == false
+      @braille_dismissible = !timeout.nil?
+      set_braille_timeout(timeout || (text.length / 16.0).clamp(1, 5))
+      write({ "ac" => "braille", "text" => text }, nil, true)
+      update_braille_timeout if timeout == 0
     end
+
+    private def restore_braille
+      message = { "ac" => "braille", "text" => @oldbraille || "", "pos" => @oldpos || 0 }
+      message["cursor"] = @oldcursor unless @oldcursor.nil?
+      write(message, nil, true) if Configuration.enablebraille
+    end
+
     def speak(text)
       speak_text(text, interrupt: false).zero?
     end
@@ -825,6 +805,7 @@ end
                         write({'ac'=>'sleepmode', 'st'=>st})
             end
     def stop
+      @speech_probe = nil
       if addon_speech?
         stop_addon_speech
       else
@@ -1032,6 +1013,22 @@ end
       controller_v3? && RPC.speaking? == true
     end
 
+    # The controller or add-on can take a round trip to answer. Keep it off the input thread.
+    def poll_speech_wait_status
+      probe = @speech_probe ||= Thread.new do
+        loop do
+          active = speech_wait_status
+          break active unless active
+          sleep(0.05)
+          break unless @speech_probe.equal?(Thread.current)
+        end
+      rescue StandardError => e
+        Log.warning("NVDA speech status unavailable: #{e.message}") if defined?(Log)
+        nil
+      end
+      probe.alive? || probe.value
+    end
+
     def speech_wait_status
       return addon_speaking? if addon_speech?
       return unless controller_v3?
@@ -1148,6 +1145,7 @@ end
     end
 
     def speak_text(text, method: 1, spelling: false, interrupt: true, pitch: 50)
+      @speech_probe = nil
       if addon_speech?
         stop_addon_speech if interrupt
         addon_speak(text.to_s, spelling)
@@ -1191,6 +1189,7 @@ end
     end
 
     def speak_indexed(texts, indexes, id=nil)
+      @speech_probe = nil
       if addon_speech?
         addon_speakindexed(texts, indexes, id)
         return 0
