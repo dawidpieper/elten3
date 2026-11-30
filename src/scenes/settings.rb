@@ -105,7 +105,7 @@ def save_category
 def show_category(id)
   return if @form==nil or @settings[id]==nil
   stop_speaker_preview
-  save_category if @category!=nil
+  save_category if @category && @category != id
   @category=id
   @form.show_all
   @form.fields[1...-3]=[]
@@ -163,7 +163,10 @@ def apply_settings
         writeconfig(k[0], k[1], v)
       end
     end
-    load_configuration(apply: true)
+    if load_configuration(apply: true).any?
+      @values.clear
+      show_category(@category)
+    end
     true
   rescue Exception => error
     Log.error("Cannot apply settings: #{error.class}: #{error.message}")

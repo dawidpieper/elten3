@@ -1067,17 +1067,32 @@ end
         return unless addon_enabled? && controller_running?
       end
 
-      if check
-        return if getversion == 45
-        question = p_("Loading", "A new version of the Elten add-on for NVDA is available. The version you are using is no longer supported by this Elten release and may cause errors. Do you want to update it now?")
-      else
-        question = p_("Loading", "Elten has detected that you are using NVDA. To support some features of this screen reader, the Elten add-on for NVDA must be installed. Do you want to install it now?")
-      end
+      installed = check
+      return if installed && getversion == 45
+
+      modern = controller_v3?
       path = EltenPath.join(File.dirname($path), "data", "elten.nvda-addon")
-      unless File.file?(path)
-        return alert(p_("Loading", "The Elten add-on for NVDA is not available in this build. Install or update it manually to enable full NVDA integration."))
+      available = File.file?(path)
+      question = if !available
+        p_("Loading", "The Elten add-on for NVDA is not available in this build. Install or update it manually to enable full NVDA integration.")
+      elsif installed && !modern
+        p_("Loading", "A new version of the Elten add-on for NVDA is available. The version you are using is no longer supported by this Elten release and may cause errors. Do you want to update it now?")
+      elsif installed
+        p_("Loading", "Your version of the Elten add-on for NVDA is no longer supported. Do you want to update it now?")
+      elsif modern
+        p_("Loading", "Do you want to install the Elten add-on for NVDA now?")
+      else
+        p_("Loading", "Elten has detected that you are using NVDA. To support some features of this screen reader, the Elten add-on for NVDA must be installed. Do you want to install it now?")
       end
-      return unless confirm(question) && install_addon(path)
+      choices = available ? { no: _("No"), yes: _("Yes") } : { no: _("OK") }
+      if modern
+        details = p_("Loading", "Elten has detected that you are using NVDA. You need the add-on to read Elten on a braille display. It also keeps NVDA from repeating what Elten says as you type. To avoid this echo without the add-on, turn on NVDA's sleep mode in the Elten window or turn off NVDA's typing echo for characters and words.")
+        question = "#{details}\n#{question}"
+        choices[:disable] = p_("Loading", "Disable the add-on in Elten and do not ask again")
+      end
+      choice = select_action(choices, header: question, cancel: :no, flags: ListBox::Flags::AnyDir)
+      return disable_addon if choice == :disable
+      return unless choice == :yes && install_addon(path)
 
       destroy
       waiting do
@@ -1090,6 +1105,13 @@ end
         init
         delay(1)
       end
+    end
+
+    private def disable_addon
+      writeconfig("Voice", "NVDAAddon", "disabled")
+      load_settings
+    rescue SystemCallError, IOError => error
+      alert(p_("Settings", "Cannot save settings: %{error}") % {error: error.message})
     end
 
     def install_addon(path)
