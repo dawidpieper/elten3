@@ -69,6 +69,7 @@ module EltenAPI
   Configuration.iimodifiers = load_configuration_choice("InvisibleInterface", "IIModifiers", [:automatic, :alt_ctrl_windows, :alt_shift_windows, :alt_ctrl_shift, :alt_ctrl, :alt_shift], :automatic)
   Configuration.iicards = load_configuration_list("InvisibleInterface", "Cards", [:messages, :feed, :conference], [:messages, :feed, :conference])
   Configuration.iireadmessagesubjects = load_configuration_boolean("InvisibleInterface", "ReadMessageSubjects", false)
+  Configuration.iienabled = load_configuration_boolean("InvisibleInterface", "Enabled", true)
   Configuration.roundupforms = load_configuration_boolean("Interface", "RoundUpForms", false)
   Configuration.usepan = load_configuration_boolean("Interface", "UsePan", true)
   Configuration.soundcard = readconfig("SoundCard", "SoundCard", "")
