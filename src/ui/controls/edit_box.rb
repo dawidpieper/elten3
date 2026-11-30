@@ -213,7 +213,7 @@ end
         e=find_element(Element::ListItem,nil,raw_key_held?(:key_shift),@index)
         end
   if e!=nil
-    @index=e.from
+    @index=@check=e.from
     espeech(text_range(e.from,e.to))
     EltenWindow.take_character(true) if defined?(EltenWindow) && EltenWindow.respond_to?(:take_character)
     elsif (character=getkeychar)!=""
@@ -823,7 +823,7 @@ u[0]==1?delete_inserted_undo(u[1],u[2]):einsert(u[2],u[1],false)
     if ind==nil
   alert(p_("EAPI_Form", "No match found."), false)
 else
-  @index=ind
+  @index=@check=ind
   read_text(@index)
   end
   end
@@ -887,6 +887,7 @@ else
       @text[from..to] = value
     end
     @text_length = old_length - removed + character_length(value)
+    @text_generation += 1
   end
 
   def selected_range
@@ -1238,6 +1239,7 @@ def get_check_or_all
         end
       end
           @text.insert(index,text)
+      @text_generation += 1
       @text_length=text_len+text_length
       @index=index+text_length
       NVDA.braille(text, @index, true, 1, index, @index) if defined?(NVDA) && NVDA.check
@@ -1338,7 +1340,7 @@ def set_text(text,reset=true,reset_speak_callbacks: true)
       append_text_links if (@flags&Flags::ReadOnly)>0 && @detect_text_links
     end
     @text_length=@text.length
-    @index=0 if reset==true
+    @index=@check=0 if reset==true
   @index=text_len if @index>text_len
 end
 alias settext set_text
@@ -1618,7 +1620,6 @@ def value
       return speak(head) if @text=="" and head!="" and head!=nil
       return if @text==""
 
-      text_generation = @text_generation
       index = clamp_text_index(index)
       len = text_len
       read_limit = defined?(EltenAPI::Speech::DEFAULT_SPEECH_TEXT_LIMIT) ? EltenAPI::Speech::DEFAULT_SPEECH_TEXT_LIMIT.to_i : 75_000
@@ -1656,13 +1657,14 @@ def value
         fragment_char = break_char
         fragment_byte = break_byte
       end
-      append_read_text_fragment(commands, fragment_char, fragment_byte, end_byte, head, links[fragment_char])
-      cmd = SpeechCommands::CustomCommand.new(limit_end) {|pos|@index=pos if @text_generation==text_generation}
-        commands.push(cmd)
-
-        seq = SpeechSequence.new(commands)
-        seq.run
+      if fragment_char < limit_end
+        append_read_text_fragment(commands, fragment_char, fragment_byte, end_byte, head, links[fragment_char])
+      elsif !head.to_s.empty?
+        commands << head.to_s
       end
+      append_read_position(commands, limit_end, callbacks: limit_end == len)
+      speak_sequence(SpeechSequence.new(commands), limit: 0)
+    end
 
       def append_read_text_fragment(commands, position, byte_from, byte_to, head="", link=false)
         fragment = @text.byteslice(byte_from, byte_to - byte_from).to_s
@@ -1670,18 +1672,22 @@ def value
         fragment = fragment.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
         fragment = p_("EAPI_Form", "Link") + " " + fragment if link
         fragment = head.to_s + "\n" + fragment if head!=nil && head!=""
-        text_generation=@text_generation
-        cmd = SpeechCommands::CustomCommand.new(position) {|pos|@index=pos if pos!=0 && @text_generation==text_generation}
-        commands.push(cmd)
-        callbacks=(@speak_callbacks||{})[position]
-        if callbacks!=nil && callbacks.size>0
-          callbacks=callbacks.dup
-          generation=@speak_callbacks_generation
-          commands.push(SpeechCommands::CustomCommand.new {
-            callbacks.each(&:call) if @speak_callbacks_generation==generation
-          })
-        end
+        append_read_position(commands, position)
         commands.push(fragment)
+      end
+
+      private def append_read_position(commands, position, callbacks: true)
+        text_generation = @text_generation
+        callbacks_generation = @speak_callbacks_generation
+        actions = @speak_callbacks&.[](position)&.dup if callbacks
+        commands << SpeechCommands::CustomCommand.new do
+          next unless @text_generation == text_generation
+          @index = @check = position if @index == @check
+          actions&.each do |action|
+            break unless @text_generation == text_generation && @speak_callbacks_generation == callbacks_generation
+            action.call
+          end
+        end
       end
 
       def nvda_braille_text(include_header=false)
