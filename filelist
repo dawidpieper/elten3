@@ -227,6 +227,7 @@ src/ui/controls/tree.rb
 src/ui/controls/table_box.rb
 src/ui/controls/grid_box.rb
 src/ui/controls/calendar_grid.rb
+src/ui/controls/date_field.rb
 src/ui/controls/player.rb
 src/ui/controls/menu.rb
 src/ui/controls/map.rb
@@ -259,5 +260,7 @@ src/eapi/program_installer.rb
 src/eapi/scheduler.rb
 src/eapi/extensions.rb
 src/eapi/program_settings.rb
+src/eapi/task_timer.rb
+src/eapi/task_timer_prompt.rb
 src/eapi/quickactions.rb
 src/main.rb

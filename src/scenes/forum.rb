@@ -13,13 +13,17 @@ module ForumSceneClient
     default
   end
 
-  def forum_attempt(success_message = nil, error_message = _("Error"))
+  def forum_attempt(success_message = nil, error_message = _("Error"), on_already_seen: nil)
     yield
     alert(success_message) if success_message != nil
     true
   rescue EltenLink::Error => e
     log_forum_error(e)
-    alert(error_message)
+    if e.code == EltenLink::Client::ALREADY_SEEN && on_already_seen
+      on_already_seen.call
+    else
+      alert(error_message)
+    end
     false
   end
 
@@ -32,7 +36,7 @@ module ForumSceneClient
     {
       "thread_delete" => p_("Forum", "Delete thread"),
       "thread_move" => p_("Forum", "Move thread"),
-      "thread_rename" => p_("Forum", "Rename thread"),
+      "thread_rename" => p_("Forum", "Change thread title or tags"),
       "thread_close" => p_("Forum", "Close thread"),
       "thread_open" => p_("Forum", "Open thread"),
       "thread_move_and_close" => p_("Forum", "Move thread and close it"),
@@ -227,10 +231,64 @@ class Scene_Forum
   SORT_UNREAD_ASCENDING = "unread_ascending"
   SORT_UNREAD_DESCENDING = "unread_descending"
 
-  @@lastCache=nil
-  @@lastCacheIdent=nil
-  @@lastCacheTime=nil
-  @@url_templates = {}
+  module StructureCache
+    SessionEntry = Struct.new(:server, :auth, :structure, :request, :force_full)
+    @mutex = Mutex.new
+
+    def self.with_session
+      @mutex.synchronize do
+        server = EltenLink::Client.api_base_url
+        auth = EltenLink::Client.session_auth_params
+        if !@entry || @entry.server != server || @entry.auth != auth
+          @entry = SessionEntry.new(server.dup.freeze, auth.transform_values { |value| value.dup.freeze }.freeze)
+        end
+        yield @entry
+      end
+    end
+
+    def self.fetch(client, force_full: false)
+      request = Object.new
+      entry, previous = with_session do |current|
+        current.request = request
+        current.force_full = true if force_full
+        [current, current.force_full ? nil : current.structure]
+      end
+      loop do
+        fresh = EltenLink::Forum.structure(client, session_auth: entry.auth,
+          last_ident: previous&.ident, last_cache: previous&.raw_cache, previous: previous)
+
+        with_session do |current|
+          # HTTP may run another scene, log in a different user or start a newer refresh.
+          return [nil, false] unless current.equal?(entry)
+          return [current.structure, current.request.nil?] unless current.request.equal?(request)
+
+          # An overlapping edit can invalidate a shared graph even after the GET returned.
+          if fresh.reusable?
+            current.structure = fresh
+            current.force_full = false
+            current.request = nil
+            return [fresh, true]
+          end
+        end
+      end
+    rescue StandardError => error
+      active = with_session { |current| current.equal?(entry) && current.request.equal?(request) }
+      if active && !(error.is_a?(EltenLink::Error) && error.code.to_s == "cancelled")
+        Log.error("Failed to load forum data: " + error.message)
+        alert(_("Error"))
+      end
+      with_session do |current|
+        current.equal?(entry) ? [current.structure, current.request.nil?] : [nil, false]
+      end
+    end
+
+    def self.export(structure)
+      # Callers may keep and edit these arrays or any nested value after this call.
+      structure&.invalidate!
+      structure ? structure.to_h : { "groups" => [], "forums" => [], "threads" => [], "url_templates" => {} }
+    end
+  end
+  private_constant :StructureCache
 
   def self.forum_target(id)
     { "type" => "forum", "id" => id.to_i }
@@ -277,7 +335,8 @@ class Scene_Forum
   end
 
   def copy_forum_url_option(menu, type, id)
-    url = EltenLink::Forum.url_from_template(@@url_templates[type], id)
+    template = StructureCache.with_session { |current| current.structure&.url_templates&.[](type) }
+    url = EltenLink::Forum.url_from_template(template, id)
     return if url == nil
     menu.option(p_("Forum", "Copy URL"), nil, "c") do
       Clipboard.text = url
@@ -301,6 +360,20 @@ class Scene_Forum
   def apply_thread_row_states(index, thread, list_id=@forum)
     @thrsel.clear_row_state(index)
     @thrsel.set_row_state(index, forum_new_status) if thread.readposts < thread.posts and (list_id != -2 and list_id != -4 and list_id != -6 and list_id != -7)
+  end
+
+  def latest_activity_by
+    activity = Hash.new(0)
+    @threads.each do |thread|
+      next unless thread.forum
+      id = yield(thread.forum)
+      activity[id] = thread.lastupdate if thread.lastupdate > activity[id]
+    end
+    activity
+  end
+
+  def activity_date(timestamp, translation_cache = {})
+    format_localized_date(Time.at(timestamp), include_weekday: false, translation_cache: translation_cache) if timestamp.positive?
   end
 
   def forum_row_title(forum, group=@group)
@@ -333,6 +406,7 @@ class Scene_Forum
     return if @frmsel==nil || @sforums==nil || @sforums[index]==nil || @frmsel.rows[index]==nil
     @frmsel.rows[index][0] = forum_row_title(@sforums[index])
     apply_forum_row_states(index, @sforums[index])
+    @frmsel.reload_row(index)
   end
 
   def refresh_thread_row(index=nil, list_id=@forum)
@@ -340,6 +414,7 @@ class Scene_Forum
     return if @thrsel==nil || @sthreads==nil || @sthreads[index]==nil || @thrsel.rows[index]==nil
     @thrsel.rows[index][0] = thread_row_title(@sthreads[index], list_id)
     apply_thread_row_states(index, @sthreads[index], list_id)
+    @thrsel.reload_row(index)
   end
 
   def mark_thread_read_locally(thread_id)
@@ -347,6 +422,7 @@ class Scene_Forum
     thread = @threads.find { |candidate| candidate.id == thread_id }
     return if thread == nil
 
+    Scene_Forum.invalidate_structure!
     forum = thread.forum
     @threads.each { |candidate| candidate.readposts = candidate.posts if candidate.id == thread_id }
     @sthreads.each { |candidate| candidate.readposts = candidate.posts if candidate.id == thread_id }
@@ -360,7 +436,6 @@ class Scene_Forum
       @thrsel.rows[index][3] = "0"
       refresh_thread_row(index)
     end
-    @thrsel.reload
   end
 
   def forum_closed_command
@@ -427,7 +502,7 @@ LocalConfig["ForumSort"]=sort
 if type==0
 command=@grpsel.options[@grpsel.index]
 @grpindex[type] = @grpsel.index
-      groupsload(cat)
+      return unless groupsload(cat)
 @grpsel.index=@grpsel.options.find_index(command)||0
 @grpsel.focus
 else
@@ -454,30 +529,47 @@ m.option(p_("Forum", "By unread posts (descending)")) {makesort(type,cat,SORT_UN
 }
 end
 
-  def groupsmain(type = -1)
+  def groupsmain(type = -1, announce_header: true)
     type = (@lastlist || 0) if type == -1
     ll = @lastlist
     @lastlist = type
     index = 0
     @cat = type
-    groupsload(type, ll)
+    return unless groupsload(type, ll, announce_header: announce_header)
+    return groupsmain(0, announce_header: announce_header) if type == 4 && @sgroups.empty?
+    @grpsel.focus(announce_header: announce_header)
     loop do
       loop_update
       @grpsel.update
      LocalConfig["ForumColumnGroup"] = @grpsel.column if LocalConfig["ForumColumnGroup", type: :numeric] != @grpsel.column
       return $scene=Scene_Main.new if key_pressed?(:key_escape) and type==0
-      return groupsmain(0) if (key_pressed?(:key_escape) or (key_pressed?(:key_left) and !key_held?(0x10))) and type!=0
+      return groupsmain(0, announce_header: false) if (key_pressed?(:key_escape) or (key_pressed?(:key_left) and !key_held?(0x10))) and type!=0
       break if $scene!=self
-      if (key_pressed?(:key_enter) or key_pressed?(:key_right) and !key_held?(0x10))
-        groupopen(@grpsel.index, type, false)
+      if !@grpsel.options.empty? && (key_pressed?(:key_enter) || (key_pressed?(:key_right) && !key_held?(0x10)))
+        list = @grpsel
+        groupopen(list.index, type, announce_header: false)
         break if $scene != self
-        @grpsel.focus
+        list.focus if @grpsel.equal?(list)
       end
       break if $scene!=self
     end
   end
   
-  def groupsload(type, ll=nil)
+  def group_list_header(type)
+    case type
+    when 1 then p_("Forum", "Recently active groups")
+    when 2 then p_("Forum", "Recommended groups")
+    when 3 then p_("Forum", "Open groups")
+    when 4 then p_("Forum", "Group invitations")
+    when 5 then p_("Forum", "Moderated groups")
+    when 6 then p_("Forum", "All groups")
+    when 7 then p_("Forum", "Recently created groups")
+    when 8 then p_("Forum", "Groups popular with my friends")
+    else p_("Forum", "Forum")
+    end
+  end
+
+  def groupsload(type, ll=nil, announce_header: true)
     if ll==nil
       ll=@lastll
     else
@@ -486,10 +578,14 @@ end
     knownlanguages = (Session.languages||"").split(",").map{|lg|lg.upcase}
     pinned=[]
         pinned=LocalConfig["ForumGroupsPinned", [], type: :array_of_numerics] if holds_premiumpackage("courier")
+    if @groups == nil || @forums == nil || @threads == nil
+      $scene = Scene_Main.new
+      return
+    end
+    @group_last_update = latest_activity_by { |forum| forum.group.id }
     case type
     when 0
       @grpindex.delete_at(-1) while @grpindex.size > 1
-      return $scene = Scene_Main.new if @groups == nil || @forums == nil || @threads == nil
       @sgroups = []
       spgroups = []
       sgloc = false
@@ -509,15 +605,9 @@ end
         end
       end
             @sgroups += spgroups
-            sorts=(0..@groups.map{|g|g.id}.max||0).to_a.map{0}
-      for t in @threads
-        g=t.forum.group.id
-        sorts[g]=t.lastupdate if sorts[g]<t.lastupdate
-          end
-          
       @sgroups.sort! { |a, b|
       if forum_sort==SORT_DEFAULT
-        x,y=sorts[a.id],sorts[b.id]
+        x,y=@group_last_update[a.id],@group_last_update[b.id]
         x=1.0/0.0 if pinned.include?(a.id)
         y=1.0/0.0 if pinned.include?(b.id)
         y <=> x
@@ -586,13 +676,8 @@ end
           @sgroups.push(g)
         end
       end
-      sorts=(0..@groups.map{|g|g.id}.max||0).to_a.map{0}
-      for t in @threads
-        g=t.forum.group.id
-        sorts[g]=t.lastupdate if sorts[g]<t.lastupdate
-          end
       @sgroups.sort! { |a, b|
-      x,y=sorts[a.id],sorts[b.id]
+      x,y=@group_last_update[a.id],@group_last_update[b.id]
               y<=>x
       }
       @grpheadindex = 0
@@ -735,7 +820,8 @@ end
         end
       if @sgroups.empty?
         alert(p_("Forum", "No groups popular with your friends"))
-        return groupsmain(0)
+        groupsmain(0, announce_header: announce_header)
+        return
       end
       @grpheadindex = 0
       grpselt = []
@@ -750,11 +836,14 @@ end
       end
     end
         @grpsetindex = nil
-    @grpsel = TableBox.new(grpselh, grpselt, index: @grpindex[type], header: p_("Forum", "Forum"))
+    grpselh << p_("Forum", "Last activity")
+    @sgroups.each_with_index do |group, i|
+      grpselt[@grpheadindex + i] << activity_date(@group_last_update[group.id])
+    end
+    column = LocalConfig["ForumColumnGroup", type: :numeric] || 0
+    @grpsel = TableBox.new(grpselh, grpselt, index: @grpindex[type], header: group_list_header(type), column: column)
     @grpsel.trigger(:move)
-    @grpsel.column = LocalConfig["ForumColumnGroup", type: :numeric] if LocalConfig["ForumColumnGroup", type: :numeric] != nil
     @grpsel.bind_context(p_("Forum", "Forum")) { |menu| context_groups(menu, type) }
-    @grpsel.focus
     return [@sgroups, @grpheadindex]
   end
   
@@ -773,61 +862,97 @@ result*=-1 if sort.end_with?("_descending")
 return result
     end
 
-  def groupopen(index, type, allThreads=false)
+  def groupopen(index, type, allThreads=false, announce_header: true)
     @grpindex[type] = index
     @group=nil
+    category_offset = index - (@grpheadindex + @sgroups.size)
     if index == @grpheadindex - 3
-      return threadsmain(-1)
+      return threadsmain(-1, announce_header: announce_header)
     elsif index == @grpheadindex - 2
-      return forumsmain(-5)
-      elsif index == @grpheadindex - 1
-      return threadsmain(-10)
-    elsif index == @grpheadindex + @sgroups.size
-      return groupsmain(1)
-      elsif index == @grpheadindex + @sgroups.size + 1
-      return groupsmain(2)
-    elsif index == @grpheadindex + @sgroups.size + 2
-      return groupsmain(3)
-    elsif index == @grpheadindex + @sgroups.size + 3
-      return groupsmain(4)
-    elsif index == @grpheadindex + @sgroups.size + 4
-      return groupsmain(5)
-    elsif index == @grpheadindex + @sgroups.size + 5
-      return groupsmain(6)
-    elsif index == @grpheadindex + @sgroups.size + 6
-      return groupsmain(7)
-    elsif index == @grpheadindex + @sgroups.size + 7
-      return groupsmain(8)
-    elsif index == @grpheadindex + @sgroups.size + 8
-      return threadsmain(-8)
-    elsif index == @grpheadindex + @sgroups.size + 9
-      return threadsmain(-11)
-      elsif index == @grpheadindex + @sgroups.size + 10
-      return threadsmain(-12)
-      elsif index == @grpheadindex + @sgroups.size + 11
-      return threadsmain(-9)
-    elsif index == @grpheadindex + @sgroups.size + 12
+      return forumsmain(-5, announce_header: announce_header)
+    elsif index == @grpheadindex - 1
+      return threadsmain(-10, announce_header: announce_header)
+    elsif (0...8).cover?(category_offset)
+      return groupsmain(category_offset + 1, announce_header: announce_header)
+    elsif category_offset == 8
+      return threadsmain(-8, announce_header: announce_header)
+    elsif category_offset == 9
+      return threadsmain(-11, announce_header: announce_header)
+    elsif category_offset == 10
+      return threadsmain(-12, announce_header: announce_header)
+    elsif category_offset == 11
+      return threadsmain(-9, announce_header: announce_header)
+    elsif category_offset == 12
       @query = searcher_getquery
-            if @query != nil
+      if @query != nil
         usequery
         return threadsmain(-3)
       end
     else
       g = @sgroups[index - @grpheadindex]
-      groupmotddlg(g, false) if g.hasnewmotd && (g.role == 1 || g.role == 2)
+      group_table = @grpsel
+      group_row = group_table.rows[index]
+      if g.role == 5 && !allThreads
+        announce_header = true
+        choice = selector(
+          [p_("Forum", "Browse"), p_("Forum", "Accept invitation"), p_("Forum", "Decline invitation"), _("Cancel")],
+          header: p_("Forum", "Invitation to %{groupname}") % { groupname: g.name },
+          cancel_index: 3, flags: ListBox::Flags::AnyDir
+        )
+        case choice
+        when 0
+          return alert(p_("Forum", "Accept the invitation to browse this private group.")) unless g.public
+        when 1, 2
+          return respond_to_group_invitation(g, type, accept: choice == 1)
+        else
+          return
+        end
+      end
+      if g.hasnewmotd && (g.role == 1 || g.role == 2)
+        groupmotddlg(g, false)
+        announce_header = true
+      end
       if g.role == 1 or g.role == 2 or g.public
         if allThreads
           @query = g
           usequery
-          threadsmain(-3)
+          threadsmain(-3, announce_header: announce_header)
         else
-           forumsmain(g.id) if g.role == 1 or g.role == 2 or g.public
-         end
-         @grpsel.rows[@grpsel.index][-1]=(g.posts-g.readposts).to_s
+          forumsmain(g.id, announce_header: announce_header)
+        end
+        # Returning through groupsmain can replace the table while this call is still active.
+        if @grpsel.equal?(group_table) && group_table.rows[index].equal?(group_row) && group_row && group_row.size >= 2
+          unread = (g.posts - g.readposts).to_s
+          if group_row[-2] != unread
+            group_row[-2] = unread
+            group_table.reload_row(index)
+          end
+        end
       else
         alert(p_("Forum", "You cannot access this group."))
       end
     end
+  end
+
+  def respond_to_group_invitation(group, type, accept:)
+    return unless group.role == 5
+
+    if accept
+      return unless canjoin(group)
+      return unless forum_attempt { group.role = EltenLink::Forum.join_group(elten_link, group_id: group.id) }
+      Scene_Forum.invalidate_structure!
+      alert(group.role == 4 ? p_("Forum", "Request sent") : p_("Forum", "You've just joined the group"))
+    else
+      return unless forum_attempt { EltenLink::Forum.leave_group(elten_link, group_id: group.id) }
+      Scene_Forum.invalidate_structure!
+      group.role = 0
+      alert(p_("Forum", "Invitation declined"))
+    end
+
+    @grpindex[type] = @grpsel.index
+    @grpsetindex = group.id
+    getcache
+    @grpsel.focus if groupsload(type)
   end
 
   def context_groups(menu, type)
@@ -938,6 +1063,8 @@ return result
           t = Time.at(g.created)
           s += p_("Forum", "Founded on") + ": " + format_date(t, true) + "\n"
         end
+        last_activity = activity_date(@group_last_update[g.id])
+        s += p_("Forum", "Last activity") + ": " + last_activity + "\n" if last_activity
         acs = forum_fetch([], nil) { EltenLink::Forum.group_most_active_members(elten_link, group_id: g.id) }
         s += p_("Forum", "The most active members") + ": " + acs.map { |x| x.to_s.delete("\r\n") }.join(", ") + "\n" if acs.size > 0
         s += "\r\n\n"
@@ -995,9 +1122,20 @@ if (((@sgroups[@grpsel.index - @grpheadindex].role==1 || (@sgroups[@grpsel.index
       menu.option(p_("Forum", "Group members"), nil, "m") {
         groupmembers(@sgroups[@grpsel.index - @grpheadindex])
       }
+      if g.role == 5
+        menu.option(p_("Forum", "Accept invitation"), nil, "j") do
+          confirm(p_("Forum", "Accept the invitation to %{groupname}?") % { groupname: g.name }) do
+            respond_to_group_invitation(g, type, accept: true)
+          end
+        end
+        menu.option(p_("Forum", "Decline invitation"), nil, "l") do
+          confirm(p_("Forum", "Decline the invitation to %{groupname}?") % { groupname: g.name }) do
+            respond_to_group_invitation(g, type, accept: false)
+          end
+        end
+      end
       s = ""
       s = p_("Forum", "Join") if @sgroups[@grpsel.index - @grpheadindex].role == 0 and @sgroups[@grpsel.index - @grpheadindex].open and @sgroups[@grpsel.index - @grpheadindex].public
-      s = p_("Forum", "Accept invitation") if @sgroups[@grpsel.index - @grpheadindex].role == 5
       s = p_("Forum", "Request to join this group") if @sgroups[@grpsel.index - @grpheadindex].role == 0 && ((@sgroups[@grpsel.index - @grpheadindex].public && !@sgroups[@grpsel.index - @grpheadindex].open) || (@sgroups[@grpsel.index - @grpheadindex].open && !@sgroups[@grpsel.index - @grpheadindex].public))
       if s != ""
         menu.option(s, nil, "j") {
@@ -1012,11 +1150,13 @@ if (((@sgroups[@grpsel.index - @grpheadindex].role==1 || (@sgroups[@grpsel.index
               EltenLink::Forum.join_group(elten_link, group_id: @sgroups[@grpsel.index - @grpheadindex].id)
             }
               if @sgroups[@grpsel.index - @grpheadindex].role == 0 && ((@sgroups[@grpsel.index - @grpheadindex].public && !@sgroups[@grpsel.index - @grpheadindex].open) || (@sgroups[@grpsel.index - @grpheadindex].open && !@sgroups[@grpsel.index - @grpheadindex].public))
-                alert(p_("Forum", "Request sent"))
                 @sgroups[@grpsel.index - @grpheadindex].role = 4
+                Scene_Forum.invalidate_structure!
+                alert(p_("Forum", "Request sent"))
               else
-                alert(p_("Forum", "You've just joined the group"))
                 @sgroups[@grpsel.index - @grpheadindex].role = 1
+                Scene_Forum.invalidate_structure!
+                alert(p_("Forum", "You've just joined the group"))
               end
             end
           }
@@ -1035,7 +1175,6 @@ if (((@sgroups[@grpsel.index - @grpheadindex].role==1 || (@sgroups[@grpsel.index
         end
       s = ""
       s = p_("Forum", "Leave") if (@sgroups[@grpsel.index - @grpheadindex].role == 1 or @sgroups[@grpsel.index - @grpheadindex].role == 2 or @sgroups[@grpsel.index - @grpheadindex].role == 4) and @sgroups[@grpsel.index - @grpheadindex].founder != Session.name
-      s = p_("Forum", "Refuse invitation") if @sgroups[@grpsel.index - @grpheadindex].role == 5
       if s != ""
         menu.option(s, nil, "l") {
           confirm(p_("Forum", "Are you sure you want to leave %{groupname}?")%{ :groupname => @sgroups[@grpsel.index - @grpheadindex].name }) {
@@ -1043,6 +1182,7 @@ if (((@sgroups[@grpsel.index - @grpheadindex].role==1 || (@sgroups[@grpsel.index
               EltenLink::Forum.leave_group(elten_link, group_id: @sgroups[@grpsel.index - @grpheadindex].id)
             }
               alert(p_("Forum", "You've just left the group"))
+              Scene_Forum.invalidate_structure!
               @sgroups[@grpsel.index - @grpheadindex].role = 0
             end
           }
@@ -1054,6 +1194,7 @@ if (((@sgroups[@grpsel.index - @grpheadindex].role==1 || (@sgroups[@grpsel.index
           if forum_attempt(nil) {
             EltenLink::Forum.mark_group_as_read(elten_link, group_id: @sgroups[@grpsel.index-@grpheadindex].id)
           }
+            Scene_Forum.invalidate_structure!
             for t in @threads
               t.readposts = t.posts if t.forum.group.id == @sgroups[@grpsel.index-@grpheadindex].id
             end
@@ -1061,8 +1202,8 @@ if (((@sgroups[@grpsel.index - @grpheadindex].role==1 || (@sgroups[@grpsel.index
               f.readposts=f.posts if f.group.id==@sgroups[@grpsel.index-@grpheadindex].id
               end
             @sgroups[@grpsel.index-@grpheadindex].readposts = @sgroups[@grpsel.index-@grpheadindex].posts
-            @grpsel.rows[@grpsel.index][-1]="0"
-            @grpsel.reload
+            @grpsel.rows[@grpsel.index][-2]="0"
+            @grpsel.reload_row(@grpsel.index)
             alert(p_("Forum", "The group has been marked as read."))
           end
         end
@@ -1128,9 +1269,13 @@ if (((@sgroups[@grpsel.index - @grpheadindex].role==1 || (@sgroups[@grpsel.index
     groups.concat(@forums.to_a.map { |forum| forum.group })
     groups.concat(@threads.to_a.map { |thread| thread.forum.group })
     groups.concat(@sthreads.to_a.map { |thread| thread.forum.group })
+    changed = false
     groups.compact.each do |candidate|
       next if candidate.id.to_i != group_id
+      next if candidate.hasmotd == has_motd && candidate.hasnewmotd == has_new_motd
 
+      Scene_Forum.invalidate_structure! unless changed
+      changed = true
       candidate.hasmotd = has_motd
       candidate.hasnewmotd = has_new_motd
     end
@@ -1165,6 +1310,7 @@ end
 
   def groupregulationsdlg(group)
     regs = groupregulations(group)
+    return if regs.nil?
       fields=[
             EditBox.new((p_("Forum", "Rules of group %{groupname}")%{:groupname=>group.name}), type: ((group.role==2)?(EditBox::Flags::MultiLine):(EditBox::Flags::MultiLine|EditBox::Flags::ReadOnly)), text: regs),
             Button.new(_("Save")),
@@ -1442,6 +1588,7 @@ rfr.call
         destination = selector(labels, header: p_("Forum", "Thread destination"), start_index: index, cancel_index: -1)
         if destination >= 0
           if forum_attempt(nil) { EltenLink::Forum.move_thread(elten_link, thread_id: thread.id, forum_id: mforums[destination].id) }
+            Scene_Forum.invalidate_structure!
             thread.forum = mforums[destination]
             alert(p_("Forum", "The thread has been moved."))
           end
@@ -1450,6 +1597,7 @@ rfr.call
         name = input_text(p_("Forum", "Type a new thread name"), flags: 0, text: thread.name, escapable: true)
         if name != nil && name.strip != ""
           if forum_attempt(nil) { EltenLink::Forum.rename_thread(elten_link, thread_id: thread.id, name: name) }
+            Scene_Forum.invalidate_structure!
             thread.name = name
             alert(p_("Forum", "The thread name has been changed."))
           end
@@ -1457,12 +1605,14 @@ rfr.call
       when :toggle_closed
         clo = thread.closed ? 0 : 1
         if forum_attempt(nil) { EltenLink::Forum.set_thread_closed(elten_link, thread_id: thread.id, closed: clo) }
+          Scene_Forum.invalidate_structure!
           thread.closed = !thread.closed
           alert(thread.closed ? p_("Forum", "The thread has been closed") : p_("Forum", "The thread has been opened"))
         end
       when :toggle_pinned
         pin = thread.pinned ? 0 : 1
         if forum_attempt(nil) { EltenLink::Forum.set_thread_pinned(elten_link, thread_id: thread.id, pinned: pin) }
+          Scene_Forum.invalidate_structure!
           thread.pinned = !thread.pinned
           alert(thread.pinned ? p_("Forum", "Thread has been pinned") : p_("Forum", "Thread has been unpinned"))
         end
@@ -1722,9 +1872,14 @@ rfr=Proc.new {
 rfr.call
 sel.focus
 chpr=Proc.new{|cat|
+              user = users[sel.index]
               if forum_attempt(nil) {
-                EltenLink::Forum.update_member(elten_link, group_id: group.id, user: users[sel.index], action: cat)
+                EltenLink::Forum.update_member(elten_link, group_id: group.id, user: user, action: cat)
               }
+                if cat == "passadmin"
+                  Scene_Forum.invalidate_structure!
+                  group.founder = user
+                end
                 alert(p_("Forum", "Privileges of this user have been changed."))
               end
 rfr.call
@@ -1750,6 +1905,7 @@ sel.focus
           EltenLink::Forum.update_member(elten_link, group_id: group.id, user: Session.name, action: "moderationresign")
         }
           roles[sel.index]=1
+          Scene_Forum.invalidate_structure!
           group.role=1
           chrfr=true
           alert(p_("Forum", "You have given up your moderator privileges."))
@@ -1771,7 +1927,6 @@ sel.focus
       menu.option(p_("Forum", "Deny moderation privileges")) {chpr.call("moderationdeny")}
       menu.option(p_("Forum", "Transfer administrator privileges")) {
                     confirm(p_("Forum", "Are you sure you want to give up your administrator privileges in %{groupname} and transfer them to %{user}?")%{ :user => users[sel.index], :groupname => group.name }) {
-                   group.founder=users[sel.index]
                     chpr.call("passadmin")
                     }
       }
@@ -1854,7 +2009,7 @@ rfr.call
         sel.update
         if key_pressed?(:key_escape)
           loop_update
-          @grpsel.focus
+          @grpsel.focus unless chrfr
           break
         end
                 if key_pressed?(:key_enter) and users.size>0
@@ -1870,12 +2025,13 @@ rfr.call
   end
 
   def groupregulations(group)
-    forum_fetch("", nil) { EltenLink::Forum.group_regulations(elten_link, group_id: group.id) }
+    forum_fetch { EltenLink::Forum.group_regulations(elten_link, group_id: group.id) }
     end
 
     def canjoin(group)
       return true if !group.hasregulations
-regs=groupregulations(group)
+      regs = groupregulations(group)
+      return false if regs.nil?
 fields = [
 EditBox.new(p_("Forum", "Rules of group %{groupname}")%{:groupname=>group.name}, type: EditBox::Flags::MultiLine|EditBox::Flags::ReadOnly, text: regs),
 Button.new(p_("Forum", "I accept the rules of the group %{groupname}")%{:groupname=>group.name}),
@@ -2000,16 +2156,17 @@ chk_transcriptions.checked=false if !requires_premiumpackage("courier")
     end
   end
 
-  def forumsmain(group = -1)
+  def forumsmain(group = -1, announce_header: true)
     group = @group if group == -1
     group = 0 if group == -1
     if group.nil?
       forum = @forums.find { |f| f.id == @frmsetid } if @frmsetid != nil && @forums != nil
-      return groupsmain if forum.nil?
+      return groupsmain(announce_header: announce_header) if forum.nil?
       group = forum.group.id
     end
     @group = group
     forumsload(group)
+    @frmsel.focus(announce_header: announce_header)
     loop do
       loop_update
       @frmsel.update
@@ -2018,12 +2175,12 @@ chk_transcriptions.checked=false if !requires_premiumpackage("courier")
         return $scene=Scene_Main.new if @pre==nil && @preparam.is_a?(Integer)
         @frmindex = nil
         @forum=nil
-        return groupsmain
+        return groupsmain(announce_header: false)
       end
       break if $scene!=self
       if (key_pressed?(:key_enter) or (key_pressed?(:key_right) and !key_held?(0x10))) and @sforums.size > 0
         @frmindex = @frmsel.index
-        return threadsmain(@sforums[@frmsel.index].id)
+        return threadsmain(@sforums[@frmsel.index].id, announce_header: false)
       end
       break if $scene!=self
     end
@@ -2040,15 +2197,10 @@ chk_transcriptions.checked=false if !requires_premiumpackage("courier")
         @sforums.push(f) if f.followed
       end
     end
+    forum_last_update = latest_activity_by { |forum| forum.id }
     if forum_sort == SORT_DEFAULT
       forum_order = {}
       @sforums.each_with_index { |forum, i| forum_order[forum.id] = i }
-      forum_last_update = Hash.new(0)
-      for thread in @threads
-        forum = thread.forum
-        next if forum == nil || !forum_order.key?(forum.id)
-        forum_last_update[forum.id] = thread.lastupdate if forum_last_update[forum.id] < thread.lastupdate
-      end
       @sforums.sort! { |a, b|
         result = forum_last_update[b.id] <=> forum_last_update[a.id]
         result = forum_order[a.id] <=> forum_order[b.id] if result == 0
@@ -2066,19 +2218,24 @@ chk_transcriptions.checked=false if !requires_premiumpackage("courier")
     for forum in @sforums
       ftm = [forum_row_title(forum, group)]
       ftm += [forum.threads.to_s, forum.posts.to_s, (forum.posts - forum.readposts).to_s, forum.description]
+      ftm << activity_date(forum_last_update[forum.id])
       frmselt.push(ftm)
     end
     @frmindex = 0 if @frmindex == nil
-    frmselh = [nil, p_("Forum", "Threads"), p_("Forum", "posts"), p_("Forum", "Unread"), nil]
-    @frmsel = TableBox.new(frmselh, frmselt, index: @frmindex, header: p_("Forum", "Select forum"))
+    frmselh = [nil, p_("Forum", "Threads"), p_("Forum", "posts"), p_("Forum", "Unread"), nil, p_("Forum", "Last activity")]
+    header = if group == -5
+      np_("Forum", "Followed forum", "Followed forums", @sforums.size)
+    else
+      @groups.find { |candidate| candidate.id == group }&.name || p_("Forum", "Forums")
+    end
+    column = LocalConfig["ForumColumnForum", type: :numeric] || 0
+    @frmsel = TableBox.new(frmselh, frmselt, index: @frmindex, header: header, column: column)
     @sforums.each_with_index do |forum, i|
       apply_forum_row_states(i, forum)
     end
     @frmsel.trigger(:move)
-    @frmsel.column = LocalConfig["ForumColumnForum", type: :numeric] if LocalConfig["ForumColumnForum", type: :numeric] != nil
-          @frmsel.bind_context(p_("Forum", "Forum")) { |menu| context_forums(menu) }
-    @frmsel.focus
-    end
+    @frmsel.bind_context(p_("Forum", "Forum")) { |menu| context_forums(menu) }
+  end
   
     def forumsorter(a,b)
     result=0
@@ -2204,6 +2361,46 @@ form.focus
     }
     end
   
+  def edit_thread_title_and_tags(thread, focus_tags: false)
+    tags = forum_fetch(nil) { EltenLink::Forum.list_forum_tags(elten_link, forumid: thread.forum.id) }
+    return false if tags == nil
+    tags = tags.map { |tag| [tag.id, tag.label] + tag.taglist.split(",") }
+    title = thread.name.sub(/\A(?:\[[^\]\r\n]+\][ \t]*)+/) { "" }
+    prefix = thread.name.delete_suffix(title)
+    selections = {}
+    remaining = assign_thread_template_tags!(prefix.scan(/\[([^\]]+)\]/).flatten, tags, selections)
+    title = selections.empty? ? thread.name : (remaining.map { |value| "[#{value}]" } + [title]).reject(&:empty?).join(" ")
+    name_field = EditBox.new(p_("Forum", "Thread name"), text: title)
+    fields = tags.map do |id, label, *values|
+      index = values.index(selections[id.to_s])
+      ListBox.new([p_("Forum", "No tag value")] + values, header: label, index: index ? index + 1 : 0)
+    end
+    save = Button.new(_("Save"))
+    cancel = Button.new(_("Cancel"))
+    form = Form.new([name_field] + fields + [save, cancel], index: focus_tags && !fields.empty? ? 1 : 0)
+    form.accept_button = save
+    form.cancel_button = cancel
+    saved = false
+    cancel.on(:press) { form.resume }
+    save.on(:press) do
+      updated = fields.map { |field| field.options[field.index] if field.index > 0 }
+      if name_field.text != title || updated != tags.map { |tag| selections[tag[0].to_s] }
+        name = (updated.compact.map { |value| "[#{value}]" } + [name_field.text]).reject(&:empty?).join(" ")
+        if name.strip.empty?
+          alert(p_("Forum", "Thread name cannot be empty."))
+          form.index = name_field
+          form.focus
+          next
+        end
+        saved = forum_attempt(_("Saved")) { EltenLink::Forum.rename_thread(elten_link, thread_id: thread.id, name: name) }
+        next unless saved
+      end
+      form.resume
+    end
+    form.wait
+    saved
+  end
+
   def context_forums(menu)
     if @frmsel.options.size > 0
       menu.option(p_("Forum", "Open")) {
@@ -2220,6 +2417,7 @@ form.focus
             EltenLink::Forum.follow_forum(elten_link, forumid: @sforums[@frmsel.index].id)
           }
             alert(p_("Forum", "You are now following this forum."))
+            Scene_Forum.invalidate_structure!
             @sforums[@frmsel.index].followed = true
           end
         else
@@ -2227,6 +2425,7 @@ form.focus
             EltenLink::Forum.unfollow_forum(elten_link, forumid: @sforums[@frmsel.index].id)
           }
             alert(p_("Forum", "You are no longer following this forum."))
+            Scene_Forum.invalidate_structure!
             @sforums[@frmsel.index].followed = false
           end
         end
@@ -2245,6 +2444,7 @@ form.focus
           if forum_attempt(nil) {
             EltenLink::Forum.mark_forum_as_read(elten_link, forumid: @sforums[@frmsel.index].id)
           }
+            Scene_Forum.invalidate_structure!
             for t in @threads
               t.readposts = t.posts if t.forum.id == @sforums[@frmsel.index].id
             end
@@ -2252,7 +2452,7 @@ form.focus
             @sforums[@frmsel.index].group.readposts = @forums.find_all{|f|f.group==@sforums[@frmsel.index].group}.map{|f|f.readposts}.sum
             apply_forum_row_states(@frmsel.index, @sforums[@frmsel.index])
             @frmsel.rows[@frmsel.index][3]="0"
-            @frmsel.reload
+            @frmsel.reload_row(@frmsel.index)
             alert(p_("Forum", "The forum has been marked as read."))
           end
         end
@@ -2301,7 +2501,6 @@ form.focus
               getcache
               forumsload(@group)
 @frmsel.index=@frmsel.options.find_index(command)||0
-@frmsel.focus
 @grpsetindex=@group
 break
             end
@@ -2317,6 +2516,7 @@ break
           if forum_attempt(nil) {
             EltenLink::Forum.set_forum_closed(elten_link, forumid: @sforums[@frmsel.index].id, closed: clo)
           }
+            Scene_Forum.invalidate_structure!
             if @sforums[@frmsel.index].closed
               @sforums[@frmsel.index].closed = false
               refresh_forum_row
@@ -2326,7 +2526,6 @@ break
               refresh_forum_row
               alert(p_("Forum", "The forum has been closed"))
             end
-            @frmsel.reload
           end
         } if can_manage_forums
         m.option(p_("Forum", "Edit forum tags"), nil, "t") {
@@ -2374,9 +2573,9 @@ break
     sortermenu(1, @group, menu)
     menu.option(_("Refresh"), nil, "r") {
       @frmsetid=@sforums[@frmsel.index].id if @sforums.size>0
-@@lastCacheIdent=nil
-    next unless getcache
+      next unless getcache(force_full: true)
       forumsload(@group)
+      @frmsel.focus
     }
   end
 
@@ -2409,7 +2608,26 @@ break
     end
   end
 
-  def threadsmain(id)
+  def thread_list_header(id, forum)
+    return forum.fullname if forum
+
+    case id
+    when -1 then np_("Forum", "Followed thread", "Followed threads", @sthreads.size)
+    when -2 then p_("Forum", "New posts in followed threads")
+    when -3 then @query.is_a?(Struct_Forum_Group) ? @query.name : p_("Forum", "Search results")
+    when -4 then p_("Forum", "New threads on followed forums")
+    when -6 then p_("Forum", "New posts on followed forums")
+    when -7 then p_("Forum", "New mentions")
+    when -8 then p_("Forum", "Threads popular with my friends")
+    when -9 then p_("Forum", "My threads")
+    when -10 then np_("Forum", "Marked thread", "Marked threads", @sthreads.size)
+    when -11 then p_("Forum", "Received mentions")
+    when -12 then np_("Forum", "Thread offered to my group", "Threads offered to my groups (%{count})", @sthreads.size) % { count: @sthreads.size }
+    else p_("Forum", "Threads")
+    end
+  end
+
+  def threadsmain(id, announce_header: true)
     # Fetch remote lists before changing the current list or its selection.
     if [-7, -11].include?(id)
       mentions = forum_fetch(nil) { EltenLink::Forum.list_mentions(elten_link, all: id == -11) }
@@ -2429,10 +2647,8 @@ break
     @forum = id
     index = @lastthreadindex
     @lastthreadindex = nil
-    @forumtype = 0
-    for forum in @forums
-      @forumtype = forum.type if forum.id == id
-    end
+    target_forum = @forums.find { |candidate| candidate.id == id }
+    @forumtype = target_forum&.type || 0
     @sthreads = []
     rsl=[]
     if id==-3
@@ -2576,6 +2792,7 @@ break
     end
     index = @sthreads.size - 1 if index!=nil && index >= @sthreads.size
     setindex=nil
+    date_translations = {}
     thrselt = @sthreads.map{|thread|
     if setindex==nil
       if id!=-11
@@ -2590,29 +2807,30 @@ break
       tmp[2]=thread.posts.to_s
       tmp[3]=(thread.posts - thread.readposts).to_s
       tmp[4]="(#{thread.forum.fullname}, #{thread.forum.group.name})" if id==-11
-            tmp
+      tmp << activity_date(thread.lastupdate, date_translations)
+      tmp
     }
     index=@sthreads.index(setindex)||0 if index==nil
     if !(@pre==nil&&@preparam!=nil)
     @pre = nil
     @preparam = nil
     end
-    header = p_("Forum", "Select thread")
-    header = "" if id == -2 or id == -4 or id == -6 or id == -7
     thrselh = [nil, p_("Forum", "Author"), p_("Forum", "posts"), p_("Forum", "Unread")]
     thrselh[4]=nil if id==-11
-    @thrsel = TableBox.new(thrselh, thrselt, index: index, header: header, quiet: true, flags: ListBox::Flags::Tagged)
+    thrselh << p_("Forum", "Last activity")
+    column = LocalConfig["ForumColumnThread", type: :numeric] || 0
+    @thrsel = TableBox.new(thrselh, thrselt, index: index, header: thread_list_header(id, target_forum),
+      quiet: true, flags: ListBox::Flags::Tagged, column: column)
     @sthreads.each_with_index do |thread, i|
       apply_thread_row_states(i, thread, id)
     end
     @thrsel.trigger(:move)
-    @thrsel.column = LocalConfig["ForumColumnThread", type: :numeric] if LocalConfig["ForumColumnThread", type: :numeric] != nil
-          @thrsel.bind_context(p_("Forum", "Forum")) { |menu| context_threads(menu) }
-    if @tag!=nil
-          @thrsel.tag=@tag
-          @tag=nil
-          end
-          @thrsel.focus
+    @thrsel.bind_context(p_("Forum", "Forum")) { |menu| context_threads(menu) }
+    if @tag != nil
+      @thrsel.tag = @tag
+      @tag = nil
+    end
+    @thrsel.focus(announce_header: announce_header)
     loop do
       loop_update
       @thrsel.update
@@ -2622,16 +2840,16 @@ break
         return $scene=Scene_Main.new if @pre==nil && forum_target?(@preparam)
         if forum_id?(id)
           @frmsetid = id
-          return forumsmain
+          return forumsmain(announce_header: false)
         elsif id == -2 or id == -4 or id == -6 or id == -7
           return $scene = Scene_Main.new
         else
           @grpsetindex = @query.groupid if id == -3 && @query.is_a?(Struct_Forum_SearchQuery)
-          return groupsmain
+          return groupsmain(announce_header: false)
         end
       end
-      if key_pressed?(:key_enter) or (key_pressed?(:key_right) and !key_held?(0x10)) and @sthreads.size > 0
-threadopen(@thrsel.index)
+      if (key_pressed?(:key_enter) || (key_pressed?(:key_right) && !key_held?(0x10))) && !@sthreads.empty?
+        threadopen(@thrsel.index)
       end
       break if $scene!=self
     end
@@ -2719,6 +2937,7 @@ threadopen(@thrsel.index)
           else
             alert(p_("Forum", "Thread marked"))
             end
+            Scene_Forum.invalidate_structure!
             @sthreads[@thrsel.index].marked = !@sthreads[@thrsel.index].marked
             if @forum == -10
               threadsmain(@forum)
@@ -2734,6 +2953,7 @@ threadopen(@thrsel.index)
             EltenLink::Forum.follow_thread(elten_link, thread_id: @sthreads[@thrsel.index].id)
           }
             alert(p_("Forum", "You are now following this thread."))
+            Scene_Forum.invalidate_structure!
             @sthreads[@thrsel.index].followed = true
           end
         else
@@ -2741,6 +2961,7 @@ threadopen(@thrsel.index)
             EltenLink::Forum.unfollow_thread(elten_link, thread_id: @sthreads[@thrsel.index].id)
           }
             alert(p_("Forum", "You are no longer following this thread."))
+            Scene_Forum.invalidate_structure!
             @sthreads[@thrsel.index].followed = false
             if @forum == -1
               @lastthreadindex = @thrsel.index
@@ -2797,18 +3018,19 @@ threadopen(@thrsel.index)
           end
         }
         m.option(p_("Forum", "Rename"), nil, "e") {
-          name = input_text(p_("Forum", "Type a new thread name"), flags: 0, text: @sthreads[@thrsel.index].name, escapable: true)
-          if name != nil
-            if forum_attempt(nil) {
-              EltenLink::Forum.rename_thread(elten_link, thread_id: @sthreads[@thrsel.index].id, name: name)
-            }
-              alert(p_("Forum", "The thread name has been changed."))
-              getcache
-              @lastthreadindex = @thrsel.index
-              threadsmain(@forum)
-            end
+          if edit_thread_title_and_tags(@sthreads[@thrsel.index])
+            getcache
+            @lastthreadindex = @thrsel.index
+            threadsmain(@forum)
           end
         }
+        m.option(p_("Forum", "Edit thread tags")) do
+          if edit_thread_title_and_tags(@sthreads[@thrsel.index], focus_tags: true)
+            getcache
+            @lastthreadindex = @thrsel.index
+            threadsmain(@forum)
+          end
+        end
         m.option(p_("Forum", "Delete thread"), nil, "-") {
           confirm(p_("Forum", "Do you really want to delete thread %{thrname}?")%{ :thrname => @sthreads[@thrsel.index].name }) do
             if forum_attempt(nil) {
@@ -2828,6 +3050,7 @@ threadopen(@thrsel.index)
           if forum_attempt(nil) {
             EltenLink::Forum.set_thread_closed(elten_link, thread_id: @sthreads[@thrsel.index].id, closed: clo)
           }
+            Scene_Forum.invalidate_structure!
             if @sthreads[@thrsel.index].closed
               @sthreads[@thrsel.index].closed = false
               refresh_thread_row
@@ -2837,7 +3060,6 @@ threadopen(@thrsel.index)
               refresh_thread_row
               alert(p_("Forum", "The thread has been closed"))
             end
-            @thrsel.reload
           end
         }
         s = p_("Forum", "Pin thread")
@@ -2847,6 +3069,7 @@ threadopen(@thrsel.index)
           if forum_attempt(nil) {
             EltenLink::Forum.set_thread_pinned(elten_link, thread_id: @sthreads[@thrsel.index].id, pinned: pin)
           }
+            Scene_Forum.invalidate_structure!
             if @sthreads[@thrsel.index].pinned
               @sthreads[@thrsel.index].pinned = false
               refresh_thread_row
@@ -2856,7 +3079,6 @@ threadopen(@thrsel.index)
               refresh_thread_row
               alert(p_("Forum", "Thread has been pinned"))
             end
-            @thrsel.reload
           end
         }
         if @sthreads[@thrsel.index].offered==0
@@ -2875,6 +3097,7 @@ forum_fetch([], nil) { EltenLink::Forum.group_members(elten_link, group_id: @sth
           EltenLink::Forum.offer_thread(elten_link, thread_id: @sthreads[@thrsel.index].id, group_id: dest.id)
         }
           alert(p_("Forum", "The offer has been created"))
+          Scene_Forum.invalidate_structure!
           @sthreads[@thrsel.index].offered=dest.id
           end
         end
@@ -2886,6 +3109,7 @@ forum_fetch([], nil) { EltenLink::Forum.group_members(elten_link, group_id: @sth
           EltenLink::Forum.offer_thread(elten_link, thread_id: @sthreads[@thrsel.index].id, group_id: 0)
         }
           alert(p_("Forum", "The offer has been withdrawn."))
+          Scene_Forum.invalidate_structure!
           @sthreads[@thrsel.index].offered=0
           end
         @thrsel.focus
@@ -2919,6 +3143,7 @@ forum_fetch([], nil) { EltenLink::Forum.group_members(elten_link, group_id: @sth
 if forum_attempt(nil) {
   EltenLink::Forum.accept_thread_offer(elten_link, thread_id: @sthreads[@thrsel.index].id, forum_id: dest.id)
 }
+  Scene_Forum.invalidate_structure!
   @sthreads[@thrsel.index].offered=0
   @sthreads[@thrsel.index].forum=dest
   alert(p_("Forum", "Offer accepted"))
@@ -2935,6 +3160,7 @@ if forum_attempt(nil) {
             EltenLink::Forum.refuse_thread_offer(elten_link, thread_id: @sthreads[@thrsel.index].id)
           }
             alert(p_("Forum", "Offer refused"))
+            Scene_Forum.invalidate_structure!
             @sthreads[@thrsel.index].offered=0
             if @forum==-12
               @sthreads.delete_at(@thrsel.index)
@@ -3134,6 +3360,7 @@ form.wait
         return if draft_data == nil
       end
     end
+    submission = EltenLink::Forum::Submission.new(draft_data["submission"])
     fields = [EditBox.new(p_("Forum", "Thread name"), type: 0, text: draft_data["title"].to_s, quiet: true)]
     if type == 0
       fields[1..6] = [EditBox.new(p_("Forum", "Post content"), type: EditBox::Flags::MultiLine, text: draft_data["text"], quiet: true), CheckBox.new(p_("Forum", "Use Markdown in this post"), checked: draft_data["markdown"] == true && holds_premiumpackage("courier")), nil, Button.new(p_("Forum", "Attach a poll")), nil, Button.new(p_("Forum", "Attach a file"))]
@@ -3155,7 +3382,7 @@ form.wait
     fields[-4].checked = draft_data["follow"] == true
     if draft
       draft.bind(form, fields[1]) {
-        { "title" => fields[0].text, "text" => fields[1].text, "markdown" => fields[2].checked,
+        { "title" => fields[0].text, "text" => fields[1].text, "markdown" => fields[2].checked, "submission" => submission.state,
           "forum_id" => forumclasses[form.fields[-3].index].id, "follow" => form.fields[-4].checked,
           "template_id" => draft_data["template_id"], "from_template" => draft_data["from_template"] == true,
           "tags" => current_tags.each_with_index.to_h { |tag, index|
@@ -3243,7 +3470,7 @@ form.wait
       send_confirmed = false
       loop_update
       if type==0
-      if (form.fields[0].text != "" and form.fields[1].text != "")
+      if form.fields[0].text_len.positive? && form.fields[1].text_len.positive?
         form.fields[-2] = Button.new(p_("Forum", "Send")) if form.fields[-2]==nil
       else
         form.fields[-2] = nil
@@ -3364,17 +3591,9 @@ form.wait
     if type == 0
       format=0
       format=form.fields[2].checked if form.fields[2]!=nil
-      attachments = nil
-      if files.size > 0
-        atts = ""
-        for f in files
-          atts += send_attachment(f) + ","
-        end
-        atts.chop! if atts[-1..-1] == ","
-        attachments = atts
-      end
       ft = forum_attempt(nil, p_("Forum", "Error creating thread!")) {
-        EltenLink::Forum.create_thread(elten_link, forumid: forumclasses[form.fields[-3].index].id, name: name, text: text, format: format, follow: form.fields[-4].checked, polls: polls, attachments: attachments, questions: questions)
+        attachments = submission.attachment_ids(elten_link, files)
+        EltenLink::Forum.create_thread(elten_link, forumid: forumclasses[form.fields[-3].index].id, name: name, text: text, format: format, follow: form.fields[-4].checked, polls: polls, attachments: attachments, questions: questions, submission: submission)
       }
     else
       fl = form.fields[1].get_recording_file(true)
@@ -3384,9 +3603,9 @@ if flp[0..3] != "OggS"
         return $scene = Scene_Main.new
       end
       ft = forum_attempt(nil, p_("Forum", "Error creating thread!")) {
-        EltenLink::Forum.create_audio_thread(elten_link, forumid: forumclasses[form.fields[-3].index].id, name: name, audio: flp, follow: form.fields[-4].checked, questions: questions)
+        EltenLink::Forum.create_audio_thread(elten_link, forumid: forumclasses[form.fields[-3].index].id, name: name, audio: flp, follow: form.fields[-4].checked, questions: questions, submission: submission)
       }
-      form.fields[1].delete_audio(true)
+      form.fields[1].delete_audio(true) if ft
     end
     if ft
       if draft
@@ -3395,62 +3614,42 @@ if flp[0..3] != "OggS"
       end
       alert(p_("Forum", "Thread has been created."))
     end
-    break if ft || type != 0
+    break if ft
     end
   ensure
     draft&.detach
   end
   
-  def getcache
-    loaded = self.class.getcache(elten_link)
-    @groups, @forums, @threads = @@groups, @@forums, @@threads
+  def getcache(force_full: false)
+    structure, loaded = StructureCache.fetch(elten_link, force_full: force_full)
+    use_forum_structure(structure)
     loaded
-    end
+  end
 
-  def self.getcache(client = nil)
-    begin
-    @@oldgroups = @@groups
-    @@oldforums = @@forums
-    @@oldthreads = @@threads
-  rescue NameError
-    @@oldgroups = []
-    @@oldforums = []
-    @@oldthreads = []
-        end
-    structure = EltenLink::Forum.structure(
-      client || EltenLink.client(self),
-      last_ident: @@lastCacheIdent,
-      last_cache: @@lastCache,
-      old_groups: @@oldgroups,
-      old_forums: @@oldforums,
-      old_threads: @@oldthreads
-    )
-    @@groups = structure.groups
-    @@forums = structure.forums
-    @@threads = structure.threads
-    @@url_templates = structure.url_templates
-    @@lastCache = structure.raw_cache
-    @@lastCacheIdent = structure.ident
-    @@lastCacheTime = structure.loaded_at
-    true
-  rescue StandardError => error
-    @@groups, @@forums, @@threads = @@oldgroups, @@oldforums, @@oldthreads
-    unless error.is_a?(EltenLink::Error) && error.code.to_s == "cancelled"
-      Log.error("Failed to load forum data: "+error.message)
-      alert(_("Error"))
-    end
-    false
-      end
+  def self.getcache(client = nil, force_full: false)
+    StructureCache.fetch(client || EltenLink.client(self), force_full: force_full).last
+  end
+
+  def self.invalidate_structure!
+    StructureCache.with_session { |current| current.structure&.invalidate! }
+  end
 
   def getstruct
-    getcache
-    return { "groups" => @groups, "forums" => @forums, "threads" => @threads, "url_templates" => @@url_templates }
+    structure, = StructureCache.fetch(elten_link)
+    use_forum_structure(structure)
+    StructureCache.export(structure)
   end
-  
+
   def self.getstruct(require_fresh: false)
-    loaded = self.getcache
+    structure, loaded = StructureCache.fetch(EltenLink.client(self))
     return nil if require_fresh && !loaded
-    return { "groups" => @@groups, "forums" => @@forums, "threads" => @@threads, "url_templates" => @@url_templates }
+    StructureCache.export(structure)
+  end
+
+  private def use_forum_structure(structure)
+    @groups = structure&.groups || []
+    @forums = structure&.forums || []
+    @threads = structure&.threads || []
   end
 
   def usequery
@@ -3812,17 +4011,24 @@ loop do
   end
       end
   
-  def refresh
+  def refresh(after_unconfirmed_reply: false)
+    reply_fields = @form.fields.drop(@postscount * POST_FIELDS) if after_unconfirmed_reply
     pretext=""
     pretext=@textfields[0].text if @textfields!=nil
     lastindex=nil
     lastindex=@form.index if @form!=nil
     index=-1
-    return unless getcache
+    unless getcache
+      if after_unconfirmed_reply
+        @form.index = first_unread_or_last_index
+        @form.focus
+      end
+      return
+    end
     begin
-      @sponsors = EltenLink::Admins.users(elten_link, "sponsors")
+      sponsors = EltenLink::Admins.users(elten_link, "sponsors").to_h { |name| [name, true] }
     rescue EltenLink::Error
-      @sponsors = []
+      sponsors = {}
     end
     @fields = []
     @closed_thread_reply_button = nil
@@ -3842,12 +4048,10 @@ loop do
       label+=" (#{p_("Forum", "Banned")})" if post.banned
       label+=" (#{p_("Forum", "Account archived")})" if post.archived
       post_field = EditBox.new(label, type: flags, text: "", quiet: true)
-      update_post_field(post_field, post, signature_mode)
+      update_post_field(post_field, post, signature_mode, post_index: i)
       post_field.audio_url = post.audio_url if post.respond_to?(:audio_url) && post.audio_url.to_s != ""
-      @fields += [post_field, nil, nil, question_display_button(post)]
-if @sponsors.include?(post.author)
-  post_field.add_sound("user_sponsor")
-end
+      @fields.push(post_field, nil, nil, question_display_button(post))
+      post_field.add_sound("user_sponsor") if sponsors.key?(post.author)
       @fields[-2] = ListBox.new(name_attachments(post.attachments), header: p_("Forum", "Attachments")) if post.attachments.size > 0
       if post.polls.size > 0
         names = []
@@ -3860,6 +4064,12 @@ end
         end
         @fields[-3] = ListBox.new(names, header: p_("Forum", "Polls")) if names.size == post.polls.size
       end
+    end
+
+    if after_unconfirmed_reply
+      # Keep the existing reply controls, including any recording and uploaded attachments.
+      @fields.concat(reply_fields)
+      return focus_thread_form(first_unread_or_last_index)
     end
 
     index = @readposts * POST_FIELDS if index == -1 && @query == :first_unread && @readposts < @postscount
@@ -3889,6 +4099,7 @@ end
       if @noteditable == false && @type != 1
         @reply_draft ||= Draft.new("thread:#{@thread}", config_key: "ForumDrafts", collection: "forum_drafts")
         data = @reply_draft.restore({ "text" => pretext, "markdown" => markdown })
+        @reply_submission ||= EltenLink::Forum::Submission.new(data["submission"])
         @textfields[0].set_text(data["text"]) if @textfields[0].text != data["text"]
         @textfields[3].checked = data["markdown"] == true && holds_premiumpackage("courier")
       end
@@ -3914,6 +4125,16 @@ end
         @fields.push(Button.new(p_("Forum", "Return")))
     index=lastindex if lastindex!=nil && index<@form.fields.size
     @attachments = []
+    focus_thread_form(index)
+  end
+
+  def first_unread_or_last_index
+    return @type == 2 ? 0 : 1 if @posts.empty?
+    last = @posts.length - 1
+    (@readposts.between?(0, last) ? @readposts : last) * POST_FIELDS
+  end
+
+  def focus_thread_form(index)
     @form = Form.new(@fields, index: index, quiet: true)
     @form.hide(@fields.size-2) if @threadclass.forum.group.preventattachments
     @form.bind_context(p_("Forum", "Forum")) {|menu|context(menu)}
@@ -3923,7 +4144,9 @@ end
 
   def bind_reply_draft
     return if @reply_draft == nil
-    @reply_draft.bind(@form, @textfields[0]) { { "text" => @textfields[0].text, "markdown" => @textfields[3].checked } }
+    @reply_draft.bind(@form, @textfields[0]) {
+      { "text" => @textfields[0].text, "markdown" => @textfields[3].checked, "submission" => @reply_submission.state }
+    }
   end
   
   def forum_signature_mode
@@ -3957,9 +4180,9 @@ end
     ]
   end
 
-  def forum_post_parts(post, signature_mode)
+  def forum_post_parts(post, signature_mode, post_index: nil)
+    post_index ||= @posts.index(post) || 0
     add = ""
-    i = @posts.find_index(post)||0
     if post.edited
       add = p_("Forum", "This post has been edited")
     end
@@ -3978,28 +4201,32 @@ end
       end
       segments.push(signature)
     end
-    footer = [post.date, add, (i + 1).to_s + "/" + @posts.size.to_s]
+    footer = [post.date, add, "#{post_index + 1}/#{@posts.size}"]
     [segments, footer]
   end
 
-  def generate_posttext(post, signature_mode=effective_forum_signature_mode)
-    segments, footer = forum_post_parts(post, signature_mode)
-    (segments + footer).map { |segment| forum_post_segment(segment) }.reject { |segment| segment == "" }.join("\r\n")
+  def join_forum_post_segments(segments)
+    segments.map { |segment| forum_post_segment(segment) }.reject(&:empty?).join("\r\n")
   end
 
-  def update_post_field(field, post, signature_mode=effective_forum_signature_mode)
-    field.set_text(generate_posttext(post, signature_mode))
+  def generate_posttext(post, signature_mode=effective_forum_signature_mode, post_index: nil)
+    segments, footer = forum_post_parts(post, signature_mode, post_index: post_index)
+    join_forum_post_segments(segments + footer)
+  end
+
+  def update_post_field(field, post, signature_mode=effective_forum_signature_mode, post_index: nil)
+    segments, footer = forum_post_parts(post, signature_mode, post_index: post_index)
+    field.set_text(join_forum_post_segments(segments + footer))
     return field if signature_mode != SIGNATURE_MODE_SOUND
 
     signature = forum_post_segment(post.signature).gsub("\r\n", "\n")
     return field if signature == ""
 
-    _segments, footer = forum_post_parts(post, signature_mode)
-    footer = footer.map { |segment| forum_post_segment(segment).gsub("\r\n", "\n") }.reject { |segment| segment == "" }.join("\n")
+    footer = join_forum_post_segments(footer).gsub("\r\n", "\n")
     text = field.text_range_exclusive(0, field.text_len)
     index = text.rindex(signature + "\n" + footer)
     if index == nil
-      field.set_text(generate_posttext(post, SIGNATURE_MODE_TEXT))
+      field.set_text(generate_posttext(post, SIGNATURE_MODE_TEXT, post_index: post_index))
       return field
     end
     field.add_speak_callback(index) { play_sound("editbox_signature") }
@@ -4011,36 +4238,31 @@ end
   end
 
   def textsendupdate
-    if @form.fields[@postscount * POST_FIELDS + 1].text == "" and @form.fields[@postscount * POST_FIELDS + 3] != nil
-      @form.fields[@postscount * POST_FIELDS + 3] = nil
-    elsif @form.fields[@postscount * POST_FIELDS + 1].text != "" and @form.fields[@postscount * POST_FIELDS + 3] == nil
-      @form.fields[@postscount * POST_FIELDS + 3] = Button.new(p_("Forum", "Send"))
+    reply_index = @postscount * POST_FIELDS + 1
+    send_index = @postscount * POST_FIELDS + 3
+    if @form.fields[reply_index].text_len.zero?
+      @form.fields[send_index] = nil if @form.fields[send_index]
+    else
+      @form.fields[send_index] ||= Button.new(p_("Forum", "Send"))
     end
-    if (@form.fields[@postscount * POST_FIELDS + 3]!=nil && @form.fields[@postscount * POST_FIELDS + 3].pressed?) or (key_pressed?(:key_enter) and key_held?(0x11) and @form.index == @postscount * POST_FIELDS + 1)
+    if @form.fields[send_index]&.pressed? || (key_pressed?(:key_enter) && key_held?(0x11) && @form.index == reply_index)
       return if ![1,2].include?(@threadclass.forum.group.role) and !canjoin
       text=@form.fields[@postscount * POST_FIELDS + 1].text
-      attachments = nil
-      if @attachments.size > 0
-        atts = ""
-        for f in @attachments
-          atts += send_attachment(f) + ","
-        end
-        atts.chop! if atts[-1..-1] == ","
-        attachments = atts
-      end
       format = 0
       if @form.fields[@postscount * POST_FIELDS + 4]!=nil
         format = @form.fields[@postscount * POST_FIELDS + 4].checked
         end
-      if forum_attempt(nil) {
-        EltenLink::Forum.create_post(elten_link, thread_id: @thread, text: text, attachments: attachments, format: format, questions: @reply_questions)
+      if forum_attempt(nil, on_already_seen: -> { refresh(after_unconfirmed_reply: true) }) {
+        attachments = @reply_submission.attachment_ids(elten_link, @attachments)
+        EltenLink::Forum.create_post(elten_link, thread_id: @thread, text: text, attachments: attachments,
+                                    format: format, questions: @reply_questions, submission: @reply_submission)
       }
         @form.fields[@postscount * POST_FIELDS + 1].set_text("")
         @reply_questions.clear
         @reply_draft&.sent
         alert(p_("Forum", "The post was created."))
+        return main
       end
-      return main
     end
   end
 
@@ -4059,8 +4281,9 @@ end
         alert(_("Error"))
         return $scene = Scene_Main.new
       end
-      if forum_attempt(nil, p_("Forum", "Post creation failure.")) {
-        EltenLink::Forum.create_audio_post(elten_link, thread_id: @thread, audio: fl, questions: @reply_questions)
+      @reply_submission ||= EltenLink::Forum::Submission.new
+      if forum_attempt(nil, p_("Forum", "Post creation failure."), on_already_seen: -> { refresh(after_unconfirmed_reply: true) }) {
+        EltenLink::Forum.create_audio_post(elten_link, thread_id: @thread, audio: fl, questions: @reply_questions, submission: @reply_submission)
       }
         @reply_questions.clear
               f.delete_audio(true)
@@ -4108,7 +4331,8 @@ end
       }
     end
     if @form.index < @postscount * POST_FIELDS
-      post=@posts[@form.index / POST_FIELDS]
+      post_index = @form.index / POST_FIELDS
+      post = @posts[post_index]
       if @threadclass != nil && @threadclass.forum.group.role!=3
       s=p_("Forum", "Like this post")
 s=p_("Forum", "Dislike this post") if post.liked==true
@@ -4128,7 +4352,9 @@ if forum_attempt(nil) {
     post.likes-=1
     speak(p_("forum", "This post is no longer liked"))
   end
-  update_post_field(@form.fields[@form.index / POST_FIELDS *  POST_FIELDS], post)
+  current_index = post_index
+  current_index = @posts.index { |listed| listed.equal?(post) } unless @posts[post_index].equal?(post)
+  update_post_field(@form.fields[current_index * POST_FIELDS], post, post_index: current_index) if current_index
 end
 }
 end
@@ -4289,6 +4515,7 @@ if post.edited && !post.locked
           else
             alert(p_("Forum", "Thread marked"))
             end
+            Scene_Forum.invalidate_structure!
             @threadclass.marked = !@threadclass.marked
           end
           end
@@ -4686,10 +4913,25 @@ end
 btn_mentionOK.on(:press) {
 if lst_users.multiselections.size > 0
 selections = lst_users.multiselections()
-sent = forum_attempt(nil) {
+sent = begin
   selected_users = selections.map { |index| users[index] }
   EltenLink::Forum.create_mentions(elten_link, users: selected_users, message: edt_message.text, thread_id: thread, post_id: post)
-}
+  true
+rescue EltenLink::Error => error
+  log_forum_error(error)
+  unless error.code.to_s == "cancelled"
+    message = case error.code.to_s
+    when "forum.mention_not_allowed"
+      p_("Forum", "A selected user cannot receive this mention. All selected users must have access to the thread and have added you to their contacts.")
+    when "network_error", "timeout"
+      p_("Forum", "The server could not confirm whether the mentions were sent. Check your connection before trying again.")
+    else
+      p_("Forum", "Could not send the mentions: %{error}") % { error: error.message }
+    end
+    alert(message)
+  end
+  false
+end
 if sent
 alert(np_("Forum", "The mention has been sent.", "The mentions have been sent.", selections.size))
 form.resume
@@ -4822,6 +5064,7 @@ form.wait
       thread_name: EditBox.new(p_("Forum", "Thread name"), text: @threadclass.name, quiet: true, max_length: 512),
       post_text: EditBox.new(p_("Forum", "Post content"), type: EditBox::Flags::MultiLine, text: post.post, quiet: true)
     }
+    input_fields[:thread_name].add_tip(p_("Forum", "To change tags, edit the values in square brackets at the start of the thread name."))
     chk_multiple_posts=CheckBox.new(p_("Forum", "Select multiple posts"))
     lst_posts=ListBox.new(report_posts.each_with_index.map { |candidate, index| "#{index+1}: #{candidate.author}: #{(candidate.transcription.to_s.strip!="" ? candidate.transcription : candidate.post)[0...5000]}" }, header: p_("Forum", "Posts"), index: reported_index, flags: ListBox::Flags::MultiSelection)
     lst_posts.require_multiselection_indices([reported_index])
@@ -5965,9 +6208,12 @@ def apply_settings
   end
   saved = forum_attempt(nil) { EltenLink::Forum.update_group_settings(elten_link, group_id: @group.id, settings: j) }
   if saved
-    @group.reportreasons=currentconfig("report_reasons").to_a.dup
-    featured_thread_definitions.each do |field, _label|
-      @group.public_send("#{field}=", currentconfig(field.to_s).to_i)
+    reasons = currentconfig("report_reasons").to_a
+    featured = featured_thread_definitions.to_h { |field, _label| [field, currentconfig(field.to_s).to_i] }
+    if @group.reportreasons != reasons || featured.any? { |field, id| @group.public_send(field) != id }
+      Scene_Forum.invalidate_structure!
+      @group.reportreasons = reasons.dup
+      featured.each { |field, id| @group.public_send("#{field}=", id) }
     end
   end
   saved

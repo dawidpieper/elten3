@@ -41,6 +41,15 @@ class SpeechOutput
       []
     end
 
+    def voice_settings
+      return outputs.flat_map(&:voice_settings) if self == SpeechOutput
+      []
+    end
+
+    # A driver can return an action to run after the settings form applies its changes.
+    def load_settings
+    end
+
     def output_for_voice(voice)
       voice = voice.to_s
       outputs.find { |output| output.matches_voice?(voice) }
@@ -198,6 +207,10 @@ class SpeechOutput
 
     def speaking?
       false
+    end
+
+    def speech_wait_status
+      !!speaking?
     end
 
     def stop

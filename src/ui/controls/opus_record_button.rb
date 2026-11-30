@@ -27,6 +27,9 @@ super(label)
     @usevbr = 1
     @recorder=nil
     @status = 0
+    @source_changed = false
+    @source_needs_upload = false
+    @uploaded_source = nil
     @current_filename=@filename
     @form = Form.new([
     @btn_record = Button.new(p_("EAPI_Form", "record")),
@@ -49,6 +52,9 @@ super(label)
     @btn_record.on(:press) {
         if @status==0 or confirm(p_("EAPI_Form", "Are you sure you want to delete the previous recording and create a new one?"))
           @current_filename = @filename
+    @source_changed = true
+    @source_needs_upload = true
+    @uploaded_source = nil
     play_sound("recording_start")
     @status = 1
     @recorder = Recorder.opus_recording(@filename, @bitrate, @framesize, @application, @usevbr, @timelimit)
@@ -74,12 +80,10 @@ end
   end
       }
     @btn_stop.on(:press) {
-    @recorder.stop
+    finish_recording
     @form.delete_timer(@recinfotimer) if @recinfotimer!=nil
     @form.delete_timer(@recstoptimer) if @recstoptimer!=nil
     play_sound("recording_stop")
-    @recorder=nil
-    @status = 2
     @form.show(@btn_record)
     @form.show(@btn_tags) if holds_premiumpackage("audiophile")
     @form.show(@btn_play)
@@ -150,11 +154,24 @@ delete_audio
         return true if @status==0
             if @filename!=@current_filename or force or confirm(p_("EAPI_Form", "Are you sure you want to delete recorded audio?"))
               @btn_stop.press if @recorder!=nil
-        File.delete(@filename) if FileTest.exists?(@filename)
+        if FileTest.exists?(@filename)
+          begin
+            File.delete(@filename)
+          rescue StandardError => error
+            Log.warning("Cannot delete recorded audio #{File.basename(@filename.to_s.tr("\\", "/")).inspect}: #{error.class}: #{error.message}")
+            unless force
+              alert(p_("EAPI_Form", "The recording file could not be deleted. Details: %{error}") % { error: error.message.to_s })
+              return false
+            end
+          end
+        end
         @form.hide(@btn_delete)
         @form.hide(@btn_tags)
         @form.hide(@btn_play)
         @status=0
+        @source_changed = true
+        @source_needs_upload = false
+        @uploaded_source = nil
                 return true
       else
         return false
@@ -397,6 +414,9 @@ lst_chapters.focus
 lst_tags.trigger(:move)
 btn_save.on(:press) {
 @tags = tgs
+@source_changed = true
+@source_needs_upload = true
+@uploaded_source = nil
 alert(_("Saved"))
 form.resume
 }
@@ -407,14 +427,46 @@ form.resume
       def show
         @form.index=0
         @form.wait
+      ensure
+        finish_recording
       end
       def start_recording
         @btn_record.press
         @form.index = @recorder == nil ? @btn_record : @btn_pause
         @form.wait
+      ensure
+        finish_recording
+      end
+      private def finish_recording
+        return if @recorder == nil
+        @recorder.stop
+        @recorder = nil
+        @status = 2
+      rescue Exception => error
+        raise unless scene_restart_unwinding?
+        @recorder = nil
+        @status = 2
+        Log.error("Recorder restart cleanup failed: #{error.class}: #{error.message}\n#{Array(error.backtrace).join("\n")}") if defined?(Log)
       end
       def empty?
         @status==0
+      end
+      def source
+        @status==2 ? @current_filename : nil
+      end
+      def source_changed?
+        @source_changed == true
+      end
+      def source_needs_upload?
+        @status==2 && @source_needs_upload == true
+      end
+      def uploaded_source
+        @status==2 ? @uploaded_source : nil
+      end
+      def mark_uploaded_source(file)
+        return if @status!=2
+        @uploaded_source = file
+        @source_needs_upload = false
       end
       def source_duration
         return nil if @status!=2
@@ -428,10 +480,13 @@ form.resume
           sound.close rescue nil if sound!=nil
         end
       end
-      def set_source(file)
+      def set_source(file, changed: true, needs_upload: changed)
         @btn_stop.press if @recorder!=nil
                 @status=2
         @current_filename = file
+        @source_changed = changed
+        @source_needs_upload = needs_upload
+        @uploaded_source = (!needs_upload && (file[0..4]=="http:" || file[0..5]=="https:")) ? file : nil
         @form.show(@btn_tags) if holds_premiumpackage("audiophile")
         @form.show(@btn_play)
         if file[0..4]=="http:" or file[0..5]=="https:"

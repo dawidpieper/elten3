@@ -4,14 +4,28 @@
 # Elten is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details. 
 # You should have received a copy of the GNU General Public License along with Elten. If not, see <https://www.gnu.org/licenses/>. 
 
-class Scene_FeedViewer
-  def initialize(n, scene=nil, first=true)
-    @ind=-1
-    @n=n
-    @scene=scene
-    @first=first
+module FeedNavigation
+  def return_from_feed
+    @from_feed = true
+    self
   end
+end
+
+class Scene_FeedViewer
+  include FeedNavigation
+
+  def initialize(n, scene=nil, first=true, feed_parent: nil)
+    @n = n
+    @scene = scene
+    @first = first && feed_parent.nil?
+    @feed_parent = feed_parent
+    @from_feed = !feed_parent.nil?
+  end
+
   def main
+    @feed_generation = Session.feed_generation
+    previous_index = @sel&.index
+    previous_id = @feeds[previous_index]&.id if previous_index
     begin
       @feeds = []
       if @n.is_a?(String)
@@ -26,7 +40,7 @@ class Scene_FeedViewer
     rescue EltenLink::Error => e
       Log.warning("Feed viewer load failed: #{e.message}")
       alert(_("Error"))
-      $scene=@scene || Scene_Main.new
+      $scene = @feed_parent || @scene || Scene_Main.new
       return
     end
 selt=@feeds.map{|f|
@@ -41,36 +55,41 @@ rescue Exception
 parts << EltenAPI::SpeechCommands::SoundCommand.new("listbox_itemcontaining", " "+p_("EAPI_Speech", "Containing")+": ", "->", immediate: true) if f.responses>0
 EltenAPI::SpeechSequence.new(parts)
 }
-ind=0
-ind=selt.size-1 if selt.size>0 && @n.is_a?(FeedMessage)
-ind=@ind if @ind!=-1
-@sel = ListBox.new(selt, header: p_("FeedViewer", "Feed"), index: ind, flags: 0, quiet: true)
-configure_feed_list_audio(@sel, @feeds)
-@sel.focus
-@sel.bind_context{|menu|context(menu)}
-loop do
-  loop_update
-  @sel.update
-  break if key_pressed?(:key_escape) or key_pressed?(:key_tab) or (@first!=true && @sel.collapsed?)
-  break if $scene!=self
-  if @sel.expanded? && @feeds.size>0 && @feeds[@sel.index].responses>0 && !responses_shown?(@feeds[@sel.index])
-    feed=@feeds[@sel.index]
-$scene = Scene_FeedViewer.new(feed, $scene, false)
-end
-if @sel.selected? and @feeds.size>0
-  feedshow(@feeds[@sel.index])
-  loop_update
+    if previous_index
+      index = @feeds.index { |feed| feed.id == previous_id } || previous_index.clamp(0, [@feeds.size - 1, 0].max)
+    else
+      index = @n.is_a?(FeedMessage) && !@feeds.empty? ? @feeds.size - 1 : 0
+    end
+    @sel = ListBox.new(selt, header: p_("FeedViewer", "Feed"), index: index, quiet: true)
+    configure_feed_list_audio(@sel, @feeds)
+    @sel.focus(announce_header: !@from_feed)
+    @from_feed = false
+    @sel.bind_context { |menu| context(menu) }
+    loop do
+      loop_update
+      break if $scene != self
+      @sel.update
+      break if $scene != self
+      if key_pressed?(:key_escape) || key_pressed?(:key_tab) || (!@first && @sel.collapsed?)
+        $scene = @feed_parent&.return_from_feed || @scene || Scene_Main.new
+        break
+      end
+      feed = @feeds[@sel.index]
+      if feed && @sel.expanded? && feed.responses > 0 && !responses_shown?(feed)
+        open_feed_responses(feed)
+        break
+      elsif feed && @sel.selected?
+        feedshow(feed)
+        @sel.focus if $scene == self
+        loop_update
+      end
+    end
   end
-end
-@ind=@sel.index
-if $scene==self
-if @scene!=nil
-  $scene=@scene
-else
-  $scene=Scene_Main.new
-end
-end
-end
+
+  def open_feed_responses(feed)
+    $scene = Scene_FeedViewer.new(feed, feed_parent: self)
+  end
+
 def responses_shown?(feed)
   return false if !@n.is_a?(FeedMessage)
   feed.id==@n.id || (@n.response>0 && feed.id==@n.response)
@@ -82,12 +101,12 @@ def context(menu)
     if feed.responses>0
       if !responses_shown?(feed)
       menu.option(p_("FeedViewer", "Show responses"), nil, "d") {
-      $scene = Scene_FeedViewer.new(feed, $scene, false)
+        open_feed_responses(feed)
       }
       end
     elsif feed.response>0
       menu.option(p_("FeedViewer", "Show conversation"), nil, "d") {
-      $scene = Scene_FeedViewer.new(feed, $scene, false)
+        open_feed_responses(feed)
       }
     end
     if feed.likes>0
@@ -128,27 +147,35 @@ dialog_close
     response=feed.response if feed.response>0
     feed_new(users.uniq, response)
     }
-    s=p_("FeedViewer", "Like this message")
-    s=p_("FeedViewer", "Dislike this message") if feed.liked
-    menu.option(s, nil, "k") {
-    begin
-      EltenLink::Feeds.set_liked(elten_link, feed.id, !feed.liked)
-    rescue EltenLink::Error => e
-      Log.warning("Feed like toggle failed: #{e.message}")
-    alert(_("Error"))
-  else
-    st=(feed.liked)?(p_("FeedViewer", "Message disliked")):(p_("FeedViewer", "Message liked"))
-    feed.liked=!feed.liked
-    alert(st)
-    end
+    generation = @feed_generation
+    liked = !feed.liked
+    label = liked ? p_("FeedViewer", "Like this message") : p_("FeedViewer", "Dislike this message")
+    menu.option(label, nil, "k") {
+      next unless generation == Session.feed_generation
+      begin
+        EltenLink::Feeds.set_liked(elten_link, feed.id, liked)
+      rescue EltenLink::Error => e
+        Log.warning("Feed like toggle failed: #{e.message}")
+        alert(_("Error"))
+      else
+        Session.confirm_feed_like(feed, liked, generation: generation)
+        EltenLink::Feeds.apply_liked(feed, liked)
+        alert(liked ? p_("FeedViewer", "Message liked") : p_("FeedViewer", "Message disliked"))
+      end
     }
   if feed.user==Session.name
     menu.option(_("Delete"), nil, :del) {
-    confirm(p_("FeedViewer", "Are you sure you want to delete this post?")) {
-    delete_feed(feed.id)
-    }
-    play_sound("editbox_delete")
-    @sel.disable_item(@sel.index)
+    if confirm(p_("FeedViewer", "Are you sure you want to delete this post?"))
+      begin
+        delete_feed(feed.id)
+      rescue EltenLink::Error => e
+        Log.warning("Feed deletion failed: #{e.message}")
+        alert(_("Error"))
+      else
+        play_sound("editbox_delete")
+        @sel.disable_item(@sel.index)
+      end
+    end
     }
   end
   end

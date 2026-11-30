@@ -6,6 +6,52 @@ require "cgi"
 
 module EltenAPI
   module InvisibleInterface
+    # Collapse only adjacent repetitions of one global shortcut while the
+    # Invisible Interface worker is busy. Alternating shortcuts and non-hotkey
+    # jobs retain their exact order.
+    class HotkeyJobQueue
+      def initialize
+        @jobs = []
+        @mutex = Mutex.new
+        @ready = ConditionVariable.new
+      end
+
+      def <<(job)
+        @mutex.synchronize do
+          return self if @closed
+          tail = @jobs[-1]
+          return self if same_hotkey?(tail, job)
+          @jobs << job
+          @ready.signal
+        end
+        self
+      end
+
+      def pop(non_block=false)
+        @mutex.synchronize do
+          raise ThreadError, "queue empty" if non_block && @jobs.empty?
+          @ready.wait(@mutex) while @jobs.empty? && !@closed
+          @jobs.shift
+        end
+      end
+
+      def close
+        @mutex.synchronize do
+          @closed = true
+          @jobs.clear
+          @ready.broadcast
+        end
+      end
+
+      private
+
+      def same_hotkey?(first, second)
+        first.is_a?(Array) && second.is_a?(Array) &&
+          first[0] == :hotkey && second[0] == :hotkey &&
+          first[1].to_i == second[1].to_i
+      end
+    end
+
     class CustomCategory
       attr_accessor :name, :available_proc, :onetimer
 
@@ -61,6 +107,8 @@ module EltenAPI
       end
     end
 
+    @lifecycle_mutex = Mutex.new
+
     class << self
       include EltenAPI
 
@@ -87,29 +135,22 @@ module EltenAPI
       }.freeze
       MESSAGE_REQUEST_TIMEOUT = 5
 
-      def start
-        ensure_state
-        return true if @worker != nil && @worker.alive?
-        @stopped = false
-        @worker = Thread.new { worker_loop }
-        @worker.report_on_exception = false
-        refresh_configuration(true)
-        true
-      end
-
       def stop
-        ensure_state
-        @stopped = true
-        Hotkeys.stop
-        NativeDialogs.close_all
-        @jobs << [:stop]
+        @lifecycle_mutex.synchronize { stop_worker }
       rescue Exception
       end
 
       def tick
-        start
-        refresh_configuration
-        drain_ui_events
+        events = @lifecycle_mutex.synchronize do
+          if Configuration.iienabled != true
+            stop_worker
+            return
+          end
+          return unless start_worker
+          refresh_configuration
+          @ui_events
+        end
+        drain_ui_events(events)
       rescue Exception => e
         Log.error("InvisibleInterface tick: #{e.class}: #{e.message}")
       end
@@ -152,11 +193,29 @@ module EltenAPI
 
       private
 
+      def start_worker
+        return @jobs != nil if @worker != nil && @worker.alive?
+        ensure_state
+        @jobs&.close
+        @jobs = jobs = HotkeyJobQueue.new
+        @ui_events = Queue.new
+        @configuration_signature = nil
+        @message_request_pending = false
+        @worker = Thread.new { worker_loop(jobs) }
+        @worker.report_on_exception = false
+        true
+      end
+
+      def stop_worker
+        return if @jobs == nil
+        @jobs.close
+        @jobs = nil
+        Hotkeys.stop
+      end
+
       def ensure_state
         return if @state_ready == true
         @state_ready = true
-        @jobs = Queue.new
-        @ui_events = Queue.new
         @categories = default_categories
         @category = nil
         @message_id = 0
@@ -174,14 +233,17 @@ module EltenAPI
         @quick_audio = nil
       end
 
-      def worker_loop
+      def worker_loop(jobs)
         loop do
-          job = @jobs.pop
-          break if @stopped == true || job[0] == :stop
+          job = jobs.pop
+          break if job == nil || Configuration.iienabled != true
           handle_job(job)
         rescue Exception => e
           Log.error("InvisibleInterface worker: #{e.class}: #{e.message}\r\n#{Array(e.backtrace).join("\r\n")}")
         end
+      ensure
+        close_quick_audio
+        NativeDialogs.close_all
       end
 
       def handle_job(job)
@@ -216,19 +278,20 @@ module EltenAPI
         end
       end
 
-      def refresh_configuration(force=false)
+      def refresh_configuration
         cards = config_cards
         profile = Configuration.iimodifiers
         signature = [profile, cards]
-        return if force != true && @configuration_signature == signature && Hotkeys.running?
+        return if @configuration_signature == signature && Hotkeys.running?
         @configuration_signature = signature
         @cards = cards
-        Hotkeys.configure(ConfigurationValues.invisible_interface_modifier_mask(profile), @jobs)
+        @configuration_signature = nil unless Hotkeys.configure(ConfigurationValues.invisible_interface_modifier_mask(profile), @jobs)
       end
 
-      def drain_ui_events
+      def drain_ui_events(events)
         loop do
-          event = @ui_events.pop(true)
+          break if Configuration.iienabled != true || !events.equal?(@ui_events)
+          event = events.pop(true)
           case event[0]
           when :hotkey_errors
             Log.error("#{event[1]} errors while registering Invisible Interface hotkeys")
@@ -348,7 +411,8 @@ module EltenAPI
       end
 
       def read_message(direction, not_subject=false)
-        return if !logged_in?
+        jobs = @jobs
+        return if jobs == nil || !logged_in?
         if @message_request_pending == true
           play_border
           return
@@ -368,7 +432,7 @@ module EltenAPI
           rescue Exception => e
             error = e
           ensure
-            @jobs << [:message_result, token, message, error]
+            jobs << [:message_result, token, message, error]
           end
         end
       rescue Exception => e
@@ -444,7 +508,10 @@ module EltenAPI
         text = from
         text = p_("Messages", "To") + " " + to if from == session_name && name == ""
         text += " " + p_("Messages", "To") + " " + name if name != ""
-        text += ": " + subject if Configuration.iireadmessagesubjects && !subject.strip.empty?
+        if Configuration.iireadmessagesubjects
+          spoken_subject = subject.sub(/\A(?:RE:[ \t]*)+/i, "")
+          text += ": " + spoken_subject unless spoken_subject.strip.empty?
+        end
         forwardedfrom = message.respond_to?(:forwardedfrom) ? message.forwardedfrom.to_s : ""
         text += ":\r\n" + (p_("Messages", "Forwarded from %{user}") % { user: forwardedfrom }) if forwardedfrom != ""
         text += ": " + body
@@ -485,13 +552,13 @@ module EltenAPI
         @feed_id = feeds.last.id if @feed_id == nil || @feed_id.to_i == 0
         feed = case action
         when :prev
-          feeds.select { |f| f.id < @feed_id.to_i && f.message.to_s != "" }.max_by { |f| f.id }
+          feeds.select { |f| f.id.to_i < @feed_id.to_i }.max_by { |f| f.id.to_i }
         when :next
-          feeds.select { |f| f.id > @feed_id.to_i && f.message.to_s != "" }.min_by { |f| f.id }
+          feeds.select { |f| f.id.to_i > @feed_id.to_i }.min_by { |f| f.id.to_i }
         when :first
-          feeds.select { |f| f.message.to_s != "" }.min_by { |f| f.id }
+          feeds.min_by { |f| f.id.to_i }
         when :last
-          feeds.select { |f| f.message.to_s != "" }.max_by { |f| f.id }
+          feeds.max_by { |f| f.id.to_i }
         end
         if feed != nil
           quick_audio_stop
@@ -507,13 +574,13 @@ module EltenAPI
       end
 
       def like_current_feed
+        generation = Session.feed_generation
         feed = current_feed
-        return if feed == nil
+        return if feed == nil || generation != Session.feed_generation
         liked = !feed.liked
         EltenLink::Feeds.set_liked(elten_link, feed.id, liked)
         status = liked ? p_("FeedViewer", "Message liked") : p_("FeedViewer", "Message disliked")
-        feed.likes = [feed.likes.to_i + (liked ? 1 : -1), 0].max if feed.respond_to?(:likes=)
-        feed.liked = liked
+        Session.confirm_feed_like(feed, liked, generation: generation)
         say(status)
       rescue Exception => e
         Log.error("InvisibleInterface feed like: #{e.class}: #{e.message}")
@@ -533,14 +600,27 @@ module EltenAPI
       end
 
       def feed_values
-        Session.feeds.values.compact.select { |feed| feed.respond_to?(:id) }.sort_by { |feed| feed.id.to_i }
+        Session.feeds.values.compact.select { |feed| navigable_feed?(feed) }.sort_by { |feed| feed.id.to_i }
       rescue Exception
         []
       end
 
       def current_feed
-        return nil if @feed_id == nil
-        feed_values.find { |feed| feed.id.to_i == @feed_id.to_i }
+        return nil if @feed_id == nil || @feed_id.to_i == 0
+        feeds = feed_values
+        feed = feeds.find { |current| current.id.to_i == @feed_id.to_i }
+        feed ||= feeds.select { |current| current.id.to_i < @feed_id.to_i }.max_by { |current| current.id.to_i }
+        feed ||= feeds.first
+        if feed != nil && feed.id.to_i != @feed_id.to_i
+          @feed_id = feed.id
+          Scene_Main.feed_id = feed.id if defined?(Scene_Main)
+        end
+        feed
+      end
+
+      def navigable_feed?(feed)
+        return false if !feed.respond_to?(:id) || feed.id.to_i <= 0
+        feed.message.to_s != "" || feed_audio_url(feed) != ""
       end
 
       def feed_lasttext
@@ -609,11 +689,13 @@ module EltenAPI
         ]
         if !conference.streaming?
           opts << [p_("Conference", "Stream audio file"), Proc.new {
+            jobs = @jobs
+            next if jobs == nil
             NativeDialogs.open_file(
               :title => p_("Conference", "Select audio file"),
               :filters => [["Audio", "*.wav", "*.ogg", "*.mp3", "*.opus", "*.aac", "*.m4a", "*.flac", "*.aiff"]]
             ) do |file|
-              @jobs << [:conference_stream_file, file] if file != nil
+              jobs << [:conference_stream_file, file] if file != nil
             end
           }]
         else
@@ -710,7 +792,8 @@ module EltenAPI
       end
 
       def open_message_dialog(recipient=nil, subject=nil, text=nil, title=nil)
-        return if !logged_in?
+        jobs = @jobs
+        return if jobs == nil || !logged_in?
         NativeDialogs.open_message(
           :title => (title || p_("Messages", "Send a new message")) + " - ELTEN",
           :recipient_label => p_("Messages", "Recipient"),
@@ -722,13 +805,14 @@ module EltenAPI
           :subject => subject,
           :text => text
         ) do |result, values|
-          @jobs << [:message_submit, values] if result == :submit
+          jobs << [:message_submit, values] if result == :submit
         end
         play_sound("signal")
       end
 
       def open_feed_dialog(text=nil, title=nil, response=0)
-        return if !logged_in?
+        jobs = @jobs
+        return if jobs == nil || !logged_in?
         NativeDialogs.open_writer(
           :title => (title || p_("Main", "Publish to a feed")) + " - ELTEN",
           :text_label => p_("Main", "Message"),
@@ -738,13 +822,14 @@ module EltenAPI
           :max_length => 300,
           :character_counter => true
         ) do |result, values|
-          @jobs << [:feed_submit, values[:text], response] if result == :submit
+          jobs << [:feed_submit, values[:text], response] if result == :submit
         end
         play_sound("signal")
       end
 
       def open_chat_dialog(text=nil, title=nil)
-        return if !logged_in?
+        jobs = @jobs
+        return if jobs == nil || !logged_in?
         NativeDialogs.open_writer(
           :title => (title || p_("Conference", "Chat message")) + " - ELTEN",
           :text_label => p_("Main", "Message"),
@@ -753,12 +838,14 @@ module EltenAPI
           :text => text,
           :max_length => 500
         ) do |result, values|
-          @jobs << [:chat_submit, values[:text]] if result == :submit
+          jobs << [:chat_submit, values[:text]] if result == :submit
         end
         play_sound("signal")
       end
 
       def start_message_submit(values)
+        jobs = @jobs
+        return if jobs == nil
         token = @message_submit_token.to_i
         play_sound("messages_update")
         Thread.new do
@@ -774,7 +861,7 @@ module EltenAPI
           rescue Exception => e
             error = e
           ensure
-            @jobs << [:message_submit_result, token, values, error]
+            jobs << [:message_submit_result, token, values, error]
           end
         end
       end
@@ -811,6 +898,10 @@ module EltenAPI
 
       def quick_audio_stop
         speech_stop rescue nil
+        close_quick_audio
+      end
+
+      def close_quick_audio
         if @quick_audio != nil
           @quick_audio.close rescue nil
           @quick_audio = nil
