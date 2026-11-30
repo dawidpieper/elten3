@@ -190,7 +190,11 @@ module EltenAPI
         actions << user_menu_action(contacts_label) do
           if in_contacts
             confirm(p_("EAPI_Common", "Are you sure you want to delete this contact?")) do
-              insert_scene(Scene_Contacts_Delete.new(user, Scene_Main.new), true)
+              if $scene.is_a?(Scene_Contacts)
+                $scene.delete_contact(user)
+              else
+                insert_scene(Scene_Contacts_Delete.new(user, Scene_Main.new), true)
+              end
             end
           else
             insert_scene(Scene_Contacts_Insert.new(user, Scene_Main.new), true)
