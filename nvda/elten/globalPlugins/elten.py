@@ -9,10 +9,9 @@ import ui
 import api
 from logHandler import log
 is_python_3_or_above = (lambda x: [x for x in [False]] and None or x)(True)
-if is_python_3_or_above:
-	import threading
-else:
-	import thread
+import threading
+import ctypes
+from ctypes import wintypes
 import time
 import os
 import globalCommands
@@ -24,6 +23,13 @@ import appModuleHandler
 import queueHandler
 import buildVersion
 import re
+
+kernel32 = ctypes.WinDLL("kernel32")
+kernel32.OpenThread.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+kernel32.OpenThread.restype = wintypes.HANDLE
+kernel32.CancelSynchronousIo.argtypes = (wintypes.HANDLE,)
+kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+THREAD_TERMINATE = 0x0001
 
 LAYERS = frozenset(("speech", "braille", "gestures", "typingecho"))
 layers = frozenset()
@@ -64,11 +70,40 @@ if is_python_3_or_above:
 eltenmod=None
 eltenbraille = braille.BrailleBuffer(braille.handler)
 eltenbrailletext=""
-eltenqueue={'gestures':[], 'indexes':[], 'statuses':[], 'returns':[]}
-eltenpipein=None
-eltenpipeout=None
-eltenpipest=None
 
+def new_queue():
+	return {'gestures': [], 'indexes': [], 'statuses': [], 'returns': []}
+
+eltenqueue = new_queue()
+pipe_file = os.path.join(os.getenv("temp"), "elten", "nvda.pipe")
+
+
+def read_pipe_id():
+	with open(pipe_file, "r") as announcement:
+		return announcement.read()
+
+
+def discard_pipe_id(pipeid):
+	try:
+		if read_pipe_id() == pipeid:
+			os.remove(pipe_file)
+	except (IOError, OSError):
+		return False
+	return True
+
+
+def join_pipe_thread(worker):
+	while worker.is_alive():
+		thread_id = getattr(worker, "native_id", worker.ident)
+		handle = kernel32.OpenThread(THREAD_TERMINATE, False, thread_id)
+		if handle:
+			try:
+				if worker.is_alive():
+					kernel32.CancelSynchronousIo(handle)
+			finally:
+				kernel32.CloseHandle(handle)
+		# A read or write can start just after the cancellation request.
+		worker.join(0.05)
 
 
 def set_layers(names):
@@ -82,10 +117,12 @@ def set_layers(names):
 		eltenqueue["indexes"] = []
 	if "gestures" in removed:
 		eltenqueue["gestures"] = []
+	if "braille" not in layers:
+		handler = braille.handler
+		if handler is not None and handler.buffer is eltenbraille:
+			handler.buffer = handler.mainBuffer
+			queueHandler.queueFunction(queueHandler.eventQueue, handler.update)
 	if "braille" in removed:
-		if braille.handler.buffer is eltenbraille:
-			braille.handler.buffer = braille.handler.mainBuffer
-			queueHandler.queueFunction(queueHandler.eventQueue, braille.handler.update)
 		eltenbraille.clear()
 		eltenbrailletext = ""
 
@@ -113,28 +150,34 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		finally:
 			speech.speakTypedCharacters = speakTyped
 
-	def elten_thread(threadName=None):
-		global stopThreads
-		wrongpipeid=""
-		global eltenmod
-		global eltenqueue
-		nvdapipeid=""
-		global eltenpipein
-		global eltenpipeout
-		global eltenpipest
-		eltenpipein=None
-		eltenpipeout=None
-		eltenpipest=None
-		eltendata = os.getenv("appdata")+"\\elten"
-		eltentemp = os.getenv("temp")+"\\elten"
-		nvdapipefile = eltentemp+"\\nvda.pipe"
-		while(1):
-			if(stopThreads): break
+	def elten_close_pipes(self):
+		global eltenqueue, eltenmod
+		self.queue_stop.set()
+		if self.queue_thread is not None:
+			join_pipe_thread(self.queue_thread)
+			self.queue_thread = None
+		pipes = (self.input_pipe, self.output_pipe, self.status_pipe)
+		self.input_pipe = self.output_pipe = self.status_pipe = None
+		eltenmod = None
+		eltenqueue = new_queue()
+		try:
+			set_layers(())
+		finally:
+			for pipe in pipes:
+				if pipe is not None:
+					try:
+						pipe.close()
+					except Exception:
+						log.exception("Elten: closing pipe")
+
+	def elten_thread(self):
+		nvdapipeid = wrongpipeid = ""
+		while not stopThreads:
 			try:
-				if(nvdapipeid!=""):
+				if nvdapipeid:
 					if(appModuleHandler.getAppModuleForNVDAObject(api.getForegroundObject())==eltenmod): time.sleep(0.001)
 					else: time.sleep(0.1)
-					str=eltenpipein.readline()
+					str=self.input_pipe.readline()
 					if stopThreads: break
 					if(len(str)>0):
 						if(is_python_3_or_above): str=str.decode("utf-8", errors="ignore")
@@ -147,81 +190,73 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 						if(asnc!=False): j['msgtype']=1
 						w=json.dumps(j)+"\n"
 						if(is_python_3_or_above): w=w.encode("utf-8")
-						if(asnc==False): eltenpipeout.write(w)
+						if(asnc==False): self.output_pipe.write(w)
 						else: eltenqueue['returns'].append(w)
 					else:
 						raise EOFError()
 				else:
 					time.sleep(0.1)
-				if(os.path.isfile(nvdapipefile)):
-					file = open(nvdapipefile,mode='r')
-					pipeid = file.read()
-					file.close()
-					if(pipeid!=nvdapipeid and pipeid!=wrongpipeid):
+				if stopThreads: break
+				if os.path.isfile(pipe_file):
+					pipeid = read_pipe_id()
+					if pipeid and pipeid != nvdapipeid and pipeid != wrongpipeid:
+						self.elten_close_pipes()
+						nvdapipeid = pipeid
+						name = "\\\\.\\pipe\\" + pipeid
 						try:
-							set_layers(())
-							eltenmod=None
-							nvdapipeid=pipeid
-							eltenpipein=open("\\\\.\\pipe\\"+nvdapipeid+"out", 'rb', 0)
-							eltenpipeout=open("\\\\.\\pipe\\"+nvdapipeid+"in", 'wb', 0)
-							eltenpipest=open("\\\\.\\pipe\\"+nvdapipeid+"st", 'wb', 0)
-							eltenqueue['statuses'].extend(connectionStatuses)
-						except:
-							log.exception("Elten pipe")
-							wrongpipeid=pipeid
-							nvdapipeid=""
-							try: os.remove(nvdapipefile)
-							except: pass
-				elif(nvdapipeid!=""):
+							self.input_pipe = open(name + "out", "rb", 0)
+							self.output_pipe = open(name + "in", "wb", 0)
+							self.status_pipe = open(name + "st", "wb", 0)
+							if stopThreads: break
+							eltenqueue["statuses"].extend(connectionStatuses)
+							self.queue_stop.clear()
+							self.queue_thread = threading.Thread(target=self.elten_queue_thread, args=(self.status_pipe, pipeid))
+							self.queue_thread.daemon = True
+							self.queue_thread.start()
+							wrongpipeid = ""
+						except (IOError, OSError):
+							if not stopThreads:
+								log.exception("Elten pipe")
+								wrongpipeid = pipeid if discard_pipe_id(pipeid) else ""
+							raise
+				elif nvdapipeid:
 					raise EOFError()
-			except (IOError, EOFError):
-				if nvdapipeid:
-					wrongpipeid=nvdapipeid
-					nvdapipeid=""
-					set_layers(())
-					eltenmod=None
-					eltenpipein.close()
-					eltenpipeout.close()
-					eltenpipest.close()
-					eltenpipein=None
-					eltenpipeout=None
-					eltenpipest=None
-			except Exception as Argument:
-				log.exception("Elten: main thread")
+				continue
+			except (IOError, OSError, EOFError):
+				pass
+			except Exception:
+				if not stopThreads:
+					log.exception("Elten: main thread")
+			self.elten_close_pipes()
+			nvdapipeid = ""
+		self.elten_close_pipes()
 
-	def elten_braille_thread(threadName=None):
-		global stopThreads
+	def elten_braille_thread(self):
 		global eltenmod
 		global eltenbraille
 		global eltenbrailletext
 		oldbraille=eltenbrailletext
-		while(True):
-			if(stopThreads): break
+		while not stopThreads:
 			time.sleep(0.1)
-			if(eltenmod!=None and eltenbraille!=None):
-				if("braille" in layers and appModuleHandler.getAppModuleForNVDAObject(api.getForegroundObject())==eltenmod and braille.handler.buffer==braille.handler.mainBuffer):
-					braille.handler.buffer=eltenbraille
-					queueHandler.queueFunction(queueHandler.eventQueue,braille.handler.update)
-				elif(braille.handler!=None and ("braille" not in layers or appModuleHandler.getAppModuleForNVDAObject(api.getForegroundObject())!=eltenmod) and braille.handler.buffer==eltenbraille):
-					braille.handler.buffer=braille.handler.mainBuffer
-					queueHandler.queueFunction(queueHandler.eventQueue,braille.handler.update)
+			if stopThreads: break
+			handler = braille.handler
+			if handler is not None and eltenmod is not None and eltenbraille is not None:
+				active = "braille" in layers and appModuleHandler.getAppModuleForNVDAObject(api.getForegroundObject()) is eltenmod
+				if active and handler.buffer is handler.mainBuffer:
+					handler.buffer = eltenbraille
+					queueHandler.queueFunction(queueHandler.eventQueue, handler.update)
+				elif not active and handler.buffer is eltenbraille:
+					handler.buffer = handler.mainBuffer
+					queueHandler.queueFunction(queueHandler.eventQueue, handler.update)
 				if oldbraille!=eltenbrailletext:
 					oldbraille=eltenbrailletext
-					queueHandler.queueFunction(queueHandler.eventQueue,braille.handler.update)
+					queueHandler.queueFunction(queueHandler.eventQueue,handler.update)
 
-	def elten_queue_thread(threadName=None):
-		global stopThreads
-		global eltenqueue
-		global eltenpipest
-		global eltenindex
-		global eltenindexid
-		global eltenmod
+	def elten_queue_thread(self, eltenpipest, pipeid):
 		lastSend=0
-		while(True):
-			if(stopThreads): break
-			time.sleep(0.01)
+		while not stopThreads and not self.queue_stop.wait(0.01):
 			try:
-				if(eltenpipest!=None and eltenpipest!=-1 and len(eltenqueue['gestures'])>0):
+				if(len(eltenqueue['gestures'])>0):
 					r=eltenqueue['gestures'][:]
 					eltenqueue['gestures']=[]
 					j={'msgtype':2, 'gestures':r}
@@ -229,7 +264,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 					if(is_python_3_or_above): w=w.encode("utf-8")
 					eltenpipest.write(w)
 					lastSend=time.time()
-				if(eltenpipest!=None and eltenpipest!=-1 and len(eltenqueue['indexes'])>0):
+				if(len(eltenqueue['indexes'])>0):
 					r=eltenqueue['indexes'][:]
 					eltenqueue['indexes']=[]
 					j={'msgtype':3, 'indexes':r}
@@ -237,15 +272,15 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 					if(is_python_3_or_above): w=w.encode("utf-8")
 					eltenpipest.write(w)
 					lastSend=time.time()
-				if(eltenpipest!=None and eltenpipest!=-1 and len(eltenqueue['statuses'])>0):
+				if(len(eltenqueue['statuses'])>0):
 					r=eltenqueue['statuses'][:]
-					del eltenqueue['statuses'][:len(r)]
 					j={'msgtype':4, 'statuses':r}
 					w=json.dumps(j)+"\n"
 					if(is_python_3_or_above): w=w.encode("utf-8")
 					eltenpipest.write(w)
+					del eltenqueue['statuses'][:len(r)]
 					lastSend=time.time()
-				if(eltenpipest!=None and eltenpipest!=-1 and len(eltenqueue['returns'])>0):
+				if(len(eltenqueue['returns'])>0):
 					r=eltenqueue['returns'][:]
 					eltenqueue['returns']=[]
 					for w in r:
@@ -254,31 +289,31 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 				if(lastSend<time.time()-1 and appModuleHandler.getAppModuleForNVDAObject(api.getForegroundObject())==eltenmod):
 					eltenqueue['statuses'].append("noop")
 					lastSend=time.time()
-			except Exception as Argument:
-				log.exception("Elten: queue thread")
-				time.sleep(0.05)
-				eltenqueue={'gestures':[], 'indexes':[], 'statuses':[], 'returns':[]}
+			except Exception:
+				if not stopThreads and not self.queue_stop.is_set():
+					log.exception("Elten: queue thread")
+					if discard_pipe_id(pipeid): return
+					time.sleep(0.05)
 
-	if is_python_3_or_above:
-		t1=threading.Thread(target=elten_thread)
-		t1.daemon=True
-		t1.start()
-		t2=threading.Thread(target=elten_braille_thread)
-		t2.daemon=True
-		t2.start()
-		t3=threading.Thread(target=elten_queue_thread)
-		t3.daemon=True
-		t3.start()
-	else:
-		thread.start_new_thread ( elten_thread, ('elten', ))
-		thread.start_new_thread ( elten_braille_thread, ('elten_braille', ))
-		thread.start_new_thread ( elten_queue_thread, ('elten_queue', ))
+	def __init__(self, *args, **kwargs):
+		global stopThreads
+		super(GlobalPlugin, self).__init__(*args, **kwargs)
+		stopThreads = False
+		self.input_pipe = self.output_pipe = self.status_pipe = None
+		self.queue_stop = threading.Event()
+		self.queue_thread = None
+		self.command_thread = threading.Thread(target=self.elten_thread)
+		self.braille_thread = threading.Thread(target=self.elten_braille_thread)
+		for worker in (self.command_thread, self.braille_thread):
+			worker.daemon = True
+			worker.start()
 
 	def terminate(self):
 		global stopThreads
-		stopThreads=True
+		stopThreads = True
+		join_pipe_thread(self.command_thread)
+		self.braille_thread.join()
 		set_layers(())
-		time.sleep(0.1)
 
 def elten_command(ac):
 	global eltenmod
