@@ -1065,7 +1065,7 @@ end
       end
 
       installed = check
-      return if installed && getversion == 45
+      return if installed && getversion == 46
 
       modern = controller_v3?
       path = EltenPath.join(File.dirname($path), "data", "elten.nvda-addon")
