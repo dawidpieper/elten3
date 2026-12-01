@@ -154,6 +154,9 @@ src/scenes/online.rb
 src/eapi/mainmenu.rb
 src/scenes/forum_templates.rb
 src/scenes/forum.rb
+src/eapi/report_logs.rb
+src/eapi/user_report.rb
+src/scenes/user_report.rb
 src/scenes/main.rb
 src/scenes/login.rb
 src/scenes/registration.rb

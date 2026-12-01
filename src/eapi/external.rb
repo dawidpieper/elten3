@@ -30,13 +30,18 @@ text=text[0..5000]
   j=read_url(url).to_s
   if j!=""
   h=JSON.load(j)
-  return "" if !h[0].is_a?(Array)
+  return "" if !h.is_a?(Array) || !h[0].is_a?(Array)
   t=""
   for a in h[0]
-    return "" if !a[0].is_a?(String)
+    return "" if !a.is_a?(Array) || !a[0].is_a?(String)
     t+=a[0]
   end
-  t+=gtranslate(from, to, rest) if rest!=nil && rest!=""
+  return "" if t.empty?
+  if rest!=nil && rest!=""
+    continuation=gtranslate(from, to, rest)
+    return "" if continuation.empty?
+    t+=continuation
+  end
   return t
   else
   return ""
