@@ -139,6 +139,22 @@ Report an ordinary defect in the beta-testing group linked under [Planning a cha
 
 Do not include tokens, credentials or private message content in a public report. If the defect may have a security impact, stop and use the [private security process](security.md) instead.
 
+### Reporting from the Help menu
+
+The Help menu offers a guided form for problems, changes to existing behaviour and new features. Its fields follow the beta-testing group's reporting instructions: a defect describes the steps, actual and expected behaviour, while a proposal explains the need and the suggested improvement. The controls use the interface language; the published headings and category tags are English.
+
+The form adds the Elten version and build, operating system and Ruby version. Current and previous-start logs are optional, including for defects. Selected logs are read once and can be edited or removed. The export removes the current session token and recognised authentication query parameters, but does not anonymise arbitrary application messages or personal information. Only the content approved in the final preview is published.
+
+Google Translate is used only after the user selects translation. It receives the title and descriptive answers, not the technical-details field, logs or automatically collected system information. Users who write in English can skip translation. The English preview remains editable, and changing it clears the publication consent. Follow-up replies arrive through the normal followed-thread notifications.
+
+#### Configuring the destination
+
+The server must provide a positive integer `user_reports_forum_id` through the existing `/api/v1/system/client-data` configuration, alongside `beta_testing_group_id`. The forum must belong to that group, support text and permit the user to post. Missing or invalid configuration leaves the Help command available with an explanatory message; it never falls back to another forum. No forum is created by the client.
+
+The destination is a dedicated intake forum. Its creation, access rules and any later triage are server/group administration tasks. The client uses its own localised reporting fields, shared `ForumTemplate` rendering and ordinary `Forum.create_thread` publication; it does not identify a destination or template by a translated name. Members and non-members retain the normal forum permission and group-rule checks.
+
+The complete preview is sent as plain text and follows the created thread. Publication retries retain the existing `Forum::Submission` operation identity. An unconfirmed result keeps the content unchanged for a retry; if a successful response lacks a usable thread ID, sending is disabled and the user is asked to check the forum. Reports stay in memory while the form is open and are not automatically uploaded as drafts.
+
 ## Linking ELTEN issues
 
 Link an existing forum issue when a change addresses or relates to it. Put declarations on separate lines in the pull request description:
