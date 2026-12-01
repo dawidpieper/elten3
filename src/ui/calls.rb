@@ -121,6 +121,10 @@ def focus
   end
       end
 
+def call_window_active?
+  @@call != nil || (@@missedcalls_window != nil && @@missedcalls_window.active)
+end
+
 def show_missed_call(caller)
   return if caller == nil
   if EltenAPI::UI.calls_muted?

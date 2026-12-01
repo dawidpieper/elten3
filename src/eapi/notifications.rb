@@ -1166,7 +1166,9 @@ module EltenAPI
         return unless payload.is_a?(Hash) && payload["success"] == true
 
         response_data = payload["data"].is_a?(Hash) ? payload["data"] : {}
-        NotificationGroups.refresh_virtual_notifications(system_updates_from_response(response_data))
+        updates = system_updates_from_response(response_data)
+        NotificationGroups.refresh_virtual_notifications(updates)
+        enqueue_event("func" => "program_updates", "session_key" => key) unless updates.apps.empty?
         @next_virtual_update_check_at = monotonic_time + VIRTUAL_UPDATE_CHECK_INTERVAL
       rescue JSON::ParserError
         Log.warning("Notification virtual update JSON parse error")
