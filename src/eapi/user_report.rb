@@ -9,6 +9,7 @@ module EltenAPI
     attr_reader :template
 
     def initialize(kind)
+      @kind = kind
       fields = [area_field, text_field("description", p_("UserReport", "Short description"), "Short description", type: "text")]
       case kind
       when :bug
@@ -27,6 +28,10 @@ module EltenAPI
       end
       fields << text_field("technical_details", p_("UserReport", "Error message or technical details (optional, not translated)"), "Technical details", required: false)
       @template = EltenLink::ForumTemplate.new("automatic_tags" => [kind.to_s], "fields" => fields)
+    end
+
+    def logs_required?
+      @kind == :bug
     end
 
     def render(title, answers, localised: false)

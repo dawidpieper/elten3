@@ -11,20 +11,12 @@ class Scene_UserReport
       return
     end
     @auth = EltenLink::Client.session_auth_params.dup
-    @forum_id = configured_id(:user_reports_forum_id)
-    @group_id = configured_id(:beta_testing_group_id)
-    @forum = destination
-    return unless @forum
-    return unless accept_group_rules
-
     kind = selector([p_("UserReport", "Something is not working"), p_("UserReport", "Change an existing feature"),
       p_("UserReport", "Suggest a new feature")], header: p_("UserReport", "What would you like to report?"), cancel_index: -1)
     return if kind < 0
     @report = UserReport.new([:bug, :change, :feature][kind])
-    @title, @answers, @logs = "", {}, ""
-    @sources = kind == 0 ? [:current] : []
-    @loaded_sources = nil
-    @submission = EltenLink::Forum::Submission.new
+    @title, @answers, @logs = "", {}, {}
+    @sources = @report.logs_required? ? [:current] : []
     @environment = @report.environment
     stage = :details
     loop do
@@ -33,7 +25,7 @@ class Scene_UserReport
       when :details then details
       when :logs then choose_logs
       when :preview then preview
-      when :send then send_report
+      when :review then review_report
       else break
       end
     end
@@ -43,43 +35,10 @@ class Scene_UserReport
 
   private
 
-  def configured_id(key)
-    value = ServerData[key]
-    value if value.is_a?(Integer) && value > 0
-  end
-
-  def destination
-    if !@forum_id || !@group_id || configured_id(:user_reports_forum_id) != @forum_id ||
-        configured_id(:beta_testing_group_id) != @group_id
-      alert(p_("UserReport", "Reporting from the Help menu is not available yet."))
-      return nil
-    end
-    structure = Scene_Forum.getstruct(require_fresh: true)
-    return nil unless structure
-    forum = structure["forums"].find { |item| item.id == @forum_id && item.group.id == @group_id }
-    unless forum && [0, 2].include?(forum.type) && !forum.closed && forum.group.role != 3 &&
-        ([1, 2].include?(forum.group.role) || (forum.group.open && forum.group.public))
-      alert(p_("UserReport", "The reporting forum is currently unavailable to your account."))
-      return nil
-    end
-    forum
-  end
-
-  def accept_group_rules
-    return true if [1, 2].include?(@forum.group.role) || !@forum.group.hasregulations
-    rules = EltenLink::Forum.group_regulations(elten_link, group_id: @group_id)
-    field = text_box(p_("Forum", "Rules of group %{groupname}") % { groupname: @forum.group.name }, rules, readonly: true)
-    wait_for_action([field], [[:accept, p_("UserReport", "Accept the rules and continue")]]) == :accept
-  rescue EltenLink::Error
-    alert(p_("UserReport", "The group rules could not be loaded. Please try again later."))
-    false
-  end
-
   def details
     title = EditBox.new(p_("UserReport", "Title: briefly name the problem or idea"), text: @title)
     controls = @report.template.fields.map { |field| thread_template_control(field, @answers[field["id"]]) }
-    actions = [[:logs, _("Continue")]]
-    result = wait_for_action([title] + controls, actions) do |action, form|
+    wait_for_action([title] + controls, [[:logs, _("Continue")]]) do |action, form|
       @title = title.text
       @answers = thread_template_answers(@report.template.fields, controls)
       next true if action == :cancel
@@ -93,63 +52,74 @@ class Scene_UserReport
         true
       end
     end
-    result
   end
 
   def choose_logs
-    information = text_box(p_("UserReport", "About logs"), p_("UserReport",
-      "Logs record what Elten was doing and can help explain a problem. You may include the current log, the log from the previous start, or neither. You will be able to read and edit them before sending. Logs may contain private information. Only recognised credentials are removed automatically."), readonly: true)
+    explanation = if @report.logs_required?
+      p_("UserReport", "Bug reports must include at least one non-empty log from the current or previous start. Logs help explain what happened. You can read and edit them before publication. Logs may contain private information; only recognised credentials are removed automatically. Without a log, this bug report cannot be submitted.")
+    else
+      p_("UserReport", "Logs record what Elten was doing and may help explain your proposal. Including them is optional. You can read and edit them before publication. Logs may contain private information; only recognised credentials are removed automatically.")
+    end
+    information = text_box(p_("UserReport", "About logs"), explanation, readonly: true)
     current = CheckBox.new(p_("UserReport", "Include the log from this start"), checked: @sources.include?(:current))
     previous = CheckBox.new(p_("UserReport", "Include the log from the previous start"), checked: @sources.include?(:previous))
-    result = wait_for_action([information, current, previous], [[:preview, _("Continue")], [:details, _("Back")]]) do |action, form|
+    wait_for_action([information, current, previous], [[:preview, _("Continue")], [:details, _("Back")]]) do |action, form|
       @sources = []
       @sources << :current if current.checked
       @sources << :previous if previous.checked
       next true unless action == :preview
+      if @report.logs_required? && @sources.empty?
+        alert(p_("UserReport", "Select at least one log. A bug report cannot be submitted without it."))
+        form.index = current
+        form.focus
+        next false
+      end
       begin
-        unless @loaded_sources == @sources
+        missing = @sources.reject { |source| @logs.key?(source) }
+        unless missing.empty?
           snapshots = Tasks.run(title: p_("UserReport", "Reading logs")) do |progress, token|
-            @sources.map do |source|
+            missing.to_h do |source|
               token.raise_if_cancelled!
-              label = source == :current ? "Current log" : "Previous log"
-              label + "\r\n" + ReportLogs.read(source)
+              [source, ReportLogs.read(source)]
             end
           end
-          @logs = snapshots.join("\r\n\r\n")
-          @loaded_sources = @sources.dup
+          @logs.merge!(snapshots.reject { |source, text| text.strip.empty? })
         end
-        true
+        validate_logs(form, current)
       rescue Tasks::Cancelled
         form.focus
         false
       rescue SystemCallError, IOError, EncodingError
-        alert(p_("UserReport", "A selected log could not be read. You can try again or clear its checkbox to continue without it."))
+        alert(p_("UserReport", "A selected log could not be read. Try again or select another log. Bug reports require at least one readable, non-empty log."))
         form.focus
         false
       end
     end
-    result
   end
 
   def preview
     values = @report.render(@title, @answers, localised: true)
     introduction = text_box(p_("UserReport", "Before translating"), p_("UserReport",
-      "Reports are published in English. Translate sends your title and description to Google Translate. Logs, the optional technical details and system information are not translated. You can correct the English version before sending. If you have already written in English, continue without translating."), readonly: true)
+      "Reports are published in English. Translate sends your title and description to Google Translate. Your username, logs, the optional technical details and system information are not translated. You can correct the English version before publication. If you have already written in English, continue without translating."), readonly: true)
     content = text_box(p_("UserReport", "Your report"), values["title"] + "\r\n\r\n" + values["text"] +
       "\r\n\r\n" + @report.environment(localised: true), readonly: true)
-    logs = text_box(p_("UserReport", "Logs to include: review and remove any private information"), @logs)
+    logs = log_controls
     actions = [[:translate, p_("UserReport", "Translate into English")],
       [:english, p_("UserReport", "I have written in English")], [:details, p_("UserReport", "Edit the report")],
       [:logs, p_("UserReport", "Change the included logs")]]
-    actions.unshift([:send, p_("UserReport", "Return to the English preview")]) if @english
-    wait_for_action([introduction, content, logs], actions) do |action, form|
-      @logs = logs.text
-      input = JSON.generate([@title, @answers, @logs])
-      if action == :send && input != @translated_input
-        alert(p_("UserReport", "The original report has changed. Translate it again, or continue with an English original."))
-        next false
+    actions.unshift([:review, p_("UserReport", "Return to the English preview")]) if @english
+    wait_for_action([introduction, reporter_field, content] + logs.values, actions) do |action, form|
+      read_log_controls(logs)
+      next true unless [:translate, :english, :review].include?(action)
+      next false unless validate_logs(form, logs.values.first)
+      input = JSON.generate([@title, @answers])
+      if action == :review
+        if input != @translated_input
+          alert(p_("UserReport", "The original report has changed. Translate it again, or continue with an English original."))
+          next false
+        end
+        next true
       end
-      next true unless [:translate, :english].include?(action)
       next false if @english && !confirm(p_("UserReport", "Replace the previous English preview, including any corrections you made there?"))
       translated = action == :translate ? translate_report : @report.render(@title, @answers)
       unless translated
@@ -157,10 +127,9 @@ class Scene_UserReport
         next false
       end
       @translated_input = input
-      @english = { "title" => translated["title"],
-        "text" => [translated["text"], @environment, @logs].reject(&:empty?).join("\r\n\r\n") }
+      @english = translated
       true
-    end.then { |action| [:translate, :english].include?(action) ? :send : action }
+    end.then { |action| [:translate, :english].include?(action) ? :review : action }
   end
 
   def translate_report
@@ -180,23 +149,21 @@ class Scene_UserReport
     nil
   end
 
-  def send_report
+  def review_report
     title = EditBox.new(p_("UserReport", "English title"), text: @english["title"])
-    text = text_box(p_("UserReport", "English report: review before sending"), @english["text"])
+    text = text_box(p_("UserReport", "English report: review before publication"), @english["text"])
+    logs = log_controls
     information = text_box(p_("UserReport", "Publication"), p_("UserReport",
-      "This report will be posted from your account in %{forum}, in %{group}. Its readers will also see any included logs. Remove credentials, private messages and other information you do not want to share before sending.") %
-      { forum: @forum.fullname, group: @forum.group.name }, readonly: true)
+      "Reports from this form are intended for publication by the Elten account and will include your username. Sending is not available yet. You can review the complete report here. Its readers will also see any included logs. Remove credentials, private messages and other information you do not want to share."), readonly: true)
     consent = CheckBox.new(p_("UserReport", "I have reviewed the report and agree to publish this content"))
-    [title, text].each { |field| field.on(:change) { consent.checked = false } }
-    actions = [[:sent, p_("UserReport", "Send the report")], [:preview, _("Back")]]
-    wait_for_action([title, text, information, consent], actions) do |action, form|
+    [title, text, *logs.values].each { |field| field.on(:change) { consent.checked = false } }
+    fields = [title, text, reporter_field, text_box(p_("UserReport", "System information"), @environment, readonly: true)] +
+      logs.values + [information, consent]
+    wait_for_action(fields, [[:complete, p_("UserReport", "Preview the complete report")], [:preview, _("Back")]]) do |action, form|
       @english = { "title" => title.text, "text" => text.text }
-      next true if action == :cancel
-      if @pending && action == :preview
-        alert(p_("UserReport", "Publication has not been confirmed. Retry sending the unchanged report, or cancel and check the forum before creating another report."))
-        next false
-      end
-      next true if action == :preview
+      read_log_controls(logs)
+      next true unless action == :complete
+      next false unless validate_logs(form, logs.values.first)
       if title.text.strip.empty? || text.text.strip.empty? || !consent.checked
         alert(p_("UserReport", "Complete the title and report, then confirm that you have reviewed the content."))
         form.index = title.text.strip.empty? ? title : (text.text.strip.empty? ? text : consent)
@@ -204,35 +171,55 @@ class Scene_UserReport
         next false
       end
       next true unless same_session?
-      next false unless destination
-      next true unless same_session?
-      begin
-        id = EltenLink::Forum.create_thread(elten_link, forumid: @forum_id, name: title.text, text: text.text,
-          follow: true, submission: @submission)
-        raise EltenLink::Error.new(code: "invalid_response") if id <= 0
-        @pending = false
-        Scene_Forum.invalidate_structure!
-        alert(p_("UserReport", "Your report has been sent. You are following the thread and will be notified of replies."))
-        true
-      rescue EltenLink::Error => error
-        @pending = @submission.state != nil || !((400..499).cover?(error.status.to_i) && error.status.to_i != 408)
-        if @pending
-          title.flags |= EditBox::Flags::ReadOnly
-          text.flags |= EditBox::Flags::ReadOnly
-          if @submission.state == nil
-            form.hide(form.fields.index(form.accept_button))
-            form.accept_button = nil
-          end
-          alert(p_("UserReport", "Publication has not been confirmed. The report may already be on the forum. If sending is still available, retry the unchanged report to check the result. Otherwise, cancel and check the forum before creating another report."))
-        else
-          title.flags &= ~EditBox::Flags::ReadOnly
-          text.flags &= ~EditBox::Flags::ReadOnly
-          alert(p_("UserReport", "The report could not be sent. Your text is still here; you can correct it or try again later."))
-        end
-        form.focus
-        false
-      end
+      show_complete_report
+      form.focus
+      false
     end
+  end
+
+  def show_complete_report
+    content = text_box(p_("UserReport", "Complete report"), complete_report, readonly: true)
+    close = Button.new(_("Close"))
+    form = Form.new([content, close], quiet: true)
+    form.accept_button = form.cancel_button = close
+    close.on(:press) { form.resume }
+    form.wait
+  end
+
+  def complete_report
+    parts = [@english["title"], "Reported by: #{@auth["name"]}", @english["text"], @environment]
+    @sources.each do |source|
+      text = @logs.fetch(source, "")
+      next if text.strip.empty?
+      label = source == :current ? "Current log" : "Previous log"
+      parts << label + "\r\n" + text
+    end
+    parts.join("\r\n\r\n")
+  end
+
+  def reporter_field
+    text_box(p_("UserReport", "Reported by"), @auth["name"], readonly: true)
+  end
+
+  def log_controls
+    @sources.to_h do |source|
+      label = source == :current ? p_("UserReport", "Current log: review and remove any private information") :
+        p_("UserReport", "Previous log: review and remove any private information")
+      [source, text_box(label, @logs.fetch(source, ""))]
+    end
+  end
+
+  def read_log_controls(controls)
+    controls.each { |source, control| @logs[source] = control.text }
+  end
+
+  def validate_logs(form, field)
+    return true unless @report.logs_required?
+    return true if @sources.any? { |source| !@logs.fetch(source, "").strip.empty? }
+    alert(p_("UserReport", "A bug report must include at least one non-empty log. Keep the relevant log information, or go back and choose another log."))
+    form.index = field if field
+    form.focus
+    false
   end
 
   def same_session?
@@ -265,9 +252,7 @@ class Scene_UserReport
       end
     end
     cancel.on(:press) do
-      message = @pending ? p_("UserReport", "The report may already have been published. Close this form and check the reporting forum?") :
-        p_("UserReport", "Discard this report?")
-      next if @report && !confirm(message)
+      next if @report && !confirm(p_("UserReport", "Discard this report?"))
       next if block_given? && !yield(:cancel, form)
       form.resume
     end
