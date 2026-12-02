@@ -7952,6 +7952,12 @@ msgctxt "Forum"
 msgid "Recently active groups"
 msgstr "Ostatnio aktywne grupy"
 
+#: src/scenes/forum.rb:839 src/scenes/forum.rb:1067 src/scenes/forum.rb:2225
+#: src/scenes/forum.rb:2820
+msgctxt "Forum"
+msgid "Last activity"
+msgstr "Ostatnia aktywność"
+
 #: src/scenes/forum.rb:570
 msgctxt "Forum"
 msgid "Recommended groups (%{count})"
