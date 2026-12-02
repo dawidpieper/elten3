@@ -37,6 +37,10 @@ module EltenAPI
         @representatives[feed.conversation_id] == feed.id
       end
 
+      def has_replies?(feed)
+        feed.responses > 0 || feed.response > 0 || @conversation_sizes.to_h.fetch(feed.conversation_id, 0) > 1
+      end
+
       def expand(feed, messages)
         id = feed.conversation_id
         @loaded[id] = messages.select { |message| message.conversation_id == id }.to_h { |message| [message.id, message] }
@@ -51,6 +55,7 @@ module EltenAPI
         records = @loaded.values.reduce({}) { |all, group| all.merge(group) }
         messages.each { |message| records[message.id] = message }
         groups = records.values.select { |feed| feed.message != "" || feed.audio_url != "" }.group_by(&:conversation_id)
+        @conversation_sizes = groups.transform_values(&:size)
         @representatives = {}
         @rows = groups.keys.sort.reverse.flat_map do |id|
           group = groups[id].sort_by(&:id).reverse

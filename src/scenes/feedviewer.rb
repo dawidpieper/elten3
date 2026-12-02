@@ -7,25 +7,40 @@
 module FeedNavigation
   def feed_conversation_status(feed)
     return "" unless @feed_conversations.representative?(feed)
-    state = @feed_conversations.expanded?(feed) ? p_("FeedViewer", "Expanded conversation") : p_("FeedViewer", "Collapsed conversation")
-    state += ", " + p_("FeedViewer", "Unfollowed") if EltenAPI::FeedConversations.muted?(feed.conversation_id)
-    state + ". "
+    states = []
+    if @feed_conversations.has_replies?(feed)
+      states << (@feed_conversations.expanded?(feed) ? p_("FeedViewer", "Expanded conversation") : p_("FeedViewer", "Collapsed conversation"))
+    end
+    states << p_("FeedViewer", "Unfollowed") if EltenAPI::FeedConversations.muted?(feed.conversation_id)
+    states.empty? ? "" : states.join(", ") + ". "
   end
 
   def feed_conversation_menu(menu, feed)
     expanded = @feed_conversations.expanded?(feed)
-    menu.option(expanded ? p_("FeedViewer", "Collapse conversation") : p_("FeedViewer", "Expand conversation"), nil, "d") {
-      toggle_feed_conversation(feed)
-    }
+    has_replies = @feed_conversations.has_replies?(feed)
+    if has_replies
+      menu.option(expanded ? p_("FeedViewer", "Collapse conversation") : p_("FeedViewer", "Expand conversation"), nil, "d") {
+        toggle_feed_conversation(feed)
+      }
+    end
     if Session.logged?
       muted = EltenAPI::FeedConversations.muted?(feed.conversation_id)
-      menu.option(muted ? p_("FeedViewer", "Follow and expand conversation") : p_("FeedViewer", "Unfollow and collapse conversation"), nil, "l") {
+      label = if has_replies
+        muted ? p_("FeedViewer", "Follow and expand conversation") : p_("FeedViewer", "Unfollow and collapse conversation")
+      else
+        muted ? p_("FeedViewer", "Follow conversation") : p_("FeedViewer", "Unfollow conversation")
+      end
+      menu.option(label, nil, "l") {
         next unless @feed_generation == Session.feed_generation
-        next if muted && !expand_feed_conversation(feed)
+        next if muted && has_replies && !expand_feed_conversation(feed)
         EltenAPI::FeedConversations.set_muted(feed.conversation_id, !muted)
         @feed_conversations.collapse(feed) unless muted
         refresh_conversation_view(feed)
-        alert(muted ? p_("FeedViewer", "Conversation followed and expanded") : p_("FeedViewer", "Conversation unfollowed and collapsed"))
+        if has_replies
+          alert(muted ? p_("FeedViewer", "Conversation followed and expanded") : p_("FeedViewer", "Conversation unfollowed and collapsed"))
+        else
+          alert(muted ? p_("FeedViewer", "Conversation followed") : p_("FeedViewer", "Conversation unfollowed"))
+        end
       }
     end
   end
