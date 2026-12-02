@@ -788,7 +788,7 @@ def set_feed_rows(rows, options, records, selected_id)
     @feedsel.index = index
   else
     @feedsel = ListBox.new(options, header: p_("Main", "Feed"), keys: ids, index: index)
-    @feedsel.add_tip(p_("FeedViewer", "Use Control+D to expand or collapse a conversation. Use Control+L to follow or unfollow it on this device. Unfollowing also collapses the conversation."))
+    @feedsel.add_tip(p_("FeedViewer", "Use Control+D to expand or collapse a conversation. Use Control+L to follow or unfollow it on this device. Following also expands the conversation; unfollowing collapses it."))
     @feedsel.bind_context { |menu| feeds_context(menu) }
     @feedsel.on(:move) do
       feed = @feeds[@feedsel.index]

@@ -19,12 +19,13 @@ module FeedNavigation
     }
     if Session.logged?
       muted = EltenAPI::FeedConversations.muted?(feed.conversation_id)
-      menu.option(muted ? p_("FeedViewer", "Follow conversation") : p_("FeedViewer", "Unfollow and collapse conversation"), nil, "l") {
+      menu.option(muted ? p_("FeedViewer", "Follow and expand conversation") : p_("FeedViewer", "Unfollow and collapse conversation"), nil, "l") {
         next unless @feed_generation == Session.feed_generation
+        next if muted && !expand_feed_conversation(feed)
         EltenAPI::FeedConversations.set_muted(feed.conversation_id, !muted)
         @feed_conversations.collapse(feed) unless muted
         refresh_conversation_view(feed)
-        alert(muted ? p_("FeedViewer", "Conversation followed") : p_("FeedViewer", "Conversation unfollowed and collapsed"))
+        alert(muted ? p_("FeedViewer", "Conversation followed and expanded") : p_("FeedViewer", "Conversation unfollowed and collapsed"))
       }
     end
   end
@@ -34,18 +35,25 @@ module FeedNavigation
     if @feed_conversations.expanded?(feed)
       @feed_conversations.collapse(feed)
     else
-      generation = Session.feed_generation
-      begin
-        messages = EltenLink::Feeds.responses(elten_link, feed.conversation_id)
-      rescue EltenLink::Error => error
-        Log.warning("Feed conversation load failed: #{error.message}")
-        alert(_("Error"))
-        return
-      end
-      return unless generation == Session.feed_generation
-      @feed_conversations.expand(feed, messages)
+      return unless expand_feed_conversation(feed)
     end
     refresh_conversation_view(feed)
+  end
+
+  def expand_feed_conversation(feed)
+    return false unless @feed_generation == Session.feed_generation
+    return true if @feed_conversations.expanded?(feed)
+    generation = Session.feed_generation
+    begin
+      messages = EltenLink::Feeds.responses(elten_link, feed.conversation_id)
+    rescue EltenLink::Error => error
+      Log.warning("Feed conversation load failed: #{error.message}")
+      alert(_("Error"))
+      return false
+    end
+    return false unless generation == Session.feed_generation
+    @feed_conversations.expand(feed, messages)
+    true
   end
 
   def return_from_feed
@@ -99,7 +107,7 @@ class Scene_FeedViewer
       index = @n.is_a?(FeedMessage) && !@feeds.empty? ? @feeds.size - 1 : 0
     end
     @sel = ListBox.new(selt, header: p_("FeedViewer", "Feed"), keys: @feeds.map(&:id), index: index, quiet: true)
-    @sel.add_tip(p_("FeedViewer", "Use Control+D to expand or collapse a conversation. Use Control+L to follow or unfollow it on this device. Unfollowing also collapses the conversation."))
+    @sel.add_tip(p_("FeedViewer", "Use Control+D to expand or collapse a conversation. Use Control+L to follow or unfollow it on this device. Following also expands the conversation; unfollowing collapses it."))
     configure_feed_list_audio(@sel, @feeds)
     @sel.focus(announce_header: !@from_feed)
     @from_feed = false
