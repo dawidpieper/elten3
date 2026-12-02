@@ -9,6 +9,9 @@ module EltenAPI
     private
 class FeedMessage
 attr_accessor :id, :user, :time, :message, :response, :responses, :liked, :likes, :audio_url
+def conversation_id
+  response > 0 ? response : id
+end
 def initialize(id=0, user="", time=0, message="", response=0, responses=0, liked=false, likes=0, audio_url="")
 @id, @user, @time, @message, @response, @responses, @liked, @likes, @audio_url = id, user, time, message, response, responses, liked, likes, audio_url
 @user=self.class.utf8(@user)

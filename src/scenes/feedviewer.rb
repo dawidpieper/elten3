@@ -5,6 +5,49 @@
 # You should have received a copy of the GNU General Public License along with Elten. If not, see <https://www.gnu.org/licenses/>. 
 
 module FeedNavigation
+  def feed_conversation_status(feed)
+    return "" unless @feed_conversations.representative?(feed)
+    state = @feed_conversations.expanded?(feed) ? p_("FeedViewer", "Expanded conversation") : p_("FeedViewer", "Collapsed conversation")
+    state += ", " + p_("FeedViewer", "Unfollowed") if EltenAPI::FeedConversations.muted?(feed.conversation_id)
+    state + ". "
+  end
+
+  def feed_conversation_menu(menu, feed)
+    expanded = @feed_conversations.expanded?(feed)
+    menu.option(expanded ? p_("FeedViewer", "Collapse conversation") : p_("FeedViewer", "Expand conversation"), nil, "d") {
+      toggle_feed_conversation(feed)
+    }
+    if Session.logged?
+      muted = EltenAPI::FeedConversations.muted?(feed.conversation_id)
+      menu.option(muted ? p_("FeedViewer", "Follow conversation") : p_("FeedViewer", "Unfollow and collapse conversation"), nil, "l") {
+        next unless @feed_generation == Session.feed_generation
+        EltenAPI::FeedConversations.set_muted(feed.conversation_id, !muted)
+        @feed_conversations.collapse(feed) unless muted
+        refresh_conversation_view(feed)
+        alert(muted ? p_("FeedViewer", "Conversation followed") : p_("FeedViewer", "Conversation unfollowed and collapsed"))
+      }
+    end
+  end
+
+  def toggle_feed_conversation(feed)
+    return unless @feed_generation == Session.feed_generation
+    if @feed_conversations.expanded?(feed)
+      @feed_conversations.collapse(feed)
+    else
+      generation = Session.feed_generation
+      begin
+        messages = EltenLink::Feeds.responses(elten_link, feed.conversation_id)
+      rescue EltenLink::Error => error
+        Log.warning("Feed conversation load failed: #{error.message}")
+        alert(_("Error"))
+        return
+      end
+      return unless generation == Session.feed_generation
+      @feed_conversations.expand(feed, messages)
+    end
+    refresh_conversation_view(feed)
+  end
+
   def return_from_feed
     @from_feed = true
     self
@@ -23,6 +66,7 @@ class Scene_FeedViewer
   end
 
   def main
+    @feed_conversations = EltenAPI::FeedConversations::View.new if @feed_generation != Session.feed_generation || !@feed_conversations
     @feed_generation = Session.feed_generation
     previous_index = @sel&.index
     previous_id = @feeds[previous_index]&.id if previous_index
@@ -43,24 +87,19 @@ class Scene_FeedViewer
       $scene = @feed_parent || @scene || Scene_Main.new
       return
     end
-selt=@feeds.map{|f|
-parts=[f.user]
-parts << EltenAPI::SpeechCommands::SoundCommand.new("listbox_itemliked", " "+p_("EAPI_Speech", "Liked")+": ", "(like)", immediate: true) if f.liked
-parts << ": "+f.message+" "
-parts << "("+np_("FeedViewer", "%{count} user likes it", "%{count} users like it", f.likes)%{:count=>f.likes}+") " if f.likes>0
-begin
-parts << format_date(Time.at(f.time))
-rescue Exception
-  end
-parts << EltenAPI::SpeechCommands::SoundCommand.new("listbox_itemcontaining", " "+p_("EAPI_Speech", "Containing")+": ", "->", immediate: true) if f.responses>0
-EltenAPI::SpeechSequence.new(parts)
-}
+    @conversation_source = @feeds
+    if @n.is_a?(FeedMessage)
+      @feed_conversations.expand(@n, @feeds)
+    end
+    @feeds = @feed_conversations.rebuild(@conversation_source)
+    selt = @feeds.map { |feed| conversation_option(feed) }
     if previous_index
       index = @feeds.index { |feed| feed.id == previous_id } || previous_index.clamp(0, [@feeds.size - 1, 0].max)
     else
       index = @n.is_a?(FeedMessage) && !@feeds.empty? ? @feeds.size - 1 : 0
     end
-    @sel = ListBox.new(selt, header: p_("FeedViewer", "Feed"), index: index, quiet: true)
+    @sel = ListBox.new(selt, header: p_("FeedViewer", "Feed"), keys: @feeds.map(&:id), index: index, quiet: true)
+    @sel.add_tip(p_("FeedViewer", "Use Control+D to expand or collapse a conversation. Use Control+L to follow or unfollow it on this device. Unfollowing also collapses the conversation."))
     configure_feed_list_audio(@sel, @feeds)
     @sel.focus(announce_header: !@from_feed)
     @from_feed = false
@@ -68,6 +107,7 @@ EltenAPI::SpeechSequence.new(parts)
     loop do
       loop_update
       break if $scene != self
+      refresh_live_conversation
       @sel.update
       break if $scene != self
       if key_pressed?(:key_escape) || key_pressed?(:key_tab) || (!@first && @sel.collapsed?)
@@ -76,8 +116,7 @@ EltenAPI::SpeechSequence.new(parts)
       end
       feed = @feeds[@sel.index]
       if feed && @sel.expanded? && feed.responses > 0 && !responses_shown?(feed)
-        open_feed_responses(feed)
-        break
+        toggle_feed_conversation(feed) unless @feed_conversations.expanded?(feed)
       elsif feed && @sel.selected?
         feedshow(feed)
         @sel.focus if $scene == self
@@ -87,7 +126,42 @@ EltenAPI::SpeechSequence.new(parts)
   end
 
   def open_feed_responses(feed)
-    $scene = Scene_FeedViewer.new(feed, feed_parent: self)
+    toggle_feed_conversation(feed)
+  end
+
+  def conversation_option(f)
+parts=[feed_conversation_status(f), f.user]
+parts << EltenAPI::SpeechCommands::SoundCommand.new("listbox_itemliked", " "+p_("EAPI_Speech", "Liked")+": ", "(like)", immediate: true) if f.liked
+parts << ": "+f.message+" "
+parts << "("+np_("FeedViewer", "%{count} user likes it", "%{count} users like it", f.likes)%{:count=>f.likes}+") " if f.likes>0
+begin
+parts << format_date(Time.at(f.time))
+rescue Exception
+  end
+parts << EltenAPI::SpeechCommands::SoundCommand.new("listbox_itemcontaining", " "+p_("EAPI_Speech", "Containing")+": ", "->", immediate: true) if f.responses>0
+EltenAPI::SpeechSequence.new(parts)
+  end
+
+  def refresh_live_conversation
+    batch = Session.take_feed_changes(@conversation_revision)
+    return unless batch && @feed_generation == Session.feed_generation
+    @conversation_revision = batch.first
+    ids = @conversation_source.map(&:conversation_id).uniq
+    records = @conversation_source.to_h { |feed| [feed.id, feed] }
+    Session.feeds.each_value { |feed| records[feed.id] = feed if ids.include?(feed.conversation_id) }
+    return if records.values == @conversation_source
+    selected = @feeds[@sel.index]
+    @conversation_source = records.values
+    refresh_conversation_view(selected, focus: false)
+  end
+
+  def refresh_conversation_view(selected, focus: true)
+    @feeds = @feed_conversations.rebuild(@conversation_source)
+    options = @feeds.map { |feed| conversation_option(feed) }
+    @sel.update_options(options, keys: @feeds.map(&:id))
+    @sel.index = @feed_conversations.index_for(selected) || 0
+    configure_feed_list_audio(@sel, @feeds)
+    @sel.focus(announce_header: false) if focus
   end
 
 def responses_shown?(feed)
@@ -98,17 +172,7 @@ def context(menu)
   if @feeds.size>0
     feed=@feeds[@sel.index]
     menu.useroption(feed.user)
-    if feed.responses>0
-      if !responses_shown?(feed)
-      menu.option(p_("FeedViewer", "Show responses"), nil, "d") {
-        open_feed_responses(feed)
-      }
-      end
-    elsif feed.response>0
-      menu.option(p_("FeedViewer", "Show conversation"), nil, "d") {
-        open_feed_responses(feed)
-      }
-    end
+    feed_conversation_menu(menu, feed)
     if feed.likes>0
       menu.option(p_("FeedViewer", "Show likes"), nil, "K") {
   likes=[]
