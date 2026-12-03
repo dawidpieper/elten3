@@ -8472,12 +8472,12 @@ msgstr "Lecteurs: %{count_readers}"
 #: src/scenes/forum.rb:2188
 msgctxt "Forum"
 msgid "Users that have read less than 50 percent of posts: %{count_readers}"
-msgstr "Utilisateurs ayant lu moins de 50 % des posts : %{count_readers}"
+msgstr "Utilisateurs ayant lu moins de 50 %% des posts : %{count_readers}"
 
 #: src/scenes/forum.rb:2189
 msgctxt "Forum"
 msgid "Users that have read over 90 percent of posts: %{count_readers}"
-msgstr "Utilisateurs qui ont lu plus de 90% des posts:% {count_readers}"
+msgstr "Utilisateurs qui ont lu plus de 90 %% des posts : %{count_readers}"
 
 #: src/scenes/forum.rb:2190
 msgctxt "Forum"
