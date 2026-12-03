@@ -515,12 +515,7 @@ def feed_update
       end
       loop_update
     end
-    if @feedsel.expanded?
-      feed=@feeds[@feedsel.index]
-      if feed && feed.responses>0
-        open_feed_responses(feed) unless @feed_conversations.expanded?(feed)
-      end
-    end
+    handle_feed_expansion(@feedsel, @feeds[@feedsel.index])
   end
 end
 def open_feed_responses(feed)

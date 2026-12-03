@@ -5,6 +5,17 @@
 # You should have received a copy of the GNU General Public License along with Elten. If not, see <https://www.gnu.org/licenses/>. 
 
 module FeedNavigation
+  def handle_feed_expansion(list, feed)
+    return false unless feed
+    expanded = @feed_conversations.expanded?(feed)
+    if (list.collapsed? && expanded) ||
+        (list.expanded? && !expanded && @feed_conversations.has_replies?(feed))
+      toggle_feed_conversation(feed)
+      return true
+    end
+    false
+  end
+
   def feed_conversation_status(feed)
     return "" unless @feed_conversations.representative?(feed)
     states = []
@@ -133,13 +144,14 @@ class Scene_FeedViewer
       refresh_live_conversation
       @sel.update
       break if $scene != self
-      if key_pressed?(:key_escape) || key_pressed?(:key_tab) || (!@first && @sel.collapsed?)
+      feed = @feeds[@sel.index]
+      if key_pressed?(:key_escape) || key_pressed?(:key_tab) ||
+          (!@first && @sel.collapsed? && (!feed || !@feed_conversations.expanded?(feed)))
         $scene = @feed_parent&.return_from_feed || @scene || Scene_Main.new
         break
       end
-      feed = @feeds[@sel.index]
-      if feed && @sel.expanded? && feed.responses > 0 && !responses_shown?(feed)
-        toggle_feed_conversation(feed) unless @feed_conversations.expanded?(feed)
+      if handle_feed_expansion(@sel, feed)
+        next
       elsif feed && @sel.selected?
         feedshow(feed)
         @sel.focus if $scene == self
