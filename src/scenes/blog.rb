@@ -1887,6 +1887,8 @@ def load_others
     bm.push(u)
     end
   make_setting(p_("Blog", "If you want to redirect all browsers visiting this blog to another site, select it here"), b, "blog_redirect", bm)
+  else
+    make_setting(p_("Blog", "If you want to redirect all browsers visiting this blog to another site, select it here"), :custom, Proc.new{requires_premiumpackage("scribe")})
   end
   make_setting(p_("Blog", "My WordPress account"), :custom, Proc.new{insert_scene(Scene_Blog_Profile.new)})
   make_setting(p_("Blog", "Open WordPress admin panel in my browser"), :custom, Proc.new{
@@ -2318,8 +2320,8 @@ if @draft
   @form.focus
 end
 @form.hide(btn_scheduledate) if !chk_schedule.checked
-@form.hide(chk_schedule) if !chk_schedule.checked && !holds_premiumpackage("scribe")
 chk_schedule.on(:change) {
+chk_schedule.checked = false if chk_schedule.checked && !requires_premiumpackage("scribe")
 if chk_schedule.checked
   @form.show(btn_scheduledate)
 else
@@ -2719,7 +2721,6 @@ end
     p_("Blog", "Shared Elten blog domain (selectedname.s.elten.blog)"),
     p_("Blog", "External domain")
     ], header: p_("Blog", "Domain type"))
-    @lst_domaintype.disable_item(2) if !holds_premiumpackage("scribe")
     @txt_domaininstructions = @form.fields[3] = EditBox.new(p_("Blog", "Buying your own domain"), type: EditBox::Flags::ReadOnly, text: p_("Blog", "To continue, you should point your domain to Elten Blogging server.\nYou can buy your own domain from domain providers, such as ovh.com, domain.com, godaddy.com or bluehost.com."), quiet: true)
         @edt_domain = @form.fields[4] = EditBox.new("", type: 0, text: "", quiet: true)
     @txt_fulldomain = @form.fields[5] = EditBox.new(p_("Blog", "Final new blog address"), type: EditBox::Flags::ReadOnly, text: "", quiet: true)
@@ -2735,6 +2736,7 @@ end
     end
 }
     @lst_domaintype.on(:move) {
+    @lst_domaintype.index = 0 if @lst_domaintype.index == 2 && !requires_premiumpackage("scribe")
     case @lst_domaintype.index
     when 0
       @form.hide(@edt_domain)
@@ -2757,6 +2759,7 @@ end
     @form.focus
   end
   def changevalidate
+    return false if @lst_domaintype.index == 2 && !requires_premiumpackage("scribe")
     if @txt_fulldomain.text==@txt_olddomain.text
       alert(p_("Blog", "The new domain is the same as a previous one"))
       return false

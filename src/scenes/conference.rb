@@ -1305,9 +1305,10 @@ td.reverse.each{|q|Conference.stream_remove(q)}
 else
 menu.option(p_("Conference", "Stream audio file"), nil, "i") {
 formats=[".mp3",".wav",".ogg",".mod",".m4a",".flac",".wma",".opus",".aac",".aiff",".w64"]
-formats+=[".avi", ".mp4", ".mov", ".mkv"] if holds_premiumpackage("audiophile")
+video_formats=[".avi", ".mp4", ".mov", ".mkv"]
+formats+=video_formats
       file=get_file(p_("Conference", "Select audio file"), path: EltenPath.with_separator(Dirs.documents), save: false, extensions: formats)
-      if file!=nil
+      if file!=nil && (!video_formats.include?(File.extname(file).downcase) || requires_premiumpackage("audiophile"))
         Conference.stream_add_file(file, File.basename(file, File.extname(file)), 0, 0)
       end
       @form.focus
