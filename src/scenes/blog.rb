@@ -267,7 +267,33 @@ rescue EltenLink::Error
 end
 alert(p_("Blog", "The blog has been created."))
 speech_wait
+show_introduction(blog_id) unless @shared
 $scene=Scene_Blog_Options.new(blog_id, @scene)
+  end
+
+  def show_introduction(blog_id)
+    information = EditBox.new(p_("Blog", "Getting started with your blog"), type: EditBox::Flags::ReadOnly | EditBox::Flags::MultiLine, text: p_("Blog", "You can publish posts and manage your blog directly in Elten. For advanced settings, you can also use the WordPress admin panel in your browser.\n\nWordPress uses a separate password. To set it and find your WordPress username, choose My WordPress account. You can also find these options later in your blog settings."))
+    account = Button.new(p_("Blog", "My WordPress account"))
+    admin = Button.new(p_("Blog", "Open WordPress admin panel in my browser"))
+    continue_button = Button.new(_("Continue"))
+    form = Form.new([information, account, admin, continue_button])
+    account.on(:press) do
+      insert_scene(Scene_Blog_Profile.new)
+      form.focus
+    end
+    admin.on(:press) do
+      begin
+        domain = EltenLink::Blog.domain_info(elten_link, blog: blog_id)
+        process_url("https://" + domain.domain + "/wp-admin")
+      rescue EltenLink::Error
+        alert(_("Error"))
+      end
+      form.focus
+    end
+    continue_button.on(:press) { form.resume }
+    form.accept_button = continue_button
+    form.cancel_button = continue_button
+    form.wait
   end
 end
 
