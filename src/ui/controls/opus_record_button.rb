@@ -85,7 +85,7 @@ end
     @form.delete_timer(@recstoptimer) if @recstoptimer!=nil
     play_sound("recording_stop")
     @form.show(@btn_record)
-    @form.show(@btn_tags) if holds_premiumpackage("audiophile")
+    @form.show(@btn_tags)
     @form.show(@btn_play)
     @form.hide(@btn_encodeplay)
     @form.hide(@btn_pause)
@@ -275,6 +275,7 @@ def get_tags(default=true)
   end
     end
 def edit_tags
+  return unless requires_premiumpackage("audiophile")
   tgs = get_tags.deep_dup
   editable_tags = ["TITLE", "ARTIST", "ALBUM", "TRACKNUMBER", "COPYRIGHT"]
   form = Form.new([
@@ -487,7 +488,7 @@ form.resume
         @source_changed = changed
         @source_needs_upload = needs_upload
         @uploaded_source = (!needs_upload && (file[0..4]=="http:" || file[0..5]=="https:")) ? file : nil
-        @form.show(@btn_tags) if holds_premiumpackage("audiophile")
+        @form.show(@btn_tags)
         @form.show(@btn_play)
         if file[0..4]=="http:" or file[0..5]=="https:"
         @form.hide(@btn_encodeplay)
