@@ -209,6 +209,8 @@ end
              show_missed_call(d['caller'])
            elsif d['func']=='premiumpackages'
              update_premiumpackages(d['premiumpackages'].to_s.split(","))
+           elsif d['func']=="program_updates"
+             Scene_Programs.request_automatic_update_check(d["session_key"])
            elsif d['func']=="notifications"
              $main_notifications_changed = true
              Session.notifications_update
@@ -374,7 +376,7 @@ if $agalarm==true and $alarmproc!=true
   if $alarmproc!=true && @@call==nil && EltenAPI::TaskTimerPrompt.pending?
     EltenAPI::TaskTimerPrompt.show
   end
-  if @@call != nil || (@@missedcalls_window != nil && @@missedcalls_window.active)
+  if call_window_active?
     process_quick_action_hotkeys(only: :donotdisturb)
   end
   if @@call!=nil
@@ -390,6 +392,7 @@ if $agalarm==true and $alarmproc!=true
     end
           keyprocs
   interrupt_scene_for_restart
+  Scene_Programs.finish_automatic_update_check if defined?(Scene_Programs)
   if checkControls
   $activecontrols||=[]
   $lastactivecontrols||=[]
