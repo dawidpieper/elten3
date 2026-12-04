@@ -392,6 +392,7 @@ if $agalarm==true and $alarmproc!=true
     end
           keyprocs
   interrupt_scene_for_restart
+  Scene_Programs.finish_automatic_update_check if defined?(Scene_Programs)
   if checkControls
   $activecontrols||=[]
   $lastactivecontrols||=[]

@@ -616,47 +616,53 @@ class Scene_Programs
 
      def self.automatic_updates_ready?(session)
        automatic_updates_enabled?(session) && Thread.current == $mainthread && $currentthread == $mainthread &&
-         $scene.is_a?(Scene_Main) && ($scenes || []).empty? && Programs.current_runtime == nil &&
+         !$scene.is_a?(Scene_Programs) && ($scenes || []).empty? && Programs.current_runtime == nil &&
          !modal_interaction_active? && !call_window_active? && !scene_restart_requested?
      end
 
      def self.finish_automatic_update_check
-       cancel_automatic_update_check unless automatic_updates_enabled?(@automatic_update_session)
-       if (download = @automatic_update_download)
-         return if download.thread.alive?
-         current = !download.token.cancelled? && automatic_updates_enabled?(download.session)
-         return if current && !automatic_updates_ready?(download.session)
-         begin
-           new.install_automatic_update(download) if current
-         ensure
-           cleanup_automatic_update_download
-         end
-         return
-       end
-       return unless automatic_updates_ready?(@automatic_update_session)
-       if @automatic_update_task
-         outcome = @automatic_update_task.take
-         return unless outcome
-         @automatic_update_task = nil
-         snapshots = @automatic_update_snapshots
-         @automatic_update_snapshots = nil
-         if outcome.error
-           Log.warning("Automatic program update check failed: #{outcome.error.message}")
+       return if @automatic_update_processing
+       @automatic_update_processing = true
+       begin
+         cancel_automatic_update_check unless automatic_updates_enabled?(@automatic_update_session)
+         if (download = @automatic_update_download)
+           return if download.thread.alive?
+           current = !download.token.cancelled? && automatic_updates_enabled?(download.session)
+           return if current && !automatic_updates_ready?(download.session)
+           begin
+             new.install_automatic_update(download) if current
+           ensure
+             cleanup_automatic_update_download
+           end
            return
          end
-         @automatic_update_programs = new.automatic_program_updates(outcome.value, snapshots)
-       elsif !Array(@automatic_update_programs).empty?
-         program, snapshot = @automatic_update_programs.shift
-         start_automatic_update_download(program, snapshot) if new.automatic_update_snapshot(program) == snapshot
-       elsif @automatic_update_requested
-         @automatic_update_requested = false
-         @automatic_update_snapshots = new.automatic_program_snapshots
-         @automatic_update_task = EltenAPI::Tasks.start do |token|
-           EltenLink::Apps.list(EltenLink::Client.new, cancellation_token: token)
+         return unless automatic_updates_ready?(@automatic_update_session)
+         if @automatic_update_task
+           outcome = @automatic_update_task.take
+           return unless outcome
+           @automatic_update_task = nil
+           snapshots = @automatic_update_snapshots
+           @automatic_update_snapshots = nil
+           if outcome.error
+             Log.warning("Automatic program update check failed: #{outcome.error.message}")
+             return
+           end
+           @automatic_update_programs = new.automatic_program_updates(outcome.value, snapshots)
+         elsif !Array(@automatic_update_programs).empty?
+           program, snapshot = @automatic_update_programs.shift
+           start_automatic_update_download(program, snapshot) if new.automatic_update_snapshot(program) == snapshot
+         elsif @automatic_update_requested
+           @automatic_update_requested = false
+           @automatic_update_snapshots = new.automatic_program_snapshots
+           @automatic_update_task = EltenAPI::Tasks.start do |token|
+             EltenLink::Apps.list(EltenLink::Client.new, cancellation_token: token)
+           end
          end
+       rescue EltenAPI::Tasks::Busy => error
+         Log.warning("Cannot start program update check: #{error.message}")
+       ensure
+         @automatic_update_processing = false
        end
-     rescue EltenAPI::Tasks::Busy => error
-       Log.warning("Cannot start program update check: #{error.message}")
      end
 
      def self.start_automatic_update_download(program, installed_snapshot)
