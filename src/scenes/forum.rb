@@ -4215,6 +4215,8 @@ loop do
   end
 
   def update_post_field(field, post, signature_mode=effective_forum_signature_mode, post_index: nil)
+    field.remove_sound("listbox_itemliked")
+    field.add_sound("listbox_itemliked") if post.liked
     segments, footer = forum_post_parts(post, signature_mode, post_index: post_index)
     field.set_text(join_forum_post_segments(segments + footer))
     return field if signature_mode != SIGNATURE_MODE_SOUND

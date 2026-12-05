@@ -428,6 +428,9 @@ end
 def add_sound(snd)
   @sounds.push(snd)
 end
+def remove_sound(snd)
+  @sounds.delete(snd)
+end
 def select_all
   return if text_len==0
   @index=0
