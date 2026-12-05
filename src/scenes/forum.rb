@@ -3947,12 +3947,16 @@ return $scene=(@scene || Scene_Forum.new(@thread, @param, @cat, @query, @threadc
           answer = form.index.even? && key_pressed?(:key_enter) ? question["answers"][tables[number].index] : nil
           if (withdrawals[number] && withdrawals[number].pressed?) || (answer && answer["id"] == question["selected_answer"])
             if confirm(p_("Forum", "Are you sure you want to withdraw your answer?"))
-              refreshed = forum_fetch(nil) { EltenLink::Forum.withdraw_post_question_answer(elten_link, post_id: post.id, question_id: question["id"]) }
+              refreshed = update_post_question_answer do
+                EltenLink::Forum.withdraw_post_question_answer(elten_link, post_id: post.id, question_id: question["id"])
+              end
             end
             loop_update
             form.focus unless refreshed
           elsif answer && data["can_answer"]
-            refreshed = forum_fetch(nil) { EltenLink::Forum.answer_post_question(elten_link, post_id: post.id, question_id: question["id"], answer_id: answer["id"]) }
+            refreshed = update_post_question_answer do
+              EltenLink::Forum.answer_post_question(elten_link, post_id: post.id, question_id: question["id"], answer_id: answer["id"])
+            end
           end
         end
         next unless refreshed
@@ -3966,6 +3970,23 @@ return $scene=(@scene || Scene_Forum.new(@thread, @param, @cat, @query, @threadc
     end
   ensure
     loop_update
+  end
+
+  def update_post_question_answer
+    yield
+  rescue EltenLink::Error => error
+    code = error.code.to_s
+    return if code == "cancelled"
+
+    log_forum_error(error)
+    if code == "timeout"
+      alert(p_("Forum", "The server did not respond in time. Use Refresh in the context menu to check whether your answer was updated before trying again."))
+    elsif ["network_error", "invalid_json", EltenLink::Client::ALREADY_SEEN].include?(code) || (code == "api_error" && error.response.nil?)
+      alert(p_("Forum", "Elten could not confirm whether your answer was updated. Use Refresh in the context menu to check before trying again."))
+    else
+      alert(p_("Forum", "Could not update your answer: %{error}") % {error: error.message})
+    end
+    nil
   end
 
   def post_questions_context(menu, post)
