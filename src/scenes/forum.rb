@@ -536,7 +536,10 @@ end
     index = 0
     @cat = type
     return unless groupsload(type, ll, announce_header: announce_header)
-    return groupsmain(0, announce_header: announce_header) if type == 4 && @sgroups.empty?
+    if [4, 5].include?(type) && @sgroups.empty?
+      alert(p_("Forum", "There are no moderated groups.")) if type == 5
+      return groupsmain(0, announce_header: announce_header)
+    end
     @grpsel.focus(announce_header: announce_header)
     loop do
       loop_update
