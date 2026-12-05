@@ -65,6 +65,17 @@ module ForumSceneClient
     title[/\A(?:\[[^\]\r\n]+\][ \t]*)*/]
   end
 
+  def sort_thread_title_tags(title, values)
+    keys = values.map(&:downcase)
+    prefix = thread_title_tag_prefix(title)
+    tags = prefix.scan(/\[([^\]]+)\]/).flatten
+    ordered = tags.each_with_index.select { |tag, index| keys.include?(tag.downcase) }
+      .sort_by { |tag, index| [keys.index(tag.downcase), index] }.map(&:first)
+    prefix.gsub(/\[([^\]]+)\]/) do |token|
+      keys.include?(Regexp.last_match(1).downcase) ? "[#{ordered.shift}]" : token
+    end + title[prefix.length..-1]
+  end
+
   def update_thread_title_tags(title, values, selected)
     keys = values.map(&:downcase)
     prefix = thread_title_tag_prefix(title)
@@ -92,7 +103,7 @@ module ForumSceneClient
         prefix += "[#{value}] "
       end
     end
-    prefix + body
+    sort_thread_title_tags(prefix + body, values)
   end
 
   def edit_forum_thread_name(forum, title)
@@ -114,7 +125,14 @@ module ForumSceneClient
       values.each_with_index { |value, index| tags_field.selected[index] = current.include?(value.downcase) }
     end
     sync_tags.call
-    name_field.on(:blur) { sync_tags.call }
+    sort_title = proc do
+      sorted = sort_thread_title_tags(name_field.text, values)
+      name_field.set_text(sorted, false) if sorted != name_field.text
+    end
+    name_field.on(:blur) do
+      sort_title.call
+      sync_tags.call
+    end
     tags_field.on(:multiselection_changed) do
       name_field.set_text(update_thread_title_tags(name_field.text, values, tags_field.selected), false)
     end
@@ -128,6 +146,7 @@ module ForumSceneClient
     result = nil
     cancel.on(:press) { form.resume }
     save.on(:press) do
+      sort_title.call
       name = name_field.text
       if name.strip.empty?
         alert(p_("Forum", "Thread name cannot be empty."))
