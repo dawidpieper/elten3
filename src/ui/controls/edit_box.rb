@@ -425,11 +425,11 @@ end
 def clear_sounds
   @sounds.clear
 end
-def add_sound(snd)
-  @sounds.push(snd)
+def add_sound(snd, volume: 100, pitch: 100)
+  @sounds.push([snd, volume, pitch])
 end
 def remove_sound(snd)
-  @sounds.delete(snd)
+  @sounds.delete_if { |sound, _, _| sound == snd }
 end
 def select_all
   return if text_len==0
@@ -1569,8 +1569,8 @@ def value
     play_sound("editbox_audiomarker", volume: 100, pitch: 100, pan: pos) if spk && Configuration.controlspresentation!=:voice_only
     end
       if spk && @sounds!=nil
-        for snd in @sounds
-          play_sound(snd, volume: 100, pitch: 100, pan: pos)
+        @sounds.each do |sound, volume, pitch|
+          play_sound(sound, volume: volume, pitch: pitch, pan: pos)
           end
         end
       tp=p_("EAPI_Form", "Text field")
