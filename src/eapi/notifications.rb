@@ -1050,6 +1050,9 @@ module EltenAPI
           if notification["cat"] == "grouprole"
             title = NotificationGroups.group_role_title(notification["payload"])
             notification = notification.merge("alert" => title) if title
+          elsif notification["cat"] == "message" && notification["sound"] == "notification_message" &&
+                NotificationGroups.group_message?(notification["payload"])
+            notification = notification.merge("sound" => "notification_groupmessage")
           end
           queued << notification
         end
