@@ -58,7 +58,7 @@ module ForumSceneClient
         value = value.to_s.strip
         [label, value] unless value.empty? || value.match?(/[\[\]\r\n]/)
       end
-    }.uniq { |label, value| value }
+    }.uniq { |label, value| value.downcase }
   end
 
   def thread_title_tag_prefix(title)
@@ -66,19 +66,20 @@ module ForumSceneClient
   end
 
   def update_thread_title_tags(title, values, selected)
+    keys = values.map(&:downcase)
     prefix = thread_title_tag_prefix(title)
     body = title[prefix.length..-1]
     prefix = prefix.gsub(/\[([^\]]+)\][ \t]*/) do |token|
-      index = values.index(Regexp.last_match(1))
+      index = keys.index(Regexp.last_match(1).downcase)
       index && !selected[index] ? "" : token
     end
-    present = prefix.scan(/\[([^\]]+)\]/).flatten
+    present = prefix.scan(/\[([^\]]+)\]/).flatten.map(&:downcase)
     values.each_with_index do |value, index|
-      next unless selected[index] && !present.include?(value)
+      next unless selected[index] && !present.include?(keys[index])
       position = nil
       prefix.to_enum(:scan, /\[([^\]]+)\]/).each do
         match = Regexp.last_match
-        other = values.index(match[1])
+        other = keys.index(match[1].downcase)
         if other && other > index
           position = match.begin(0)
           break
@@ -109,8 +110,8 @@ module ForumSceneClient
     tags_field = ListBox.new(options,
       header: p_("Forum", "Thread tags"), flags: ListBox::Flags::MultiSelection)
     sync_tags = proc do
-      current = thread_title_tag_prefix(name_field.text).scan(/\[([^\]]+)\]/).flatten
-      values.each_with_index { |value, index| tags_field.selected[index] = current.include?(value) }
+      current = thread_title_tag_prefix(name_field.text).scan(/\[([^\]]+)\]/).flatten.map(&:downcase)
+      values.each_with_index { |value, index| tags_field.selected[index] = current.include?(value.downcase) }
     end
     sync_tags.call
     name_field.on(:blur) { sync_tags.call }
