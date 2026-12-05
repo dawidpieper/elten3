@@ -10,6 +10,19 @@ class Scene_Messages
     Digest::SHA256.hexdigest(JSON.generate(parts))
   end
 
+  def self.message_send_error(error, fallback: nil)
+    case error.code.to_s
+    when "network_error", "timeout", "invalid_json"
+      p_("Messages", "Elten could not confirm whether your message was sent. Check the conversation before sending it again.")
+    when "users.not_found", "messages.receiver_not_found"
+      p_("Messages", "The recipient cannot be found.")
+    when /forbidden|permission/
+      _("You do not have permission to do this")
+    else
+      fallback || error.message
+    end
+  end
+
     def utf8(value)
       str=value.to_s.dup
       str.force_encoding(Encoding::UTF_8) if str.encoding!=Encoding::UTF_8
@@ -791,15 +804,15 @@ def deleteconversation(c)
       text = reply_field.text
       begin
         EltenLink::Messages.send_text(elten_link, to: @messages_user, subject: ("RE: "+(@messages_subject||"")), text: text)
-      rescue EltenLink::Error
-        alert(p_("Messages", "Failed to send message"))
+      rescue EltenLink::Error => error
+        alert(self.class.message_send_error(error, fallback: p_("Messages", "Failed to send message")))
       else
         @form_messages.index = 3
         @form_messages.fields[3].set_text("")
         message_draft.sent
         alert(p_("Messages", "The message has been sent"))
+        load_messages(@messages_user, @messages_subject, @messages_sp, @messages_limit, true)
       end
-      load_messages(@messages_user, @messages_subject, @messages_sp, @messages_limit, true)
     end
     if (key_pressed?(:key_enter) || key_pressed?(:key_space)) && @form_messages.index == 5
       open_composer(@messages_user, "RE: " + (@messages_subject||"").sub("RE: ",""), @form_messages.fields[3])
@@ -1140,7 +1153,7 @@ def audiolimit
                 EltenLink::Messages.send_text(elten_link, to: receiver, subject: subject, text: text, attachments: @attachments, polls: @polls, admin: @form.index == 8)
                 sent=true
               rescue EltenLink::Error => e
-                alert(message_send_error(e))
+                alert(Scene_Messages.message_send_error(e))
               end
   else
     f=@form.fields[3]
@@ -1153,7 +1166,7 @@ def audiolimit
                     EltenLink::Messages.send_audio(elten_link, to: receiver, subject: subject, data: fl, attachments: @attachments, polls: @polls)
                     sent=true
                   rescue EltenLink::Error => e
-                    alert(message_send_error(e))
+                    alert(Scene_Messages.message_send_error(e))
                   end
 f.delete_audio(true)
 waiting_end
@@ -1177,16 +1190,6 @@ end
          @draft&.detach
        end
              private
-def message_send_error(error)
-  case error.code.to_s
-  when "users.not_found", "messages.receiver_not_found"
-    p_("Messages", "The recipient cannot be found.")
-  when /forbidden|permission/
-    _("You do not have permission to do this")
-  else
-    error.message
-  end
-end
 def audiolimit
   if holds_premiumpackage("audiophile")
     return 0
