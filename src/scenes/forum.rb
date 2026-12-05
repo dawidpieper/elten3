@@ -3721,12 +3721,13 @@ class Scene_Forum_Thread
     SIGNATURE_MODE_HIDDEN
   ].freeze
 
-  def initialize(thread, param = nil, cat = 0, query = "", mention = nil, scene=nil, tag=nil)
+  def initialize(thread, param = nil, cat = 0, query = "", mention = nil, scene=nil, tag=nil, show_mention_on_open: false)
     @threadclass=thread
     @param = param
     @cat = cat
     @query = query
     @mention = mention
+    @show_mention_on_open = show_mention_on_open && !mention.nil? && !mention.message.to_s.strip.empty?
     @scene=scene
     @tag=tag
     forum_fetch(nil, nil) { EltenLink::Forum.notice_mention(elten_link, mention_id: mention.id) } if mention != nil
@@ -4139,6 +4140,10 @@ loop do
     @form.hide(@fields.size-2) if @threadclass.forum.group.preventattachments
     @form.bind_context(p_("Forum", "Forum")) {|menu|context(menu)}
     bind_reply_draft
+    if @show_mention_on_open
+      @show_mention_on_open = false
+      show_mention(@mention)
+    end
     @form.focus
   end
 
@@ -4302,7 +4307,7 @@ loop do
     if mention!=nil
       menu.submenu(p_("Forum", "Received mention")) {|m|
       m.option(p_("Forum", "Show mention"), nil, "/") {
-      input_text(p_("Forum", "Mention from %{user}")%{:user=>mention.author}, flags: EditBox::Flags::ReadOnly, text: mention.message, escapable: true)
+      show_mention(mention)
       }
       m.option(p_("Forum", "Reply to the user who mentioned you"), nil, "?") {
       reply_to_mention(mention)
@@ -4670,6 +4675,11 @@ if post.edited && !post.locked
         menu.option(_("Refresh"), nil, "r") {
       refresh
     }
+  end
+
+  def show_mention(mention)
+    input_text(p_("Forum", "Mention from %{user}") % {user: mention.author},
+      flags: EditBox::Flags::ReadOnly, text: mention.message, escapable: true)
   end
 
   def reply_to_mention(mention, select_type=false)
