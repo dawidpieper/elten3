@@ -51,6 +51,10 @@ module NotificationGroups
     NOTIFICATION_TYPE_ORDER.dup
   end
 
+  def self.group_message?(payload)
+    payload.is_a?(Hash) && payload["receiver"].to_s.start_with?("[")
+  end
+
   def self.group_role_title(payload)
     return unless payload.is_a?(Hash)
     group = payload["groupname"].to_s.gsub(/[\r\n\t]+/, " ").strip
@@ -1108,8 +1112,7 @@ module NotificationGroups
   end
 
   def message_participant(payload)
-    receiver = payload["receiver"].to_s
-    return receiver if receiver.start_with?("[")
+    return payload["receiver"].to_s if NotificationGroups.group_message?(payload)
 
     payload["sender"].to_s
   end
