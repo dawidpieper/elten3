@@ -99,7 +99,14 @@ module ForumSceneClient
     return nil if choices == nil
     name_field = EditBox.new(p_("Forum", "Thread name"), text: title, max_length: 512)
     values = choices.map(&:last)
-    tags_field = ListBox.new(choices.map { |label, value| p_("Forum", "%{tag} (%{category})") % { tag: value, category: label } },
+    options = choices.each_with_index.map do |(label, value), index|
+      if index == 0 || choices[index - 1].first != label
+        p_("Forum", "%{category}: %{tag}") % { category: label, tag: value }
+      else
+        value
+      end
+    end
+    tags_field = ListBox.new(options,
       header: p_("Forum", "Thread tags"), flags: ListBox::Flags::MultiSelection)
     sync_tags = proc do
       current = thread_title_tag_prefix(name_field.text).scan(/\[([^\]]+)\]/).flatten
