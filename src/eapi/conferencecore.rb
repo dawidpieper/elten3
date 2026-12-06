@@ -9,23 +9,15 @@
 class EltenAPI::Conference::Core
 class << self
 def ogg_stream_state_buffer
-  if EltenNativeStructs::POINTER_SIZE == 8
-    "\0" * 376
-  else
-    ([nil, 0, 0, 0, 0, 0, 0, 0, 0, 0]+[0]*282+[0,0,0,0,0,0,0]).pack("piiiiqiiii"+"C"*282+'iiiiiqq')
-  end
+  OggNative.stream_state_buffer
 end
 
 def ogg_page_buffer
-  "\0" * (EltenNativeStructs::POINTER_SIZE == 8 ? 32 : 16)
+  OggNative.page_buffer
 end
 
 def ogg_page_values(buffer)
-  if EltenNativeStructs::POINTER_SIZE == 8
-    [EltenNativeStructs.pointer_value(buffer, 0), EltenNativeStructs.dword_value(buffer, 8), EltenNativeStructs.pointer_value(buffer, 16), EltenNativeStructs.dword_value(buffer, 24)]
-  else
-    [EltenNativeStructs.pointer_value(buffer, 0), EltenNativeStructs.dword_value(buffer, 4), EltenNativeStructs.pointer_value(buffer, 8), EltenNativeStructs.dword_value(buffer, 12)]
-  end
+  OggNative.page_values(buffer)
 end
 
 def ogg_flush_pages(stream, output)
@@ -38,27 +30,11 @@ def ogg_flush_pages(stream, output)
 end
 
 def ogg_packet(data, bytes, b_o_s, e_o_s, granulepos, packetno)
-  buffer = "\0" * (EltenNativeStructs::POINTER_SIZE == 8 ? 40 : 32)
-  if EltenNativeStructs::POINTER_SIZE == 8
-    EltenNativeStructs.set_pointer(buffer, 0, data)
-    EltenNativeStructs.set_dword(buffer, 8, bytes)
-    EltenNativeStructs.set_dword(buffer, 12, b_o_s)
-    EltenNativeStructs.set_dword(buffer, 16, e_o_s)
-    buffer[24, 8] = [granulepos.to_i].pack("q")
-    buffer[32, 8] = [packetno.to_i].pack("q")
-  else
-    EltenNativeStructs.set_pointer(buffer, 0, data)
-    EltenNativeStructs.set_dword(buffer, 4, bytes)
-    EltenNativeStructs.set_dword(buffer, 8, b_o_s)
-    EltenNativeStructs.set_dword(buffer, 12, e_o_s)
-    buffer[16, 8] = [granulepos.to_i].pack("q")
-    buffer[24, 8] = [packetno.to_i].pack("q")
-  end
-  buffer
+  OggNative.packet(Fiddle::Pointer[data], bytes, b_o_s, e_o_s, granulepos, packetno)
 end
 
 def ogg_packet_set_eos(buffer, e_o_s)
-  EltenNativeStructs.set_dword(buffer, EltenNativeStructs::POINTER_SIZE == 8 ? 16 : 12, e_o_s)
+  OggNative.packet_set_eos(buffer, e_o_s)
 end
 
 def wake_and_join_thread(thread)
