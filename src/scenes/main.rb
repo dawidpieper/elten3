@@ -618,7 +618,14 @@ def refresh_group_quick_actions
   @quick_action_unread = unread
   status = ListBox.item_status("listbox_itemnew", p_("Forum", "New")+":", p_("Forum", "New"))
   @acsel.options.each_index do |index|
-    @acsel.set_item_state(index, status, unread[@group_quick_actions.to_h[index]] == true)
+    count = unread[@group_quick_actions.to_h[index]]
+    @acsel.set_item_state(index, status, count.to_i > 0)
+    action = @actions[index - @specials.size] if index >= @specials.size
+    if action
+      label = action.detail
+      label += " (#{p_("Forum", "Unread")}: #{count})" if count != nil
+      @acsel.replace_option(index, label) if @acsel.options[index] != label
+    end
   end
 end
 

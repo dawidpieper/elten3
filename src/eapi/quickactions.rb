@@ -45,7 +45,7 @@ module EltenAPI
             Log.warning("Failed to refresh quick action activity: #{outcome.error.message}")
           else
             @structure = outcome.value
-            @unread = @structure.groups.to_h { |group| [group.id, group.posts > group.readposts] }
+            @unread = @structure.groups.to_h { |group| [group.id, [group.posts - group.readposts, 0].max] }
           end
           @next_refresh = Process.clock_gettime(Process::CLOCK_MONOTONIC) + REFRESH_INTERVAL
         end
