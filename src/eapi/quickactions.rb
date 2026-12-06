@@ -65,7 +65,10 @@ module EltenAPI
         when :latest_notification
           Scene_Notifications.new.open_latest unless GlobalMenu.opened?
         when :quit
-          quit unless GlobalMenu.opened?
+          unless GlobalMenu.opened?
+            $exit = true
+            $scene = nil
+          end
         when :restart_developer_mode
           unless GlobalMenu.developer_mode? || restart_to_developer_mode
             alert(p_("MainMenu", "Cannot restart in developer mode."))
