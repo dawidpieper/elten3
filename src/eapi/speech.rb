@@ -75,17 +75,53 @@ module EltenAPI
       modal_interaction_open if wait
       begin
         Programs.emit_event(:speech_alert)
-        speak(text)
-        braille = text.is_a?(SpeechSequence) ? text.braille_text : text
-        out = braille_output
-        out.braille_alert(braille) if out != nil
+        announce_speech(text)
         speech_wait if wait
       ensure
         modal_interaction_close if wait
       end
     end
   
+    # Speak and show braille without waiting. The timeout applies only to braille.
+    def notify(text, seconds = 5, timeout: seconds)
+      timeout = Float(timeout)
+      raise ArgumentError, "Invalid braille timeout" unless timeout.finite? && timeout >= 0
+
+      @@notification_queue ||= [] if $speech_wait
+      $speech_wait = false
+      announce_speech(text, timeout: timeout)
+      @@notification_queue ||= []
+      nil
+    end
+
+    @@notification_queue = nil
+
+    def announce_speech(text, **braille_options)
+      queued = !@@notification_queue.nil?
+      speak(text, stop: !queued)
+      return unless Configuration.enablebraille
+      braille_options[:queued] = true if queued && braille_options.empty?
+      braille_output&.braille_alert(text.is_a?(SpeechSequence) ? text.braille_text : text, **braille_options)
+    end
+
+    def update_notification_speech
+      advance_notification_speech(speech_output.poll_speech_wait_status) if @@notification_queue
+    end
+
+    def advance_notification_speech(active)
+      return false if active || !@@notification_queue
+      if (message = @@notification_queue.shift)
+        $speech_wait = false
+        message.call(active.nil?)
+        true
+      else
+        @@notification_queue = nil if active == false
+        false
+      end
+    end
+
       @@current_speechsequence=nil
+      @@sequence_output=nil
       def current_speechsequence
         return @@current_speechsequence
         end
@@ -99,26 +135,31 @@ module EltenAPI
   # @param break_sequence [Boolean] whether to clear the active speech sequence
   # @param pan [Numeric] sound pan for commands embedded in speech sequences
   # @param limit [Integer, nil] maximum text length, 0 disables limiting
-    def speak(text, stop: true, use_dictionary: true, id: nil, break_sequence: true, pan: 50, limit: nil)
-      if text.is_a?(SpeechSequence)
-        return speak_sequence(text, pan: pan, limit: limit)
-        end
-      Programs.emit_event(:speech_speak)
-      if break_sequence
-        @@current_speechsequence=nil
+    def speak(text, stop: true, **options)
+      if @@notification_queue && !stop
+        @@notification_queue << proc { |untracked| speak_now(text, stop: false, untracked: untracked, **options) }
+        return text
       end
-      id=rand(2**32) if id==nil
-      $speechid=id
-      swait=false
-      method=stop ? 1 : 0
-                  if $speech_wait==true
-      method=0
-      $speech_wait=false
-      swait=true
-      speech_wait if !speech_output_nvda?
+      speech_stop if @@notification_queue
+      speak_now(text, stop: stop, **options)
     end
-            output=speech_output
-            output.set_paused(false) if text!=nil and text!="" and method!=0 and output.pause_supported?
+
+    def speak_now(text, stop:, use_dictionary: true, id: nil, break_sequence: true, pan: 50, limit: nil, untracked: false)
+      if text.is_a?(SpeechSequence)
+        return play_speech_sequence(text, pan, limit, untracked)
+      end
+      Programs.emit_event(:speech_speak)
+      queued = $speech_wait == true
+      if queued
+        $speech_wait = false
+        speech_wait(defer: false)
+      end
+      @@current_speechsequence = @@sequence_output = nil if break_sequence
+      $speechid = id || rand(2**32)
+      interrupt = stop && !queued
+      method = interrupt ? 1 : 0
+      output = speech_output
+      output.set_paused(false) if text!=nil and text!="" and method!=0 and output.pause_supported?
   text = text.to_s.dup
   text.force_encoding(Encoding::UTF_8) if text.encoding != Encoding::UTF_8
   text = text.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
@@ -128,7 +169,7 @@ module EltenAPI
     if Configuration.soundthemeactivation == true
     play_sound("editbox_space")
   else
-    speak(p_("EAPI_Speech", "Space"))
+    speak_now(p_("EAPI_Speech", "Space"), stop: interrupt)
     end
     return
   end
@@ -136,7 +177,7 @@ module EltenAPI
     if Configuration.soundthemeactivation == true
     play_sound("editbox_endofline")
   else
-    speak(p_("EAPI_Speech", "End of line"))
+    speak_now(p_("EAPI_Speech", "End of line"), stop: interrupt)
     end
     return
   end
@@ -154,40 +195,58 @@ if spelling and use_dictionary && Configuration.usevoicedictionary==false
     end
 output=speech_output
 nvda = nvda_output
-if nvda != nil && output == nvda && !nvda.check && spelling && use_dictionary
+if spelling && use_dictionary && output == nvda && !output.spelling_supported?
     text_d = get_character_name(text_d)
     spelling=false
 end
-output.speak_text(text_d, method: method, spelling: spelling, interrupt: stop && !swait, pitch: Configuration.voicepitch)
+output.speak_text(text_d, method: method, spelling: spelling, interrupt: interrupt, pitch: Configuration.voicepitch)
 $speech_lasttext = text_d
 end
 text_d = text if text_d == nil
 return text_d
 end
 
-def speak_sequence(seq, pan: 50, limit: nil)
+def speak_sequence(seq, stop: true, pan: 50, limit: nil)
+  speak(seq, stop: stop, pan: pan, limit: limit)
+end
+
+def play_speech_sequence(seq, pan, limit, untracked)
   seq=limit_speech_sequence(seq, limit)
+  if $speech_wait && speech_output_nvda?
+    $speech_wait = false
+    speech_wait(defer: false)
+  end
   $speechid=seq.id if seq.respond_to?(:id)
   output=speech_output
-  nvda = nvda_output
-  if nvda != nil && output == nvda && !nvda.check
-    seq.reset
-    seq.start(pan)
-    output.speak_sequence(seq)
-    @@current_speechsequence=seq
-    return
-  elsif nvda != nil && output == nvda
-    seq.reset
-    seq.start(pan)
-    output.speak_sequence(seq)
-    @@current_speechsequence=seq
-  else
-    seq.reset
-seq.start(pan)
-output.speak_sequence(seq)
-@@current_speechsequence=seq    
-end
+  voice = SpeechOutput.configured_voice
+  seq.reset
+  seq.start(pan)
+  if untracked
+    output.speak_text(seq.text, method: 0, interrupt: false, pitch: Configuration.voicepitch)
+    @@current_speechsequence = @@sequence_output = nil
+    return seq
   end
+  status = output.speak_sequence(seq)
+  @@current_speechsequence = seq
+  indexed = output.indexed_supported?
+  @@sequence_output = indexed && seq.indexed? && status == 0 ? output : nil
+  @@sequence_voice = voice
+  seq unless output == nvda_output && !indexed
+end
+
+def update_speech_sequence
+  seq = @@current_speechsequence
+  output = @@sequence_output
+  return unless seq && output
+  if @@sequence_voice != SpeechOutput.configured_voice
+    @@sequence_output = nil
+    return
+  end
+  index, id = output.index
+  return unless index && id == seq.id && @@current_speechsequence.equal?(seq)
+  seq.execute(index) { @@current_speechsequence.equal?(seq) && @@sequence_voice == SpeechOutput.configured_voice }
+  @@sequence_output = nil if seq.finished? && @@current_speechsequence.equal?(seq)
+end
 
                              def speech_getindex
                                speech_output.index
@@ -204,33 +263,32 @@ end
 #
 # @return [Boolean] if the speech is ued, returns true, otherwise the return value is false
 def speech_actived(ignoreaudio=false)
-          if !speech_output.speaking?
-    return(false)
-  else
-    return(true)
-  end
-  end
+  !!speech_output.speaking?
+end
 
   # Stops the speech
   def speech_stop(audio=true)
+    @@notification_queue = nil
     Programs.emit_event(:speech_stop)
         $speech_wait=false
-    @@current_speechsequence=nil
+    @@current_speechsequence = @@sequence_output = nil
       speech_output.stop
   
   end
   
   # Waits for a speech to finish reading of the previous message
-      def speech_wait
-        if !speech_output_nvda?
-    while speech_actived == true
-loop_update(false)
-end
-else
-  $speech_wait = true
-  end
-  return
-end
+    def speech_wait(defer: true)
+      output = speech_output
+      active = nil
+      loop do
+        active = output.speech_wait_status
+        update_speech_sequence if active == false
+        break unless active || advance_notification_speech(active)
+        loop_update(false)
+      end
+      $speech_wait = true if defer && active.nil?
+      nil
+    end
 
 # Returns the character dictionary name
 #
@@ -504,7 +562,6 @@ class SpeechSequence
     return self if max_chars<=0
     remaining=max_chars
     limited_commands=[]
-    changed=false
     @commands.each do |command|
       text=command.to_s
       length=text.length
@@ -517,29 +574,33 @@ class SpeechSequence
         remaining-=length
       else
         limited_commands.push(text[0...remaining]) if remaining>0
-        changed=true
-        remaining=0
-        break
+        return SpeechSequence.new(limited_commands)
       end
     end
-    changed=true if limited_commands.size!=@commands.size
-    changed ? SpeechSequence.new(limited_commands) : self
+    self
+  end
+
+  def finished?
+    @lastindex >= @indexes.size
   end
 
   def execute(index, pos=nil)
-    sleep(0.01) while @running
-    @running=true
-    index=index.to_i
-    (@lastindex+1..index).each do |i|
-      (@indexed_commands[i]||[]).each do |command|
-        command.execute(pos||@pos||50)
+    target = [index.to_i, @indexes.size].min
+    return if @running || target <= @lastindex
+    @running = true
+    begin
+      (@lastindex + 1..target).each do |i|
+        @lastindex = i
+        (@indexed_commands[i] || []).each do |command|
+          return if block_given? && !yield
+          command.execute(pos || @pos)
+          return if @lastindex != i
+        end
       end
+    ensure
+      @running = false
     end
-    @running=false
-    @lastindex=index
-  ensure
-    @running=false
-    end
+  end
 
     def run
       speak_sequence(self)

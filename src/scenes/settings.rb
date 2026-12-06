@@ -105,7 +105,7 @@ def save_category
 def show_category(id)
   return if @form==nil or @settings[id]==nil
   stop_speaker_preview
-  save_category if @category!=nil
+  save_category if @category && @category != id
   @category=id
   @form.show_all
   @form.fields[1...-3]=[]
@@ -163,7 +163,10 @@ def apply_settings
         writeconfig(k[0], k[1], v)
       end
     end
-    load_configuration
+    if load_configuration(apply: true).any?
+      @values.clear
+      show_category(@category)
+    end
     true
   rescue Exception => error
     Log.error("Cannot apply settings: #{error.class}: #{error.message}")
@@ -357,7 +360,8 @@ def make_window
         make_setting(p_("Settings", "Speech volume"), (5..100).to_a.reverse.map{|x|x.to_s+"%"}, "Voice", "Volume", (5..100).to_a.reverse)
         make_setting(p_("Settings", "Speech pitch"), (0..100).to_a.reverse.map{|x|x.to_s+"%"}, "Voice", "Pitch", (0..100).to_a.reverse)
         make_setting(p_("Settings", "Enable braille output"), :bool, "Interface", "EnableBraille") if SpeechOutput.list.any?{|output| output.braille_supported?}
-        make_setting(p_("Settings", "Use a voice dictionary when processing characters (requires the NVDA add-on when using NVDA for speech output)"), :bool, "Voice", "UseVoiceDictionary")
+        make_setting(p_("Settings", "Use a voice dictionary when processing characters"), :bool, "Voice", "UseVoiceDictionary")
+        SpeechOutput.voice_settings.each { |setting| make_setting(*setting) }
         make_setting(p_("Settings", "Manage the spell check dictionary"), :custom, Proc.new{insert_scene(Scene_SpellCheckDictionary.new)})
                         make_setting(p_("Settings", "Typing echo"), [p_("Settings", "Characters"),p_("Settings", "Words"),p_("Settings", "Characters and words"),p_("Settings", "None")], "Interface", "TypingEcho", ["characters", "words", "characters_and_words", "none"])
         on_load {
@@ -482,7 +486,9 @@ def make_window
   def load_ii
     return if !defined?(EltenAPI::InvisibleInterface) || (EltenAPI::InvisibleInterface.respond_to?(:available?) && !EltenAPI::InvisibleInterface.available?)
     setting_category(p_("Settings", "Invisible interface"))
+    make_setting(p_("Settings", "Enable the Invisible Interface"), :bool, "InvisibleInterface", "Enabled")
             ii={
+            p_("Settings", "Automatic")=>"automatic",
             "ALT+CTRL+WINDOWS"=>"alt_ctrl_windows",
             "ALT+WINDOWS+SHIFT"=>"alt_shift_windows",
             "ALT+CTRL+SHIFT"=>"alt_ctrl_shift",

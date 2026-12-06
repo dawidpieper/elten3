@@ -320,12 +320,9 @@ end
     elsif $errcou!=nil
       $errcou=nil
           end
-if (seq=current_speechsequence)!=nil
-ind, indid = speech_getindex
-if seq.id==indid
-  seq.execute(ind)
-  end
-  end
+      update_speech_sequence
+      update_notification_speech
+      SpeechOutput.outputs.each(&:update_braille_timeout)
       if $totray==true
         $totray=false
   if tray_supported?
