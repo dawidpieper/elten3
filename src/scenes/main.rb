@@ -486,6 +486,7 @@ def notifications_revoke_all
 end
 
 def quick_actions_update
+  refresh_group_quick_actions
   if qacindex!=nil && @actions.size>0
     if key_held?(0x10)
       if qacindex>0 && key_pressed?(:key_up)
@@ -592,8 +593,41 @@ def acsel_load(fc=true)
       for i in 0...@actions.size
       @acsel.disable_item(@specials.size+i) if @actions[i].show==false && !@acselshowhidden
     end
+    @group_quick_actions = {}
+    @actions.each_with_index do |action, index|
+      group_id = action.forum_group_id
+      if group_id
+        @group_quick_actions[@specials.size + index] = group_id if action.show || @acselshowhidden
+      end
+    end
+    QuickActions.forum_activity.invalidate
+    @quick_action_unread = nil
+    refresh_group_quick_actions
         @acsel.focus if fc==true
     end
+def refresh_group_quick_actions
+  return if @acsel == nil
+  activity = QuickActions.forum_activity
+  if @group_quick_actions.to_h.empty? || !main_tab_enabled?(:actions)
+    activity.clear
+    unread = {}
+  else
+    unread = activity.update
+  end
+  return if @quick_action_unread == unread
+  @quick_action_unread = unread
+  status = ListBox.item_status("listbox_itemnew", p_("Forum", "New")+":", p_("Forum", "New"))
+  @acsel.options.each_index do |index|
+    count = unread[@group_quick_actions.to_h[index]]
+    @acsel.set_item_state(index, status, count.to_i > 0)
+    action = @actions[index - @specials.size] if index >= @specials.size
+    if action
+      label = action.activity_label(action.detail, unread)
+      @acsel.replace_option(index, label) if @acsel.options[index] != label
+    end
+  end
+end
+
 def accontext(menu)
   if @actions.size>0 && qacindex!=nil && !@acsel.hidden?(@acsel.index)
   menu.option(p_("Main", "Rename"), nil, "e") {

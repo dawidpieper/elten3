@@ -11,12 +11,77 @@ module EltenAPI
         @@addprocs = []
     EMPTY_HOTKEY_ACTIONS = [].freeze
     HOTKEY_KEYS = (1..11).flat_map { |key| [key, -key, key + 12, -(key + 12)] }.freeze
+    class ForumActivity
+      REFRESH_INTERVAL = 30
+
+      def initialize
+        @unread = {}
+      end
+
+      def invalidate
+        @task&.cancel
+        @task&.close
+        @task = nil
+        @next_refresh = 0
+      end
+
+      def clear
+        invalidate
+        @structure = nil
+        @unread = {}
+      end
+
+      def update
+        session = [EltenLink::Client.api_base_url, EltenLink::Client.session_auth_params]
+        if @session != session
+          clear
+          @session = session
+        end
+        return @unread if session.last.empty?
+
+        if @task && (outcome = @task.take)
+          @task = nil
+          if outcome.error
+            Log.warning("Failed to refresh quick action activity: #{outcome.error.message}")
+          else
+            @structure = outcome.value
+            @unread = @structure.groups.to_h { |group| [group.id, [group.posts - group.readposts, 0].max] }
+          end
+          @next_refresh = Process.clock_gettime(Process::CLOCK_MONOTONIC) + REFRESH_INTERVAL
+        end
+        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        if @task == nil && now >= @next_refresh.to_f
+          previous = @structure
+          auth = session.last.dup
+          @task = Tasks.start do |token|
+            EltenLink::Forum.structure(EltenLink::Client.new, session_auth: auth,
+              last_ident: previous&.ident, last_cache: previous&.raw_cache, previous: previous,
+              cancellation_token: token)
+          end
+        end
+        @unread
+      rescue Tasks::Busy
+        @next_refresh = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1
+        @unread
+      end
+    end
+
     class QuickAction
       attr_accessor :label, :key, :show
       attr_reader :action, :params
       def initialize(action, label="", params=[], key=0, show=true)
         @label, @action, @params, @key, @show = label, action, params, key, show
       end
+      def forum_group_id
+        id = @params[1]
+        id if @action.to_s == "Scene_Forum" && @params[0] == nil && id.is_a?(Integer) && id > 0
+      end
+
+      def activity_label(label, unread)
+        count = unread[forum_group_id]
+        count.to_i > 0 ? "#{label} (#{p_("Forum", "Unread")}: #{count})" : label
+      end
+
       def detail
         l=@label
         if @key!=0
@@ -207,6 +272,9 @@ end
         end
       end
   class <<self
+    def forum_activity
+      @forum_activity ||= ForumActivity.new
+    end
     def data_path
       EltenPath.join(Dirs.eltendata, "quickactions.json")
     end
