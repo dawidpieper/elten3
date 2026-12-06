@@ -565,6 +565,7 @@ end
     when 6 then p_("Forum", "All groups")
     when 7 then p_("Forum", "Recently created groups")
     when 8 then p_("Forum", "Groups popular with my friends")
+    when 9 then p_("Forum", "Threads offered to my groups")
     else p_("Forum", "Forum")
     end
   end
@@ -666,7 +667,7 @@ end
       grpselt[@grpheadindex + @sgroups.size + 9] = [nil] if !holds_premiumpackage("courier")
       grpselt[@grpheadindex + @sgroups.size + 10] = [nil] if ofs==0
       grpselh = [nil, p_("Forum", "Forums"), p_("Forum", "Threads"), p_("Forum", "posts"), p_("Forum", "Unread")]
-      @grpindex[0] = @grpheadindex + @sgroups.size + ll - 1 if ll > 0
+      @grpindex[0] = @grpheadindex + @sgroups.size + (ll == 9 ? 10 : ll - 1) if ll > 0
       when       1 #Recently active
               @sgroups = []
       for g in @groups
@@ -829,6 +830,14 @@ end
         grpselt.push([group.name, group.founder, group.description, group.forums.to_s, group.threads.to_s, group.posts.to_s, (group.posts - group.readposts).to_s])
       end
       grpselh = [nil, p_("Forum", "Administrator"), nil, p_("Forum", "Forums"), p_("Forum", "Threads"), p_("Forum", "posts"), p_("Forum", "Unread")]
+    when 9 # Thread offers by destination group
+      offers = @threads.select { |thread| thread.offered > 0 }.group_by(&:offered)
+      @sgroups = @groups.select { |group| group.role == 2 && offers.key?(group.id) }
+      @sgroups.sort! { |a, b| polsorter(a.name, b.name) }
+      @grpheadindex = 0
+      grpselt = @sgroups.map { |group| [group.name, offers[group.id].size.to_s] }
+      grpselh = [nil, p_("Forum", "Threads")]
+      @group_last_update = offers.transform_values { |threads| threads.map(&:lastupdate).max }
     end
     if @grpsetindex != nil
       for i in 0...@sgroups.size
@@ -843,7 +852,20 @@ end
     column = LocalConfig["ForumColumnGroup", type: :numeric] || 0
     @grpsel = TableBox.new(grpselh, grpselt, index: @grpindex[type], header: group_list_header(type), column: column)
     @grpsel.trigger(:move)
-    @grpsel.bind_context(p_("Forum", "Forum")) { |menu| context_groups(menu, type) }
+    @grpsel.bind_context(p_("Forum", "Forum")) do |menu|
+      if type == 9
+        menu.option(p_("Forum", "Open")) { groupopen(@grpsel.index, type) } unless @sgroups.empty?
+        menu.option(_("Refresh"), nil, "r") do
+          group_id = @sgroups[@grpsel.index]&.id
+          next unless getcache
+          @grpsetindex = group_id
+          groupsload(type)
+          @grpsel.focus
+        end
+      else
+        context_groups(menu, type)
+      end
+    end
     return [@sgroups, @grpheadindex]
   end
   
@@ -865,6 +887,11 @@ return result
   def groupopen(index, type, allThreads=false, announce_header: true)
     @grpindex[type] = index
     @group=nil
+    if type == 9
+      @query = @sgroups[index]
+      return threadsmain(-12, announce_header: announce_header) if @query
+      return
+    end
     category_offset = index - (@grpheadindex + @sgroups.size)
     if index == @grpheadindex - 3
       return threadsmain(-1, announce_header: announce_header)
@@ -879,7 +906,7 @@ return result
     elsif category_offset == 9
       return threadsmain(-11, announce_header: announce_header)
     elsif category_offset == 10
-      return threadsmain(-12, announce_header: announce_header)
+      return groupsmain(9, announce_header: announce_header)
     elsif category_offset == 11
       return threadsmain(-9, announce_header: announce_header)
     elsif category_offset == 12
@@ -2610,6 +2637,9 @@ break
 
   def thread_list_header(id, forum)
     return forum.fullname if forum
+    if id == -12 && @cat == 9 && @query.is_a?(Struct_Forum_Group)
+      return p_("Forum", "Threads offered to %{groupname}") % { groupname: @query.name }
+    end
 
     case id
     when -1 then np_("Forum", "Followed thread", "Followed threads", @sthreads.size)
@@ -2664,7 +2694,8 @@ break
       when -13
         []
       when -12
-        if @groups.find_all{|g|g.role==2}.map{|g|g.id}.include?(t.offered)
+        if @groups.any? { |group| group.role == 2 && group.id == t.offered } &&
+          (@cat != 9 || (@query.is_a?(Struct_Forum_Group) && t.offered == @query.id))
           t
         else
           nil
@@ -2838,7 +2869,10 @@ break
       if (key_pressed?(:key_left) and !key_held?(0x10)) or key_pressed?(:key_escape)
         return $scene=@return_scene if @return_scene!=nil
         return $scene=Scene_Main.new if @pre==nil && forum_target?(@preparam)
-        if forum_id?(id)
+        if id == -12 && @cat == 9
+          @grpsetindex = @query.id if @query.is_a?(Struct_Forum_Group)
+          return groupsmain(9, announce_header: false)
+        elsif forum_id?(id)
           @frmsetid = id
           return forumsmain(announce_header: false)
         elsif id == -2 or id == -4 or id == -6 or id == -7
