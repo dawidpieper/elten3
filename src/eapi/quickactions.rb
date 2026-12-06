@@ -72,6 +72,16 @@ module EltenAPI
       def initialize(action, label="", params=[], key=0, show=true)
         @label, @action, @params, @key, @show = label, action, params, key, show
       end
+      def forum_group_id
+        id = @params[1]
+        id if @action.to_s == "Scene_Forum" && @params[0] == nil && id.is_a?(Integer) && id > 0
+      end
+
+      def activity_label(label, unread)
+        count = unread[forum_group_id]
+        count.to_i > 0 ? "#{label} (#{p_("Forum", "Unread")}: #{count})" : label
+      end
+
       def detail
         l=@label
         if @key!=0

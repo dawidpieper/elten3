@@ -595,8 +595,8 @@ def acsel_load(fc=true)
     end
     @group_quick_actions = {}
     @actions.each_with_index do |action, index|
-      group_id = action.params[1]
-      if action.action.to_s == "Scene_Forum" && action.params[0] == nil && group_id.is_a?(Integer) && group_id > 0
+      group_id = action.forum_group_id
+      if group_id
         @group_quick_actions[@specials.size + index] = group_id if action.show || @acselshowhidden
       end
     end
@@ -622,8 +622,7 @@ def refresh_group_quick_actions
     @acsel.set_item_state(index, status, count.to_i > 0)
     action = @actions[index - @specials.size] if index >= @specials.size
     if action
-      label = action.detail
-      label += " (#{p_("Forum", "Unread")}: #{count})" if count != nil
+      label = action.activity_label(action.detail, unread)
       @acsel.replace_option(index, label) if @acsel.options[index] != label
     end
   end
