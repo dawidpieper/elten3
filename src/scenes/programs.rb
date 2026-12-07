@@ -616,7 +616,8 @@ class Scene_Programs
 
      def self.automatic_updates_ready?(session)
        automatic_updates_enabled?(session) && Thread.current == $mainthread && $currentthread == $mainthread &&
-         !$scene.is_a?(Scene_Programs) && ($scenes || []).empty? && Programs.current_runtime == nil &&
+         !$scene.is_a?(Scene_Programs) && ([$scene] + Array($scenes)).none? { |scene| scene.is_a?(Program) || Programs.runtime_for(scene) != nil } &&
+         Programs.current_runtime == nil &&
          !modal_interaction_active? && !call_window_active? && !scene_restart_requested?
      end
 
