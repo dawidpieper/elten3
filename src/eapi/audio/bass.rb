@@ -361,7 +361,9 @@ module Bass
     yield channel if block_given?
     result = play_stream(channel)
   ensure
-    # BASS only auto-frees the stream once playback has started.
+    # Workaround for BASS 2.4.18.3: a BASS_STREAM_AUTOFREE handle remained valid
+    # after BASS_ChannelPlay returned BASS_ERROR_START on a paused device.
+    # Recheck on BASS upgrades. Remove when Lindar replaces this playback path.
     free_stream(channel) if channel.to_i != 0 && result.to_i == 0
   end
 
