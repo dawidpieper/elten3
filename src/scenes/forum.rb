@@ -3083,16 +3083,8 @@ break
         }
         if @sthreads[@thrsel.index].offered==0
         m.option(p_("Forum", "Offer this thread to another group"), nil, "o") {
-        users=[]
-forum_fetch([], nil) { EltenLink::Forum.group_members(elten_link, group_id: @sthreads[@thrsel.index].forum.group.id) }.each { |member| users.push(member.user) }
-        dgroups=[]
-        for g in @groups
-          dgroups.push(g) if g.role>0 and users.include?(g.founder) and g.id!=@sthreads[@thrsel.index].forum.group.id
-          end
-        dests=dgroups.map{|g|g.name+" - "+p_("Forum", "Group founded by %{founder}")%{:founder=>g.founder}}
-        ind=selector(dests, header: p_("Forum", "Which group do you want to offer this thread to?"), start_index: 0, cancel_index: -1)
-        if ind>=0
-        dest=dgroups[ind]
+        dest = select_thread_offer_group([@sthreads[@thrsel.index]])
+        if dest
         if forum_attempt(nil) {
           EltenLink::Forum.offer_thread(elten_link, thread_id: @sthreads[@thrsel.index].id, group_id: dest.id)
         }
@@ -3179,6 +3171,40 @@ if forum_attempt(nil) {
       @pre = @sthreads[@thrsel.index].id if @sthreads[@thrsel.index] != nil
       threadsmain(@forum)
     }
+  end
+
+  def select_thread_offer_group(threads)
+    source_ids = threads.map { |thread| thread.forum.group.id }.uniq
+    members = source_ids.map do |id|
+      result = forum_fetch { EltenLink::Forum.group_members(elten_link, group_id: id) }
+      return nil unless result
+      result.map(&:user)
+    end
+    groups = @groups.select do |group|
+      !source_ids.include?(group.id) && members.all? { |users| users.include?(group.founder) }
+    end.sort { |a, b| polsorter(a.name, b.name) }
+    categories = [
+      [p_("Forum", "Groups I moderate"), groups.select { |group| group.role == 2 }],
+      [p_("Forum", "Groups I belong to"), groups.select { |group| group.role > 0 }],
+      [p_("Forum", "All groups"), groups]
+    ]
+    if groups.empty?
+      alert(p_("Forum", "No eligible destination groups."))
+      return nil
+    end
+    category_list = TableBox.new([nil, p_("Forum", "Groups")],
+      categories.map { |label, entries| [label, entries.size.to_s] },
+      header: p_("Forum", "Offer threads to a group"))
+    lists = categories.map do |label, entries|
+      TableBox.new([nil, p_("Forum", "Administrator")],
+        entries.map { |group| [group.name, group.founder] }, header: label)
+    end
+    loop do
+      return nil unless category_list.wait_for_item
+      index = category_list.index
+      list = lists[index]
+      return categories[index][1][list.index] if list.wait_for_item
+    end
   end
 
   def moderation_mass_threads
@@ -3280,16 +3306,8 @@ when :move
               form.resume
               end
 when :offer
-          users=[]
-forum_fetch([], nil) { EltenLink::Forum.group_members(elten_link, group_id: @sthreads[@thrsel.index].forum.group.id) }.each { |member| users.push(member.user) }
-        dgroups=[]
-        for g in @groups
-          dgroups.push(g) if g.role>0 and users.include?(g.founder) and g.id!=@sthreads[@thrsel.index].forum.group.id
-          end
-        dests=dgroups.map{|g|g.name+" - "+p_("Forum", "Group founded by %{founder}")%{:founder=>g.founder}}
-        ind=selector(dests, header: p_("Forum", "Which group do you want to offer these threads to?"), start_index: 0, cancel_index: -1)
-        if ind>=0
-        dest=dgroups[ind]
+          dest = select_thread_offer_group(threads)
+        if dest
         if forum_attempt(nil) {
           thread_ids = threads.select { |thread| thread.offered == 0 }.map(&:id)
           EltenLink::Forum.offer_threads(elten_link, thread_ids: thread_ids, group_id: dest.id) unless thread_ids.empty?
