@@ -355,6 +355,16 @@ module Bass
     result
   end
 
+  def self.play_autofree_stream(channel)
+    return 0 if channel.to_i == 0
+
+    yield channel if block_given?
+    result = play_stream(channel)
+  ensure
+    # BASS only auto-frees the stream once playback has started.
+    free_stream(channel) if channel.to_i != 0 && result.to_i == 0
+  end
+
   def self.free_stream(channel)
     entry = memory_stream_mutex.synchronize { (@memory_stream_data ||= {})[channel.to_i] }
     result = BASS_StreamFree.call(channel.to_i)
