@@ -27,6 +27,141 @@ module ForumSceneClient
     false
   end
 
+  def thread_tag_choices(forum)
+    tags = forum_fetch(nil) { EltenLink::Forum.list_forum_tags(elten_link, forumid: forum.id) }
+    return nil if tags == nil
+    groups = {}
+    tags.each { |tag| (groups[tag.label] ||= []).concat(tag.taglist.split(",")) }
+    if forum.has_templates
+      templates = forum_fetch(nil) { EltenLink::Forum.list_forum_templates(elten_link, forumid: forum.id) }
+      return nil if templates == nil
+      templates.each do |template|
+        (groups[p_("Forum", "Automatic tags")] ||= []).concat(template.fetch("automatic_tags", []))
+      end
+      templates.each do |template|
+        template.fetch("fields", []).each do |field|
+          next unless field["mode"] == "tag"
+          values = case field["type"]
+          when "select", "multiselect"
+            field.fetch("options", []).map { |option| option["output"] }
+          when "checkbox"
+            [field["checked"], field["unchecked"]]
+          else
+            []
+          end
+          (groups[field["label"]] ||= []).concat(values)
+        end
+      end
+    end
+    groups.flat_map { |label, values|
+      values.filter_map do |value|
+        value = value.to_s.strip
+        [label, value] unless value.empty? || value.match?(/[\[\]\r\n]/)
+      end
+    }.uniq { |label, value| value.downcase }
+  end
+
+  def thread_title_tag_prefix(title)
+    title[/\A(?:\[[^\]\r\n]+\][ \t]*)*/]
+  end
+
+  def sort_thread_title_tags(title, values)
+    keys = values.map(&:downcase)
+    prefix = thread_title_tag_prefix(title)
+    tags = prefix.scan(/\[([^\]]+)\]/).flatten
+    ordered = tags.each_with_index.select { |tag, index| keys.include?(tag.downcase) }
+      .sort_by { |tag, index| [keys.index(tag.downcase), index] }.map(&:first)
+    prefix.gsub(/\[([^\]]+)\]/) do |token|
+      keys.include?(Regexp.last_match(1).downcase) ? "[#{ordered.shift}]" : token
+    end + title[prefix.length..-1]
+  end
+
+  def update_thread_title_tags(title, values, selected)
+    keys = values.map(&:downcase)
+    prefix = thread_title_tag_prefix(title)
+    body = title[prefix.length..-1]
+    prefix = prefix.gsub(/\[([^\]]+)\][ \t]*/) do |token|
+      index = keys.index(Regexp.last_match(1).downcase)
+      index && !selected[index] ? "" : token
+    end
+    present = prefix.scan(/\[([^\]]+)\]/).flatten.map(&:downcase)
+    values.each_with_index do |value, index|
+      next unless selected[index] && !present.include?(keys[index])
+      position = nil
+      prefix.to_enum(:scan, /\[([^\]]+)\]/).each do
+        match = Regexp.last_match
+        other = keys.index(match[1].downcase)
+        if other && other > index
+          position = match.begin(0)
+          break
+        end
+      end
+      if position
+        prefix.insert(position, "[#{value}] ")
+      else
+        prefix += " " unless prefix.empty? || prefix.end_with?(" ", "\t")
+        prefix += "[#{value}] "
+      end
+    end
+    sort_thread_title_tags(prefix + body, values)
+  end
+
+  def edit_forum_thread_name(forum, title)
+    choices = thread_tag_choices(forum)
+    return nil if choices == nil
+    name_field = EditBox.new(p_("Forum", "Thread name"), text: title, max_length: 512)
+    values = choices.map(&:last)
+    options = choices.each_with_index.map do |(label, value), index|
+      if index == 0 || choices[index - 1].first != label
+        p_("Forum", "%{category}: %{tag}") % { category: label, tag: value }
+      else
+        value
+      end
+    end
+    tags_field = ListBox.new(options,
+      header: p_("Forum", "Thread tags"), flags: ListBox::Flags::MultiSelection)
+    sync_tags = proc do
+      current = thread_title_tag_prefix(name_field.text).scan(/\[([^\]]+)\]/).flatten.map(&:downcase)
+      values.each_with_index { |value, index| tags_field.selected[index] = current.include?(value.downcase) }
+    end
+    sync_tags.call
+    sort_title = proc do
+      sorted = sort_thread_title_tags(name_field.text, values)
+      name_field.set_text(sorted, false) if sorted != name_field.text
+    end
+    name_field.on(:blur) do
+      sort_title.call
+      sync_tags.call
+    end
+    tags_field.on(:multiselection_changed) do
+      name_field.set_text(update_thread_title_tags(name_field.text, values, tags_field.selected), false)
+    end
+    save = Button.new(_("Save"))
+    cancel = Button.new(_("Cancel"))
+    fields = [name_field]
+    fields << tags_field unless choices.empty?
+    form = Form.new(fields + [save, cancel])
+    form.accept_button = save
+    form.cancel_button = cancel
+    result = nil
+    cancel.on(:press) { form.resume }
+    save.on(:press) do
+      sort_title.call
+      name = name_field.text
+      if name.strip.empty?
+        alert(p_("Forum", "Thread name cannot be empty."))
+        form.index = name_field
+        form.focus
+        next
+      end
+      next if block_given? && !yield(name)
+      result = name
+      form.resume
+    end
+    form.wait
+    result
+  end
+
   def forum_group_moderator?(group)
     group.role == 2 || (Session.moderator == 1 && group.recommended)
   end
@@ -246,7 +381,7 @@ class Scene_Forum
       end
     end
 
-    def self.fetch(client, force_full: false)
+    def self.fetch(client, force_full: false, cached_forum_id: nil)
       request = Object.new
       entry, previous = with_session do |current|
         current.request = request
@@ -272,13 +407,23 @@ class Scene_Forum
         end
       end
     rescue StandardError => error
-      active = with_session { |current| current.equal?(entry) && current.request.equal?(request) }
-      if active && !(error.is_a?(EltenLink::Error) && error.code.to_s == "cancelled")
+      error_code = error.code.to_s if error.is_a?(EltenLink::Error)
+      active, fallback = with_session do |current|
+        owns_request = current.equal?(entry) && current.request.equal?(request)
+        if owns_request && cached_forum_id && %w[network_error timeout invalid_json invalid_response].include?(error_code)
+          cached = current.structure if current.structure&.forums&.any? { |forum| forum.id == cached_forum_id }
+        end
+        [owns_request, cached]
+      end
+      if active && error_code != "cancelled"
         Log.error("Failed to load forum data: " + error.message)
-        alert(_("Error"))
+        alert(p_("Forum", "Could not load forum data.")) unless fallback
       end
       with_session do |current|
-        current.equal?(entry) ? [current.structure, current.request.nil?] : [nil, false]
+        next [nil, false] unless current.equal?(entry)
+        next [fallback, :cached] if fallback && current.request.equal?(request)
+
+        [current.structure, current.request.nil?]
       end
     end
 
@@ -452,8 +597,10 @@ class Scene_Forum
     else
       @noteditable = false
     end
-    return $scene = (@return_scene || Scene_Main.new) unless getcache
+    cached_forum_id = @preparam if @tc && @pre == @tc.id && forum_id?(@preparam)
+    load_result = getcache(cached_forum_id: cached_forum_id)
     return if $scene != self
+    return $scene = (@return_scene || Scene_Main.new) unless load_result
     if @pre == nil
       if mentions_target?(@preparam)
         return threadsmain(-11)
@@ -471,9 +618,10 @@ return forumsmain(@preparam)
         foll = false
         foll = true if @preparam == -5
         @frmindex = 0
-        forum = nil
-        for thread in @threads
-          forum = thread.forum.id if thread.id == @pre
+        forum = if load_result == :cached
+          cached_forum_id
+        else
+          @threads.find { |thread| thread.id == @pre }&.forum&.id
         end
         group = nil
         for tforum in @forums
@@ -485,7 +633,7 @@ return forumsmain(@preparam)
         @grpindex[0] = 1 if @preparam == -5
         @frmsetid = forum
         @group = group
-        threadsmain(forum)
+        threadsmain(forum, refresh_failed: load_result == :cached)
       else
         if @preparam == -3
           @grpindex[0] = @groups.size + 2
@@ -536,7 +684,10 @@ end
     index = 0
     @cat = type
     return unless groupsload(type, ll, announce_header: announce_header)
-    return groupsmain(0, announce_header: announce_header) if type == 4 && @sgroups.empty?
+    if [4, 5].include?(type) && @sgroups.empty?
+      alert(p_("Forum", "There are no moderated groups.")) if type == 5
+      return groupsmain(0, announce_header: announce_header)
+    end
     @grpsel.focus(announce_header: announce_header)
     loop do
       loop_update
@@ -2361,43 +2512,12 @@ form.focus
     }
     end
   
-  def edit_thread_title_and_tags(thread, focus_tags: false)
-    tags = forum_fetch(nil) { EltenLink::Forum.list_forum_tags(elten_link, forumid: thread.forum.id) }
-    return false if tags == nil
-    tags = tags.map { |tag| [tag.id, tag.label] + tag.taglist.split(",") }
-    title = thread.name.sub(/\A(?:\[[^\]\r\n]+\][ \t]*)+/) { "" }
-    prefix = thread.name.delete_suffix(title)
-    selections = {}
-    remaining = assign_thread_template_tags!(prefix.scan(/\[([^\]]+)\]/).flatten, tags, selections)
-    title = selections.empty? ? thread.name : (remaining.map { |value| "[#{value}]" } + [title]).reject(&:empty?).join(" ")
-    name_field = EditBox.new(p_("Forum", "Thread name"), text: title)
-    fields = tags.map do |id, label, *values|
-      index = values.index(selections[id.to_s])
-      ListBox.new([p_("Forum", "No tag value")] + values, header: label, index: index ? index + 1 : 0)
-    end
-    save = Button.new(_("Save"))
-    cancel = Button.new(_("Cancel"))
-    form = Form.new([name_field] + fields + [save, cancel], index: focus_tags && !fields.empty? ? 1 : 0)
-    form.accept_button = save
-    form.cancel_button = cancel
+  def edit_thread_title_and_tags(thread)
     saved = false
-    cancel.on(:press) { form.resume }
-    save.on(:press) do
-      updated = fields.map { |field| field.options[field.index] if field.index > 0 }
-      if name_field.text != title || updated != tags.map { |tag| selections[tag[0].to_s] }
-        name = (updated.compact.map { |value| "[#{value}]" } + [name_field.text]).reject(&:empty?).join(" ")
-        if name.strip.empty?
-          alert(p_("Forum", "Thread name cannot be empty."))
-          form.index = name_field
-          form.focus
-          next
-        end
-        saved = forum_attempt(_("Saved")) { EltenLink::Forum.rename_thread(elten_link, thread_id: thread.id, name: name) }
-        next unless saved
-      end
-      form.resume
+    edit_forum_thread_name(thread.forum, thread.name) do |name|
+      next true if name == thread.name
+      saved = forum_attempt(_("Saved")) { EltenLink::Forum.rename_thread(elten_link, thread_id: thread.id, name: name) }
     end
-    form.wait
     saved
   end
 
@@ -2627,7 +2747,7 @@ break
     end
   end
 
-  def threadsmain(id, announce_header: true)
+  def threadsmain(id, announce_header: true, refresh_failed: false)
     # Fetch remote lists before changing the current list or its selection.
     if [-7, -11].include?(id)
       mentions = forum_fetch(nil) { EltenLink::Forum.list_mentions(elten_link, all: id == -11) }
@@ -2819,7 +2939,11 @@ break
     thrselh[4]=nil if id==-11
     thrselh << p_("Forum", "Last activity")
     column = LocalConfig["ForumColumnThread", type: :numeric] || 0
-    @thrsel = TableBox.new(thrselh, thrselt, index: index, header: thread_list_header(id, target_forum),
+    header = thread_list_header(id, target_forum)
+    if refresh_failed
+      header = p_("Forum", "Could not refresh the forum. Showing the last loaded list. %{forum}") % { forum: header }
+    end
+    @thrsel = TableBox.new(thrselh, thrselt, index: index, header: header,
       quiet: true, flags: ListBox::Flags::Tagged, column: column)
     @sthreads.each_with_index do |thread, i|
       apply_thread_row_states(i, thread, id)
@@ -3017,20 +3141,13 @@ break
             end
           end
         }
-        m.option(p_("Forum", "Rename"), nil, "e") {
+        m.option(p_("Forum", "Edit title and tags"), nil, "e") {
           if edit_thread_title_and_tags(@sthreads[@thrsel.index])
             getcache
             @lastthreadindex = @thrsel.index
             threadsmain(@forum)
           end
         }
-        m.option(p_("Forum", "Edit thread tags")) do
-          if edit_thread_title_and_tags(@sthreads[@thrsel.index], focus_tags: true)
-            getcache
-            @lastthreadindex = @thrsel.index
-            threadsmain(@forum)
-          end
-        end
         m.option(p_("Forum", "Delete thread"), nil, "-") {
           confirm(p_("Forum", "Do you really want to delete thread %{thrname}?")%{ :thrname => @sthreads[@thrsel.index].name }) do
             if forum_attempt(nil) {
@@ -3083,16 +3200,8 @@ break
         }
         if @sthreads[@thrsel.index].offered==0
         m.option(p_("Forum", "Offer this thread to another group"), nil, "o") {
-        users=[]
-forum_fetch([], nil) { EltenLink::Forum.group_members(elten_link, group_id: @sthreads[@thrsel.index].forum.group.id) }.each { |member| users.push(member.user) }
-        dgroups=[]
-        for g in @groups
-          dgroups.push(g) if g.role>0 and users.include?(g.founder) and g.id!=@sthreads[@thrsel.index].forum.group.id
-          end
-        dests=dgroups.map{|g|g.name+" - "+p_("Forum", "Group founded by %{founder}")%{:founder=>g.founder}}
-        ind=selector(dests, header: p_("Forum", "Which group do you want to offer this thread to?"), start_index: 0, cancel_index: -1)
-        if ind>=0
-        dest=dgroups[ind]
+        dest = select_thread_offer_group([@sthreads[@thrsel.index]])
+        if dest
         if forum_attempt(nil) {
           EltenLink::Forum.offer_thread(elten_link, thread_id: @sthreads[@thrsel.index].id, group_id: dest.id)
         }
@@ -3179,6 +3288,40 @@ if forum_attempt(nil) {
       @pre = @sthreads[@thrsel.index].id if @sthreads[@thrsel.index] != nil
       threadsmain(@forum)
     }
+  end
+
+  def select_thread_offer_group(threads)
+    source_ids = threads.map { |thread| thread.forum.group.id }.uniq
+    members = source_ids.map do |id|
+      result = forum_fetch { EltenLink::Forum.group_members(elten_link, group_id: id) }
+      return nil unless result
+      result.map(&:user)
+    end
+    groups = @groups.select do |group|
+      !source_ids.include?(group.id) && members.all? { |users| users.include?(group.founder) }
+    end.sort { |a, b| polsorter(a.name, b.name) }
+    categories = [
+      [p_("Forum", "Groups I moderate"), groups.select { |group| group.role == 2 }],
+      [p_("Forum", "Groups I belong to"), groups.select { |group| group.role > 0 }],
+      [p_("Forum", "All groups"), groups]
+    ]
+    if groups.empty?
+      alert(p_("Forum", "No eligible destination groups."))
+      return nil
+    end
+    category_list = TableBox.new([nil, p_("Forum", "Groups")],
+      categories.map { |label, entries| [label, entries.size.to_s] },
+      header: p_("Forum", "Offer threads to a group"))
+    lists = categories.map do |label, entries|
+      TableBox.new([nil, p_("Forum", "Administrator")],
+        entries.map { |group| [group.name, group.founder] }, header: label)
+    end
+    loop do
+      return nil unless category_list.wait_for_item
+      index = category_list.index
+      list = lists[index]
+      return categories[index][1][list.index] if list.wait_for_item
+    end
   end
 
   def moderation_mass_threads
@@ -3280,16 +3423,8 @@ when :move
               form.resume
               end
 when :offer
-          users=[]
-forum_fetch([], nil) { EltenLink::Forum.group_members(elten_link, group_id: @sthreads[@thrsel.index].forum.group.id) }.each { |member| users.push(member.user) }
-        dgroups=[]
-        for g in @groups
-          dgroups.push(g) if g.role>0 and users.include?(g.founder) and g.id!=@sthreads[@thrsel.index].forum.group.id
-          end
-        dests=dgroups.map{|g|g.name+" - "+p_("Forum", "Group founded by %{founder}")%{:founder=>g.founder}}
-        ind=selector(dests, header: p_("Forum", "Which group do you want to offer these threads to?"), start_index: 0, cancel_index: -1)
-        if ind>=0
-        dest=dgroups[ind]
+          dest = select_thread_offer_group(threads)
+        if dest
         if forum_attempt(nil) {
           thread_ids = threads.select { |thread| thread.offered == 0 }.map(&:id)
           EltenLink::Forum.offer_threads(elten_link, thread_ids: thread_ids, group_id: dest.id) unless thread_ids.empty?
@@ -3620,8 +3755,8 @@ if flp[0..3] != "OggS"
     draft&.detach
   end
   
-  def getcache(force_full: false)
-    structure, loaded = StructureCache.fetch(elten_link, force_full: force_full)
+  def getcache(force_full: false, cached_forum_id: nil)
+    structure, loaded = StructureCache.fetch(elten_link, force_full: force_full, cached_forum_id: cached_forum_id)
     use_forum_structure(structure)
     loaded
   end
@@ -4972,6 +5107,7 @@ form.wait
     form.show(action_list)
     field=input_fields[definition[:input]]
     form.show(field) if field!=nil
+    form.show(input_fields[:thread_tags]) if definition[:input] == :thread_name
     if definition[:multiple]
       form.show(multiple_posts)
       if multiple_posts.checked
@@ -5064,7 +5200,11 @@ form.wait
       thread_name: EditBox.new(p_("Forum", "Thread name"), text: @threadclass.name, quiet: true, max_length: 512),
       post_text: EditBox.new(p_("Forum", "Post content"), type: EditBox::Flags::MultiLine, text: post.post, quiet: true)
     }
-    input_fields[:thread_name].add_tip(p_("Forum", "To change tags, edit the values in square brackets at the start of the thread name."))
+    input_fields[:thread_tags] = Button.new(p_("Forum", "Edit title and tags"))
+    input_fields[:thread_tags].on(:press) do
+      name = edit_forum_thread_name(@threadclass.forum, input_fields[:thread_name].text)
+      input_fields[:thread_name].set_text(name) if name
+    end
     chk_multiple_posts=CheckBox.new(p_("Forum", "Select multiple posts"))
     lst_posts=ListBox.new(report_posts.each_with_index.map { |candidate, index| "#{index+1}: #{candidate.author}: #{(candidate.transcription.to_s.strip!="" ? candidate.transcription : candidate.post)[0...5000]}" }, header: p_("Forum", "Posts"), index: reported_index, flags: ListBox::Flags::MultiSelection)
     lst_posts.require_multiselection_indices([reported_index])

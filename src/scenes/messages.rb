@@ -983,6 +983,7 @@ def audiolimit
          @fields = []
            @fields[0] = EditBox.new(p_("Messages", "Recipient"),type: 0,text: receiver,quiet: true)
            @fields[0]=nil if receiver[0..0]=="["
+           @fields[0]&.add_tip(p_("Messages", "Separate Elten usernames with commas or semicolons to send a private copy to each recipient."))
 @fields[1] = EditBox.new(p_("Messages", "Subject:"),type: 0,text: subject,quiet: true)
            @fields[2] = ((@text.is_a?(EditBox))?@text:EditBox.new(p_("Messages", "Message:"),type: EditBox::Flags::MultiLine,text: (@cursor_at_start ? "" : text),quiet: true))
            @fields[3] = OpusRecordButton.new(p_("Messages", "Audio message"), EltenPath.join(Dirs.temp, "audiomessage.opus"), max_bitrate: bitratelimit, bitrate: 48, time_limit: audiolimit)
@@ -1074,8 +1075,14 @@ def audiolimit
            @form.focus
 @attachments=[]
 @polls=[]
+           separate_recipients = nil
+           remaining_recipient_text = nil
+           wait_for_send_release = false
                                  loop do                     
              loop_update
+             if wait_for_send_release && !key_held?(:key_enter) && !key_held?(:key_space)
+               wait_for_send_release = false
+             end
              @form.fields[3].start_recording if main_shortcut_pressed?("r", shift: true)
              notempt = (@form.fields[2].is_a?(EditBox) && @form.fields[2].text_len.positive?) || (@form.fields[3].is_a?(OpusRecordButton) && !@form.fields[3].empty?)
              notempt=true if @form.fields[2]==nil and @form.fields[3]==nil
@@ -1101,8 +1108,31 @@ def audiolimit
                  end
            @form.update
                  if (key_pressed?(:key_enter) or key_pressed?(:key_space)) and ((@form.index == 4 or @form.index == 8) or (key_held?(0x11) == true and key_pressed?(:key_enter)))
+                       next if wait_for_send_release
                        receiver = @form.fields[0].text if @form.fields[0]!=nil
                        receiver=@receiver if @form.fields[0]==nil
+                       if @form.fields[0] && (receiver == remaining_recipient_text || receiver.match?(/[,;]/))
+                         if @form.index == 8
+                           alert(p_("Messages", "Use Send to send separate private messages."))
+                           next
+                         end
+                         recipients = resolve_separate_recipients(receiver)
+                         next if recipients.nil?
+
+                         subject = @form.fields[1].text
+                         text = @form.fields[2].text
+                         play_sound("listbox_select")
+                         remaining = send_separate_messages(recipients, subject, text)
+                         if remaining.empty?
+                           separate_recipients = recipients
+                           break
+                         end
+
+                         remaining_recipient_text = remaining.join(", ")
+                         @fields[0].set_text(remaining_recipient_text)
+                         wait_for_send_release = true
+                         next
+                       end
                        receiver.sub!("@elten.me","")
                        receiver=finduser(receiver) if receiver.include?("@")==false and finduser(receiver).upcase==receiver.upcase
                        if (user_exists(receiver) == false or @form.index == 8 and (/^[a-zA-Z0-9.\-_\+]+@[a-zA-Z0-9\-.]+\.[a-zA-Z]{2,4}$/=~receiver)==nil) and @form.fields[0]!=nil
@@ -1134,15 +1164,15 @@ def audiolimit
                        end
          end
          end
-                    sent=false
-            if @form.fields[3]==nil or @form.fields[3].empty?
+                    sent = !separate_recipients.nil?
+            if !sent && (@form.fields[3]==nil || @form.fields[3].empty?)
               begin
                 EltenLink::Messages.send_text(elten_link, to: receiver, subject: subject, text: text, attachments: @attachments, polls: @polls, admin: @form.index == 8)
                 sent=true
               rescue EltenLink::Error => e
                 alert(message_send_error(e))
               end
-  else
+  elsif !sent
     f=@form.fields[3]
                   fl = File.binread(f.get_recording_file(true))
                                     if fl[0..3]!='OggS'
@@ -1162,7 +1192,12 @@ end
            @fields[2].set_text("")
            @draft.sent
            @draft.detach
-           alert(p_("Messages", "The message has been sent"))
+           if separate_recipients && separate_recipients.size > 1
+             count = separate_recipients.size
+             alert(p_("Messages", "Sent separate messages to %{count} recipients.") % {count: count})
+           else
+             alert(p_("Messages", "The message has been sent"))
+           end
            if @scene != false and @scene != true and @scene.is_a?(Integer) == false and @scene.is_a?(Array)==false
            $scene = @scene
          else
@@ -1200,8 +1235,67 @@ def audiolimit
   else
     return 32
     end
-  end   
-  
+  end
+
+  def resolve_separate_recipients(input)
+    recipients = input.split(/[,;]/).map { |part| part.strip.sub(/@elten\.me\z/i, "") }.reject(&:empty?).uniq(&:downcase)
+    if recipients.empty? || recipients.any? { |name| name.start_with?("[") || name.include?("@") }
+      alert(p_("Messages", "Enter Elten usernames to send separate private messages."))
+      return
+    end
+
+    missing = recipients.reject { |name| EltenLink::Users.exists?(elten_link, name) }
+    return recipients if missing.empty?
+
+    alert(p_("Messages", "Check these recipients before sending. Elten could not find %{recipients}.") % {recipients: missing.join(", ")})
+    nil
+  rescue EltenLink::Error => error
+    Log.warning("Could not verify separate message recipients: #{error.message}")
+    alert(p_("Messages", "Elten could not verify the recipients. %{error}") % {error: error.message})
+    nil
+  end
+
+  def send_separate_messages(recipients, subject, text)
+    recording = @form.fields[3]
+    if recording && !recording.empty?
+      begin
+        file = recording.get_recording_file(true)
+        audio = File.binread(file) if file.is_a?(String)
+      rescue SystemCallError => error
+        Log.warning("Could not read the recording for separate messages: #{error.message}")
+      end
+      unless audio&.start_with?("OggS")
+        alert(p_("Messages", "The audio recording could not be read."))
+        return recipients
+      end
+    end
+
+    recipients.each_with_index do |recipient, index|
+      begin
+        if audio
+          EltenLink::Messages.send_audio(elten_link, to: recipient, subject: subject, data: audio, attachments: @attachments, polls: @polls)
+        else
+          EltenLink::Messages.send_text(elten_link, to: recipient, subject: subject, text: text, attachments: @attachments, polls: @polls)
+        end
+      rescue EltenLink::Error, SystemCallError => error
+        Log.warning("Could not confirm a separate message: #{error.message}")
+        details = if error.is_a?(SystemCallError)
+          p_("Messages", "Could not read an attachment for %{recipient}.") % {recipient: recipient}
+        elsif %w[network_error timeout invalid_json cancelled system.request_already_seen].include?(error.code.to_s) ||
+              (error.code.to_s == "api_error" && error.response.nil?)
+          p_("Messages", "Elten could not confirm delivery to %{recipient}. Check that conversation before sending again.") % {recipient: recipient}
+        else
+          p_("Messages", "Could not send to %{recipient}. %{error}") % {recipient: recipient, error: error.message}
+        end
+        alert(p_("Messages", "Confirmed %{sent} of %{total} separate messages. %{details}") %
+          {sent: index, total: recipients.size, details: details})
+        return recipients.drop(index)
+      end
+    end
+    recording.delete_audio(true) if audio
+    []
+  end
+
        end
        
 class Struct_Messages_Message < EltenLink::Message
