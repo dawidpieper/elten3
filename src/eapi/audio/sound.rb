@@ -1988,6 +1988,12 @@ class Sound
           next
         end
       else
+        if @processing_output_ended
+          # A push stream that reached its end cannot accept new frames until reset.
+          Bass::BASS_ChannelStop.call(@playback_channel)
+          @processing_output_started = false
+          reset_effect_playback_state(freq, output_channels)
+        end
         audio = buffer.byteslice(0, read).to_s.b
         frame_duration = read.to_f / ([freq, 1].max * [source_channels, 1].max * FLOAT_SAMPLE_BYTES)
         apply_spatial_automation(effect_output_written_seconds, frame_duration)
@@ -2056,6 +2062,7 @@ class Sound
   end
 
   def reset_effect_playback_state(frequency = nil, channels = nil)
+    @processing_output_ended = false
     bytes_per_second = [frequency.to_i, 0].max * [channels.to_i, 0].max * FLOAT_SAMPLE_BYTES
     @effect_playback_mutex.synchronize do
       @effect_output_bytes_written = 0
@@ -2209,7 +2216,7 @@ class Sound
   end
 
   def start_effect_output
-    return if @playback_channel.to_i == 0
+    return if @playback_channel.to_i == 0 || @processing_output_ended
     if @processing_output_started
       active = Bass::BASS_ChannelIsActive.call(@playback_channel).to_i
       return if active != BASS_ACTIVE_STOPPED
@@ -2221,9 +2228,12 @@ class Sound
   end
 
   def end_effect_output
-    return true if @playback_channel.to_i == 0
+    return true if @playback_channel.to_i == 0 || @processing_output_ended
     queued = Bass::BASS_StreamPutData.call(@playback_channel, nil, Bass::BASS_STREAMPROC_END).to_i
-    return true if queued >= 0
+    if queued >= 0
+      @processing_output_ended = true
+      return true
+    end
 
     Log.error("Cannot end Sound effect output: #{Bass.error_name}")
     Bass::BASS_ChannelStop.call(@playback_channel)
