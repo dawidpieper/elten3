@@ -1989,7 +1989,10 @@ class Sound
         end
       else
         if @processing_output_ended
-          # A push stream that reached its end cannot accept new frames until reset.
+          # BASS replay workaround: rewinding the decoder leaves the separate
+          # push output ended. Stop it before feeding the first new frame so
+          # BASS_StreamPutData can accept samples again.
+          # Remove when Lindar replaces this playback path.
           Bass::BASS_ChannelStop.call(@playback_channel)
           @processing_output_started = false
           reset_effect_playback_state(freq, output_channels)
@@ -2229,6 +2232,7 @@ class Sound
 
   def end_effect_output
     return true if @playback_channel.to_i == 0 || @processing_output_ended
+    # BASS_STREAMPROC_END seals the push output until it is reset for replay.
     queued = Bass::BASS_StreamPutData.call(@playback_channel, nil, Bass::BASS_STREAMPROC_END).to_i
     if queued >= 0
       @processing_output_ended = true
