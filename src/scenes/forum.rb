@@ -27,6 +27,141 @@ module ForumSceneClient
     false
   end
 
+  def thread_tag_choices(forum)
+    tags = forum_fetch(nil) { EltenLink::Forum.list_forum_tags(elten_link, forumid: forum.id) }
+    return nil if tags == nil
+    groups = {}
+    tags.each { |tag| (groups[tag.label] ||= []).concat(tag.taglist.split(",")) }
+    if forum.has_templates
+      templates = forum_fetch(nil) { EltenLink::Forum.list_forum_templates(elten_link, forumid: forum.id) }
+      return nil if templates == nil
+      templates.each do |template|
+        (groups[p_("Forum", "Automatic tags")] ||= []).concat(template.fetch("automatic_tags", []))
+      end
+      templates.each do |template|
+        template.fetch("fields", []).each do |field|
+          next unless field["mode"] == "tag"
+          values = case field["type"]
+          when "select", "multiselect"
+            field.fetch("options", []).map { |option| option["output"] }
+          when "checkbox"
+            [field["checked"], field["unchecked"]]
+          else
+            []
+          end
+          (groups[field["label"]] ||= []).concat(values)
+        end
+      end
+    end
+    groups.flat_map { |label, values|
+      values.filter_map do |value|
+        value = value.to_s.strip
+        [label, value] unless value.empty? || value.match?(/[\[\]\r\n]/)
+      end
+    }.uniq { |label, value| value.downcase }
+  end
+
+  def thread_title_tag_prefix(title)
+    title[/\A(?:\[[^\]\r\n]+\][ \t]*)*/]
+  end
+
+  def sort_thread_title_tags(title, values)
+    keys = values.map(&:downcase)
+    prefix = thread_title_tag_prefix(title)
+    tags = prefix.scan(/\[([^\]]+)\]/).flatten
+    ordered = tags.each_with_index.select { |tag, index| keys.include?(tag.downcase) }
+      .sort_by { |tag, index| [keys.index(tag.downcase), index] }.map(&:first)
+    prefix.gsub(/\[([^\]]+)\]/) do |token|
+      keys.include?(Regexp.last_match(1).downcase) ? "[#{ordered.shift}]" : token
+    end + title[prefix.length..-1]
+  end
+
+  def update_thread_title_tags(title, values, selected)
+    keys = values.map(&:downcase)
+    prefix = thread_title_tag_prefix(title)
+    body = title[prefix.length..-1]
+    prefix = prefix.gsub(/\[([^\]]+)\][ \t]*/) do |token|
+      index = keys.index(Regexp.last_match(1).downcase)
+      index && !selected[index] ? "" : token
+    end
+    present = prefix.scan(/\[([^\]]+)\]/).flatten.map(&:downcase)
+    values.each_with_index do |value, index|
+      next unless selected[index] && !present.include?(keys[index])
+      position = nil
+      prefix.to_enum(:scan, /\[([^\]]+)\]/).each do
+        match = Regexp.last_match
+        other = keys.index(match[1].downcase)
+        if other && other > index
+          position = match.begin(0)
+          break
+        end
+      end
+      if position
+        prefix.insert(position, "[#{value}] ")
+      else
+        prefix += " " unless prefix.empty? || prefix.end_with?(" ", "\t")
+        prefix += "[#{value}] "
+      end
+    end
+    sort_thread_title_tags(prefix + body, values)
+  end
+
+  def edit_forum_thread_name(forum, title)
+    choices = thread_tag_choices(forum)
+    return nil if choices == nil
+    name_field = EditBox.new(p_("Forum", "Thread name"), text: title, max_length: 512)
+    values = choices.map(&:last)
+    options = choices.each_with_index.map do |(label, value), index|
+      if index == 0 || choices[index - 1].first != label
+        p_("Forum", "%{category}: %{tag}") % { category: label, tag: value }
+      else
+        value
+      end
+    end
+    tags_field = ListBox.new(options,
+      header: p_("Forum", "Thread tags"), flags: ListBox::Flags::MultiSelection)
+    sync_tags = proc do
+      current = thread_title_tag_prefix(name_field.text).scan(/\[([^\]]+)\]/).flatten.map(&:downcase)
+      values.each_with_index { |value, index| tags_field.selected[index] = current.include?(value.downcase) }
+    end
+    sync_tags.call
+    sort_title = proc do
+      sorted = sort_thread_title_tags(name_field.text, values)
+      name_field.set_text(sorted, false) if sorted != name_field.text
+    end
+    name_field.on(:blur) do
+      sort_title.call
+      sync_tags.call
+    end
+    tags_field.on(:multiselection_changed) do
+      name_field.set_text(update_thread_title_tags(name_field.text, values, tags_field.selected), false)
+    end
+    save = Button.new(_("Save"))
+    cancel = Button.new(_("Cancel"))
+    fields = [name_field]
+    fields << tags_field unless choices.empty?
+    form = Form.new(fields + [save, cancel])
+    form.accept_button = save
+    form.cancel_button = cancel
+    result = nil
+    cancel.on(:press) { form.resume }
+    save.on(:press) do
+      sort_title.call
+      name = name_field.text
+      if name.strip.empty?
+        alert(p_("Forum", "Thread name cannot be empty."))
+        form.index = name_field
+        form.focus
+        next
+      end
+      next if block_given? && !yield(name)
+      result = name
+      form.resume
+    end
+    form.wait
+    result
+  end
+
   def forum_group_moderator?(group)
     group.role == 2 || (Session.moderator == 1 && group.recommended)
   end
@@ -2377,43 +2512,12 @@ form.focus
     }
     end
   
-  def edit_thread_title_and_tags(thread, focus_tags: false)
-    tags = forum_fetch(nil) { EltenLink::Forum.list_forum_tags(elten_link, forumid: thread.forum.id) }
-    return false if tags == nil
-    tags = tags.map { |tag| [tag.id, tag.label] + tag.taglist.split(",") }
-    title = thread.name.sub(/\A(?:\[[^\]\r\n]+\][ \t]*)+/) { "" }
-    prefix = thread.name.delete_suffix(title)
-    selections = {}
-    remaining = assign_thread_template_tags!(prefix.scan(/\[([^\]]+)\]/).flatten, tags, selections)
-    title = selections.empty? ? thread.name : (remaining.map { |value| "[#{value}]" } + [title]).reject(&:empty?).join(" ")
-    name_field = EditBox.new(p_("Forum", "Thread name"), text: title)
-    fields = tags.map do |id, label, *values|
-      index = values.index(selections[id.to_s])
-      ListBox.new([p_("Forum", "No tag value")] + values, header: label, index: index ? index + 1 : 0)
-    end
-    save = Button.new(_("Save"))
-    cancel = Button.new(_("Cancel"))
-    form = Form.new([name_field] + fields + [save, cancel], index: focus_tags && !fields.empty? ? 1 : 0)
-    form.accept_button = save
-    form.cancel_button = cancel
+  def edit_thread_title_and_tags(thread)
     saved = false
-    cancel.on(:press) { form.resume }
-    save.on(:press) do
-      updated = fields.map { |field| field.options[field.index] if field.index > 0 }
-      if name_field.text != title || updated != tags.map { |tag| selections[tag[0].to_s] }
-        name = (updated.compact.map { |value| "[#{value}]" } + [name_field.text]).reject(&:empty?).join(" ")
-        if name.strip.empty?
-          alert(p_("Forum", "Thread name cannot be empty."))
-          form.index = name_field
-          form.focus
-          next
-        end
-        saved = forum_attempt(_("Saved")) { EltenLink::Forum.rename_thread(elten_link, thread_id: thread.id, name: name) }
-        next unless saved
-      end
-      form.resume
+    edit_forum_thread_name(thread.forum, thread.name) do |name|
+      next true if name == thread.name
+      saved = forum_attempt(_("Saved")) { EltenLink::Forum.rename_thread(elten_link, thread_id: thread.id, name: name) }
     end
-    form.wait
     saved
   end
 
@@ -3037,20 +3141,13 @@ break
             end
           end
         }
-        m.option(p_("Forum", "Rename"), nil, "e") {
+        m.option(p_("Forum", "Edit title and tags"), nil, "e") {
           if edit_thread_title_and_tags(@sthreads[@thrsel.index])
             getcache
             @lastthreadindex = @thrsel.index
             threadsmain(@forum)
           end
         }
-        m.option(p_("Forum", "Edit thread tags")) do
-          if edit_thread_title_and_tags(@sthreads[@thrsel.index], focus_tags: true)
-            getcache
-            @lastthreadindex = @thrsel.index
-            threadsmain(@forum)
-          end
-        end
         m.option(p_("Forum", "Delete thread"), nil, "-") {
           confirm(p_("Forum", "Do you really want to delete thread %{thrname}?")%{ :thrname => @sthreads[@thrsel.index].name }) do
             if forum_attempt(nil) {
@@ -4992,6 +5089,7 @@ form.wait
     form.show(action_list)
     field=input_fields[definition[:input]]
     form.show(field) if field!=nil
+    form.show(input_fields[:thread_tags]) if definition[:input] == :thread_name
     if definition[:multiple]
       form.show(multiple_posts)
       if multiple_posts.checked
@@ -5084,7 +5182,11 @@ form.wait
       thread_name: EditBox.new(p_("Forum", "Thread name"), text: @threadclass.name, quiet: true, max_length: 512),
       post_text: EditBox.new(p_("Forum", "Post content"), type: EditBox::Flags::MultiLine, text: post.post, quiet: true)
     }
-    input_fields[:thread_name].add_tip(p_("Forum", "To change tags, edit the values in square brackets at the start of the thread name."))
+    input_fields[:thread_tags] = Button.new(p_("Forum", "Edit title and tags"))
+    input_fields[:thread_tags].on(:press) do
+      name = edit_forum_thread_name(@threadclass.forum, input_fields[:thread_name].text)
+      input_fields[:thread_name].set_text(name) if name
+    end
     chk_multiple_posts=CheckBox.new(p_("Forum", "Select multiple posts"))
     lst_posts=ListBox.new(report_posts.each_with_index.map { |candidate, index| "#{index+1}: #{candidate.author}: #{(candidate.transcription.to_s.strip!="" ? candidate.transcription : candidate.post)[0...5000]}" }, header: p_("Forum", "Posts"), index: reported_index, flags: ListBox::Flags::MultiSelection)
     lst_posts.require_multiselection_indices([reported_index])
