@@ -246,7 +246,7 @@ class Scene_Forum
       end
     end
 
-    def self.fetch(client, force_full: false)
+    def self.fetch(client, force_full: false, cached_forum_id: nil)
       request = Object.new
       entry, previous = with_session do |current|
         current.request = request
@@ -272,13 +272,23 @@ class Scene_Forum
         end
       end
     rescue StandardError => error
-      active = with_session { |current| current.equal?(entry) && current.request.equal?(request) }
-      if active && !(error.is_a?(EltenLink::Error) && error.code.to_s == "cancelled")
+      error_code = error.code.to_s if error.is_a?(EltenLink::Error)
+      active, fallback = with_session do |current|
+        owns_request = current.equal?(entry) && current.request.equal?(request)
+        if owns_request && cached_forum_id && %w[network_error timeout invalid_json invalid_response].include?(error_code)
+          cached = current.structure if current.structure&.forums&.any? { |forum| forum.id == cached_forum_id }
+        end
+        [owns_request, cached]
+      end
+      if active && error_code != "cancelled"
         Log.error("Failed to load forum data: " + error.message)
-        alert(_("Error"))
+        alert(p_("Forum", "Could not load forum data.")) unless fallback
       end
       with_session do |current|
-        current.equal?(entry) ? [current.structure, current.request.nil?] : [nil, false]
+        next [nil, false] unless current.equal?(entry)
+        next [fallback, :cached] if fallback && current.request.equal?(request)
+
+        [current.structure, current.request.nil?]
       end
     end
 
@@ -452,8 +462,10 @@ class Scene_Forum
     else
       @noteditable = false
     end
-    return $scene = (@return_scene || Scene_Main.new) unless getcache
+    cached_forum_id = @preparam if @tc && @pre == @tc.id && forum_id?(@preparam)
+    load_result = getcache(cached_forum_id: cached_forum_id)
     return if $scene != self
+    return $scene = (@return_scene || Scene_Main.new) unless load_result
     if @pre == nil
       if mentions_target?(@preparam)
         return threadsmain(-11)
@@ -471,9 +483,10 @@ return forumsmain(@preparam)
         foll = false
         foll = true if @preparam == -5
         @frmindex = 0
-        forum = nil
-        for thread in @threads
-          forum = thread.forum.id if thread.id == @pre
+        forum = if load_result == :cached
+          cached_forum_id
+        else
+          @threads.find { |thread| thread.id == @pre }&.forum&.id
         end
         group = nil
         for tforum in @forums
@@ -485,7 +498,7 @@ return forumsmain(@preparam)
         @grpindex[0] = 1 if @preparam == -5
         @frmsetid = forum
         @group = group
-        threadsmain(forum)
+        threadsmain(forum, refresh_failed: load_result == :cached)
       else
         if @preparam == -3
           @grpindex[0] = @groups.size + 2
@@ -2627,7 +2640,7 @@ break
     end
   end
 
-  def threadsmain(id, announce_header: true)
+  def threadsmain(id, announce_header: true, refresh_failed: false)
     # Fetch remote lists before changing the current list or its selection.
     if [-7, -11].include?(id)
       mentions = forum_fetch(nil) { EltenLink::Forum.list_mentions(elten_link, all: id == -11) }
@@ -2819,7 +2832,11 @@ break
     thrselh[4]=nil if id==-11
     thrselh << p_("Forum", "Last activity")
     column = LocalConfig["ForumColumnThread", type: :numeric] || 0
-    @thrsel = TableBox.new(thrselh, thrselt, index: index, header: thread_list_header(id, target_forum),
+    header = thread_list_header(id, target_forum)
+    if refresh_failed
+      header = p_("Forum", "Could not refresh the forum. Showing the last loaded list. %{forum}") % { forum: header }
+    end
+    @thrsel = TableBox.new(thrselh, thrselt, index: index, header: header,
       quiet: true, flags: ListBox::Flags::Tagged, column: column)
     @sthreads.each_with_index do |thread, i|
       apply_thread_row_states(i, thread, id)
@@ -3620,8 +3637,8 @@ if flp[0..3] != "OggS"
     draft&.detach
   end
   
-  def getcache(force_full: false)
-    structure, loaded = StructureCache.fetch(elten_link, force_full: force_full)
+  def getcache(force_full: false, cached_forum_id: nil)
+    structure, loaded = StructureCache.fetch(elten_link, force_full: force_full, cached_forum_id: cached_forum_id)
     use_forum_structure(structure)
     loaded
   end
