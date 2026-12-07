@@ -144,7 +144,7 @@ rescue Exception => error
     FileCache.get_caches.each{|a|a.save}
     Log.debug("Closing processes")
   if $procs!=nil  
-  for o in $procs
+  for o in $procs.dup
 terminate_process_handle(o)
     end
   end
