@@ -1935,6 +1935,14 @@ def drain_saver
     break if sz < buf.bytesize
   end
 end
+def saver_read_size(bufsize)
+  return bufsize if @channel_mixer_saver.nil? || @output_stream.nil? || @output_stream == 0 || @channels.to_i <= 0
+  channel = Bass::BASS_Split_StreamGetAvailable.call(@channel_mixer_saver)
+  own = Bass::BASS_StreamPutData.call(@output_stream, nil, 0)
+  return bufsize if channel == 0xFFFFFFFF || own < 0
+  frames = [channel / 8, own / (2 * @channels)]
+  [[frames.min, frames.max - 12000].max * 8, bufsize].min
+end
 def open_vorbis_save(file, float_input: false)
   VorbisSave.new(file, float_input: float_input)
 rescue Exception
@@ -3564,7 +3572,7 @@ until @closing
 sleep(1.2)
 break if @closing
 @saver_mutex.synchronize {
-if @saver!=nil && (sz=Bass::BASS_ChannelGetData.call(@saver, buf, bufsize))>0
+if !@saver.nil? && (sz = Bass::BASS_ChannelGetData.call(@saver, buf, saver_read_size(bufsize))) > 0
 if @saver_file!=nil
 case File.extname(@saver_filename).downcase
 when ".w64"
