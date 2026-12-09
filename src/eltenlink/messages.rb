@@ -31,7 +31,7 @@ module EltenLink
   end
 
   class Message
-    attr_accessor :id, :receiver, :sender, :sender_is_user, :subject, :mread, :marked, :date, :attachments,
+    attr_accessor :id, :receiver, :group_name, :sender, :sender_is_user, :subject, :mread, :marked, :date, :attachments,
       :text, :transcription, :audio_url, :attachments_names, :protected, :polls, :polls_names, :forwardedfrom
 
     def initialize(id = 0)
@@ -152,6 +152,27 @@ module EltenLink
       def search_messages(client, term)
         data = client.api_data("GET", "/api/v1/messages", { "query" => term })
         parse_messages(client, data, user: "")
+      end
+
+      def filtered_search(client, filters, before: nil, limit: 50)
+        params = filters.merge("limit" => limit)
+        params["before"] = before if before
+        data = client.api_data("POST", "/api/v1/search/messages", params)
+        parse_messages(client, data, user: "")
+      end
+
+      def mark_read(client, id)
+        client.api_data("PATCH", "/api/v1/messages/#{id.to_i}", { "read" => 1 })
+      end
+
+      def read_receipts(client, id)
+        receipts = client.api_data("GET", "/api/v1/messages/#{id.to_i}/read-receipts")["receipts"]
+        raise Error, "Missing message read receipts" unless receipts.is_a?(Array)
+
+        receipts.map do |row|
+          time = row["time"].to_i
+          [utf8(row["user"]), time.positive? ? Time.at(time) : nil]
+        end
       end
 
       def mark_all_read(client, user: nil)
@@ -322,7 +343,8 @@ module EltenLink
           message = Message.new(row["id"].to_i)
           message.sender = utf8(row["sender"])
           message.sender_is_user = truthy?(row["sender_is_user"])
-          message.receiver = message.sender == Session.name ? user : Session.name
+          message.receiver = row.key?("receiver") ? utf8(row["receiver"]) : (message.sender == Session.name ? user : Session.name)
+          message.group_name = utf8(row["group_name"])
           message.subject = utf8(row["subject"])
           message.date = Time.at(row["date"].to_i)
           message.mread = truthy?(row["read"]) ? 1 : 0

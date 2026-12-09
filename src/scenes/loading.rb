@@ -25,6 +25,7 @@ class Scene_Loading
 
   @@firstinit=true
   def main
+    Scene_Programs.stop_automatic_updates
     $mainmenuextra={}
     $usermenuextra={}
             $restart=false

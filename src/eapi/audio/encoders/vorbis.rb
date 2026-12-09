@@ -60,15 +60,17 @@ module VorbisNative
 end
 
 class VorbisAudioEncoder < AudioEncoder
-  def initialize(bitrate = 64, tags: nil)
+  def initialize(bitrate = 64, tags: nil, float_input: false, vbr: false)
     @bitrate = bitrate.to_i * 1000
     @tags = tags
+    @float_input = float_input
+    @vbr = vbr
   end
 
   def start(output, frequency: 48000, channels: 2, source_channel: nil)
     super(output, :frequency => frequency, :channels => [[channels.to_i, 1].max, 2].min, :source_channel => source_channel)
     @queue = "".b
-    @sample_bytes = @channels * 2
+    @sample_bytes = @channels * (@float_input ? 4 : 2)
     @chunk_frames = 4096
     @chunk_bytes = @chunk_frames * @sample_bytes
     VorbisNative.load!
@@ -84,17 +86,17 @@ class VorbisAudioEncoder < AudioEncoder
     begin
       VorbisNative.info_init.call(@vi)
       @info_initialized = true
-      managed_err = VorbisNative.encode_init.call(@vi, @channels, @frequency, -1, @bitrate, -1)
-      err = managed_err
-      vbr_quality = nil
-      if err != 0 && VorbisNative.encode_init_vbr != nil
-        VorbisNative.info_clear.call(@vi)
-        VorbisNative.info_init.call(@vi)
-        vbr_quality = [[@bitrate.to_f / 320000.0, 0.0].max, 1.0].min
-        err = VorbisNative.encode_init_vbr.call(@vi, @channels, @frequency, vbr_quality)
+      err = nil
+      encoder_modes.each do |mode|
+        if err != nil
+          VorbisNative.info_clear.call(@vi)
+          VorbisNative.info_init.call(@vi)
+        end
+        err = init_encoder(mode)
+        break if err == 0
       end
       if err != 0
-        raise RuntimeError, "Vorbis encoder init failed: #{err} (managed=#{managed_err}, frequency=#{@frequency}, channels=#{@channels}, bitrate=#{@bitrate}, vbr_quality=#{vbr_quality || "n/a"})"
+        raise RuntimeError, "Vorbis encoder init failed: #{err} (managed=#{@managed_err || "n/a"}, frequency=#{@frequency}, channels=#{@channels}, bitrate=#{@bitrate}, vbr_quality=#{@vbr_quality || "n/a"})"
       end
       VorbisNative.comment_init.call(@vc)
       @comment_initialized = true
@@ -140,13 +142,16 @@ class VorbisAudioEncoder < AudioEncoder
   def close
     return if @closed
     @closed = true
-    @ogg.close if @ogg != nil
-    @ogg = nil
-    VorbisNative.block_clear.call(@vb) if @vb != nil && @block_initialized
-    VorbisNative.dsp_clear.call(@vd) if @vd != nil && @dsp_initialized
-    VorbisNative.comment_clear.call(@vc) if @vc != nil && @comment_initialized
-    VorbisNative.info_clear.call(@vi) if @vi != nil && @info_initialized
-    @vb = @vd = @vc = @vi = nil
+    begin
+      @ogg.close if @ogg != nil
+    ensure
+      @ogg = nil
+      VorbisNative.block_clear.call(@vb) if @vb != nil && @block_initialized
+      VorbisNative.dsp_clear.call(@vd) if @vd != nil && @dsp_initialized
+      VorbisNative.comment_clear.call(@vc) if @vc != nil && @comment_initialized
+      VorbisNative.info_clear.call(@vi) if @vi != nil && @info_initialized
+      @vb = @vd = @vc = @vi = nil
+    end
   end
 
   def normalize_source?
@@ -163,6 +168,20 @@ class VorbisAudioEncoder < AudioEncoder
 
   private
 
+  def encoder_modes
+    modes = VorbisNative.encode_init_vbr == nil ? [:managed] : [:managed, :vbr]
+    @vbr ? modes.reverse : modes
+  end
+
+  def init_encoder(mode)
+    if mode == :vbr
+      @vbr_quality = [[@bitrate.to_f / 320000.0, 0.0].max, 1.0].min
+      VorbisNative.encode_init_vbr.call(@vi, @channels, @frequency, @vbr_quality)
+    else
+      @managed_err = VorbisNative.encode_init.call(@vi, @channels, @frequency, -1, @bitrate, -1)
+    end
+  end
+
   def add_comments(tags)
     comments = tags || {}
     comments.each do |key, value|
@@ -177,13 +196,14 @@ class VorbisAudioEncoder < AudioEncoder
     return if frames <= 0
     buffer = VorbisNative.analysis_buffer.call(@vd, frames)
     pointer_table = Fiddle::Pointer.new(buffer.to_i)[0, @channels * EltenRecorderStructs::POINTER_SIZE]
-    samples = pcm.unpack("s<*")
+    samples = pcm.unpack(@float_input ? "e*" : "s<*")
+    scale = @float_input ? 1.0 : 32768.0
     for channel in 0...@channels
       pointer = Fiddle::Pointer.new(EltenRecorderStructs.pointer_value(pointer_table, channel * EltenRecorderStructs::POINTER_SIZE))
       values = Array.new(frames)
       index = channel
       for frame in 0...frames
-        values[frame] = samples[index].to_f / 32768.0
+        values[frame] = samples[index].to_f / scale
         index += @channels
       end
       pointer[0, frames * 4] = values.pack("f*")
