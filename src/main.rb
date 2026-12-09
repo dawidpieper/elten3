@@ -128,6 +128,7 @@ rescue Exception => error
   Log.error("Critical exception occurred, terminating!")
   fail
             ensure
+            Scene_Programs.stop_automatic_updates if defined?(Scene_Programs)
             EltenAPI::Scheduler.shutdown(:client_shutdown) if defined?(EltenAPI::Scheduler)
             Programs::Extensions.shutdown(:client_shutdown) if defined?(Programs::Extensions)
             if $immediateexit!=true
