@@ -137,8 +137,11 @@ class OggStreamWriter
 
   def close
     return if @ogg == nil
-    write_pages(true)
-    OggNative.stream_clear.call(@ogg)
-    @ogg = nil
+    begin
+      write_pages(true)
+    ensure
+      OggNative.stream_clear.call(@ogg)
+      @ogg = nil
+    end
   end
 end

@@ -98,13 +98,8 @@ end
                     @@call=nil
                     @@missedcalls_window=nil
      def loop_update(checkControls=true, responseCalls=true)
-       if $reset==true
-         if Thread::current!=$mainthread
-           exit
-         else
-                      raise(Reset,"")
-           end
-       end
+       return loop_update_window if scene_restart_unwinding?
+       interrupt_scene_for_restart
                      exit if $exitproc==true
               if $currentthread != nil && Thread::current != $currentthread
      l="main"
@@ -112,23 +107,17 @@ end
           Log.info("Pausing thread #{l}")
           sc=$scene
     if Thread::current==$mainthread
-      while $currentthread!=Thread::current && $exitproc!=true && $reset!=true
+      while $currentthread!=Thread::current && $exitproc!=true
         EltenAPI::LiveSessions.tick(dispatch: false) if defined?(EltenAPI::LiveSessions)
         EltenAPI::Communication.tick(dispatch: false) if defined?(EltenAPI::Communication)
         EltenWindow.service_window_update
         sleep(0.005)
       end
     else
-      sleep(0.1) while $currentthread!=Thread::current && $exitproc!=true && $reset!=true
+      sleep(0.1) while $currentthread!=Thread::current && $exitproc!=true
     end
            exit if $exitproc==true
-       if $reset==true
-         if Thread::current!=$mainthread
-           exit
-         else
-                      raise(Reset,"")
-           end
-       end
+       interrupt_scene_for_restart
     Log.info("Thread resumed #{l}")
     $scene=sc
        end
@@ -159,7 +148,18 @@ end
        end
        begin
          NotificationService.start
-         NotificationService.drain_events.each do |d|
+         events = NotificationService.drain_events
+         # A notification callback can re-enter the loop and drain a newer batch.
+         # Apply the data from this batch before running those callbacks.
+         events.delete_if do |event|
+           next false unless event["func"] == "feeds"
+           Session.apply_feed_event(event)
+           true
+         end
+         events.each do |d|
+           next if d.key?("feed_generation") && d["feed_generation"] != Session.feed_generation
+           next if d.key?("feed_conversation") && EltenAPI::FeedConversations.muted?(d["feed_conversation"])
+           next if d.key?("feed_conversations") && d["feed_conversations"].all? { |id| EltenAPI::FeedConversations.muted?(id) }
            batch_sounds = d.delete("batch_sounds")
            if d['func']=="app_notification"
              program, notification, presentation = Programs.receive_app_notification(d["notification"])
@@ -190,7 +190,6 @@ end
            elsif d['func']=='msg'
              $notification_msg_count=d['msgs'].to_i
             elsif d['func']=='sig'
-              play_sound('right') unless EltenAPI::UI.notifications_muted?
               if $scene.class.ancestors.include?(Program) and d['appid'].to_s == $scene.class.app_uuid.to_s
                 begin
                   $scene.signaled(d['sender'], JSON.parse(d['packet'].to_s))
@@ -199,30 +198,23 @@ end
                 end
               end
             elsif d['func']=='call_start'
-              @@call = CallWindow.new(d['call_id'], d['caller'], d['channel'], d['password'], d['ringtone']) if @@call==nil || @@call.id!=d['call_id']
+              if @@call == nil || @@call.id != d['call_id']
+                @@call = CallWindow.new(d['call_id'], d['caller'], d['channel'], d['password'], d['ringtone'], started_at: d['time'])
+              end
            elsif d['func']=='call_stop'
               call_sound_stop
               missed_call = @@call if @@call != nil && @@call.id == d['call_id'] && !@@call.handled?
               @@call=nil
               if missed_call != nil && missed_call.caller != nil
-                @@missedcalls_window ||= MissedCallsWindow.new
-                @@missedcalls_window.add_caller(missed_call.caller)
+                show_missed_call(missed_call.caller, missed_call.started_at)
               end
-              $focus=true
+              $focus=true unless EltenAPI::UI.calls_muted?
            elsif d['func']=='missed_call'
-             if d['caller']!=nil
-               @@missedcalls_window ||= MissedCallsWindow.new
-               @@missedcalls_window.add_caller(d['caller'])
-             end
+             show_missed_call(d['caller'], d['time'])
            elsif d['func']=='premiumpackages'
              update_premiumpackages(d['premiumpackages'].to_s.split(","))
-           elsif d['func']=="feeds"
-             changed_feeds = d['changed'].is_a?(String) ? JSON.parse(d['changed']) : Array(d['changed'])
-             for f in changed_feeds
-               feed = FeedMessage.new(f['id'], f['user'], f['time'], f['message'], f['response'], f['responses'], f['liked'], f['likes'], f['audio_url'])
-               Session.feeds[feed.id]=feed
-             end
-             Session.feeds_update
+           elsif d['func']=="program_updates"
+             Scene_Programs.request_automatic_update_check(d["session_key"])
            elsif d['func']=="notifications"
              $main_notifications_changed = true
              Session.notifications_update
@@ -249,6 +241,7 @@ end
            play_sound("clock") if clock_event[0]
            speak(clock_event[1], stop: false, break_sequence: false) if clock_event[1] != nil
          end
+         EltenAPI::TaskTimerPrompt.update
        end
        EltenAPI::Conference.tick
        EltenAPI::InvisibleInterface.tick
@@ -333,12 +326,9 @@ end
     elsif $errcou!=nil
       $errcou=nil
           end
-if (seq=current_speechsequence)!=nil
-ind, indid = speech_getindex
-if seq.id==indid
-  seq.execute(ind)
-  end
-  end
+      update_speech_sequence
+      update_notification_speech
+      SpeechOutput.outputs.each(&:update_braille_timeout)
       if $totray==true
         $totray=false
   if tray_supported?
@@ -387,19 +377,26 @@ if $agalarm==true and $alarmproc!=true
     loop_update
     $alarmproc=false
   end
-  if @@call != nil || (@@missedcalls_window != nil && @@missedcalls_window.active)
+  if $alarmproc!=true && @@call==nil && EltenAPI::TaskTimerPrompt.pending?
+    EltenAPI::TaskTimerPrompt.show
+  end
+  if call_window_active?
     process_quick_action_hotkeys(only: :donotdisturb)
   end
   if @@call!=nil
-  @@call.update
-  EltenAPI::KeyboardState.clear_current_frame if defined?(EltenAPI::KeyboardState)
+    # Hidden calls must not consume the underlying control's input frame.
+    if @@call.update
+      EltenAPI::KeyboardState.clear_current_frame if defined?(EltenAPI::KeyboardState)
       $focus=false
+    end
     elsif @@missedcalls_window!=nil && @@missedcalls_window.active==true
 @@missedcalls_window.update
   EltenAPI::KeyboardState.clear_current_frame if defined?(EltenAPI::KeyboardState)
       $focus=(@@missedcalls_window.active==false)
     end
           keyprocs
+  interrupt_scene_for_restart
+  Scene_Programs.finish_automatic_update_check if defined?(Scene_Programs)
   if checkControls
   $activecontrols||=[]
   $lastactivecontrols||=[]
@@ -408,11 +405,6 @@ if $agalarm==true and $alarmproc!=true
   end
   $lastactivecontrols=$activecontrols.dup
   $activecontrols.clear
-  end
-  rescue Reset=>r
-    if $reset==true
-    $reset=false
-    fail Reset
   end
 rescue Hangup
   rescue Interrupt
