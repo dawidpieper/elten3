@@ -16,7 +16,7 @@ class Scene_Messages
       str.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
     end
 
-    def initialize(wn=2000, user: nil, subject: nil, close_to_main: false)
+    def initialize(wn=2000, user: nil, subject: nil, close_to_main: false, search: nil, origin: nil)
       $notifications_callback = Proc.new {|notif|
 if notif['cat']==1
   play_sound(notif['sound']) if notif['sound']!=nil
@@ -25,6 +25,8 @@ else
   play_sound(notif['sound']) if notif['sound']!=nil
   end
       }
+      @search_filters = search
+      @search_origin = origin
       @close_to_main = close_to_main
           if user != nil
       @wn = { user: user.to_s, subject: subject }
@@ -41,8 +43,11 @@ else
       $scene=Scene_Main.new
       return
       end
-   if @resume_view!=true
-    if @wn!=true && !@wn.is_a?(String) && !@wn.is_a?(Hash)
+   if !@resume_view
+    if @search_filters
+      @cat = 2
+      return $scene = @search_origin unless load_messages("", nil, "search")
+    elsif @wn!=true && !@wn.is_a?(String) && !@wn.is_a?(Hash)
     @cat=0
     load_users
   elsif @wn==true
@@ -70,9 +75,9 @@ when 0
   when 1
     @sel_conversations.focus
     when 2
-      bind_message_draft
+      bind_message_draft unless @resume_view == :search
       @form_messages.focus
-      load_messages(@messages_user, @messages_subject, @messages_sp, @messages_limit, true)
+      load_messages(@messages_user, @messages_subject, @messages_sp, @messages_limit, true) unless @resume_view == :search
 end
   @resume_view=false
   end
@@ -101,10 +106,11 @@ end
   end
 
 def export
-  return [@wn,@cat,@users,@sel_users,@conversations,@conversations_user,@conversations_sp,@sel_conversations,@messages,@messages_subject,@messages_user,@messages_sp,@messages_limit,@sel_messages,@form_messages,@users_limit,@conversations_limit,@lastsearch]
+  return [@wn,@cat,@users,@sel_users,@conversations,@conversations_user,@conversations_sp,@sel_conversations,@messages,@messages_subject,@messages_user,@messages_sp,@messages_limit,@sel_messages,@form_messages,@users_limit,@conversations_limit,@lastsearch,@search_filters,@search_origin,@messages_more]
 end
 def import(arr)
-    @wn,@cat,@users,@sel_users,@conversations,@conversations_user,@conversations_sp,@sel_conversations,@messages,@messages_subject,@messages_user,@messages_sp,@messages_limit,@sel_messages,@form_messages,@users_limit,@conversations_limit,@lastsearch=arr
+    @wn,@cat,@users,@sel_users,@conversations,@conversations_user,@conversations_sp,@sel_conversations,@messages,@messages_subject,@messages_user,@messages_sp,@messages_limit,@sel_messages,@form_messages,@users_limit,@conversations_limit,@lastsearch,@search_filters,@search_origin,@messages_more=arr
+    @search_filters ||= { "query" => @lastsearch.to_s } if @messages_sp == "search"
   end
   def unread_message_status
     ListBox.item_status("listbox_itemnew", p_("Messages", "New")+":", p_("Messages", "New"))
@@ -142,9 +148,14 @@ def import(arr)
   def message_display_text(message, date)
     [forwarded_message_label(message), message.text, message.transcription, date].map(&:to_s).reject { |part| part.strip == "" }.join("\r\n")
   end
+  def unread_search_result?(message)
+    message.mread == 0 && (message.receiver == Session.name || message.sender != Session.name)
+  end
+
   def message_item_statuses(message)
     states=[]
-    states << unread_message_status if message.mread==0
+    unread = @search_filters ? unread_search_result?(message) : message.mread == 0
+    states << unread_message_status if unread
     states << audio_message_status if audio_message?(message)
     states
   end
@@ -349,14 +360,7 @@ end
 }
 }
 menu.option(p_("Messages", "Search"), nil, "f") {
-  term = input_text(p_("Messages", "Enter a phrase to look for"), flags: 0, text: @lastsearch || "", escapable: true)
-  if term.nil?
-    @sel_users.focus
-  else
-    @lastsearch = term
-    load_messages("", "", "search")
-    @cat = 2
-  end
+  open_message_search(@sel_users, @users[@sel_users.index]&.user)
 }
 menu.option(p_("Messages", "Show flagged messages"), nil, "g") {
 load_messages("","","flagged")
@@ -544,6 +548,11 @@ if result.conversations.empty? and sp=='new'
     end
     end
 def context_conversations(menu)
+  menu.option(p_("Messages", "Search"), nil, "f") {
+    conversation = @conversations[@sel_conversations.index]
+    open_message_search(@sel_conversations, @conversations_user || conversation&.lastuser, conversation&.subject,
+      initial: @conversations_user ? :participant : :all)
+  }
   if @conversations.size >0 and @sel_conversations.index<@conversations.size
 menu.option(p_("Messages", "Reply in thread"), nil, "o") {
   conversation = @conversations[@sel_conversations.index]
@@ -577,6 +586,91 @@ def deleteconversation(c)
                         @sel_conversations.focus
       end
     end
+  def open_message_search(control, participant=nil, subject=nil, initial: :all)
+    scopes = { all: p_("Messages", "All messages") }
+    if participant && !participant.empty?
+      name = participant.start_with?("[") ? name_conversation(participant) : participant
+      scopes[:participant] = p_("Messages", "Conversation with %{user}") % {user: name}
+      unless subject.nil?
+        title = subject.empty? ? p_("Messages", "No subject") : subject
+        scopes[:topic] = p_("Messages", "Subject: %{subject}") % {subject: title}
+      end
+    end
+    scopes[:other] = p_("Messages", "Other user")
+    query = EditBox.new(p_("Forum", "Search query"), text: @lastsearch.to_s, max_length: 512)
+    scope = ListBox.new(scopes.values, header: p_("Messages", "Search scope"), index: scopes.keys.index(initial) || 0)
+    other = EditBox.new(p_("Messages", "Username or email address"), max_length: 64)
+    fields = ListBox.new([p_("Messages", "Subject"), p_("Forum", "Content")], header: p_("Forum", "Search in"), flags: ListBox::Flags::MultiSelection)
+    fields.selected[0] = scopes.keys[scope.index] != :topic
+    fields.selected[1] = true
+    direction = ListBox.new([_("All"), p_("Messages", "Sent"), p_("Messages", "Received")], header: p_("Messages", "Direction"))
+    kind = ListBox.new([_("All"), p_("Messages", "Text messages"), p_("Messages", "Audio messages")], header: p_("Messages", "Message type"))
+    channel = ListBox.new([_("All"), p_("Messages", "Internal messages"), p_("Messages", "Email messages")], header: p_("Messages", "Channel"))
+    search = Button.new(p_("Messages", "Search"))
+    cancel = Button.new(_("Cancel"))
+    form = Form.new([query, scope, other, fields, direction, kind, channel, search, cancel], index: 0, quiet: true)
+    form.accept_button = search
+    form.cancel_button = cancel
+    update_scope = proc {
+      selected = scopes.keys[scope.index]
+      selected == :other ? form.show(other) : form.hide(other)
+      group = [:participant, :topic].include?(selected) && participant.start_with?("[")
+      group ? form.hide(channel) : form.show(channel)
+    }
+    update_scope.call
+    scope.on(:move, &update_scope)
+    cancel.on(:press) { form.resume }
+    filters = nil
+    search.on(:press) {
+      selected = scopes.keys[scope.index]
+      user = case selected
+             when :other then other.text.strip
+             when :participant, :topic then participant
+             end
+      if selected == :other && user.empty?
+        form.index = other
+        alert(p_("Messages", "Enter a username or email address"))
+        next
+      end
+      places = fields.multiselections
+      if places.empty?
+        form.index = fields
+        alert(p_("Forum", "Select at least one place to search"))
+        next
+      end
+      phrase = query.text.strip
+      source = user.to_s.start_with?("[") ? "all" : %w[all internal email][channel.index]
+      if phrase.empty? && user.nil? && direction.index.zero? && kind.index.zero? && source == "all"
+        form.index = 0
+        alert(p_("Messages", "Enter a phrase or select a filter"))
+        next
+      end
+      filters = {
+        "query" => phrase, "fields" => places.size == 2 ? "both" : %w[subject body][places.first],
+        "direction" => %w[all sent received][direction.index], "kind" => %w[all text audio][kind.index], "channel" => source
+      }
+      filters["participant"] = user if user
+      filters["subject"] = subject if selected == :topic
+      form.resume
+    }
+    form.wait
+    return control.focus unless filters
+    @lastsearch = filters["query"]
+    @resume_view = :search
+    $scene = Scene_Messages.new(search: filters, origin: self)
+  end
+
+  def search_message_parties(message)
+    if message.receiver.start_with?("[")
+      group = message.group_name.to_s.empty? ? message.receiver : message.group_name
+      p_("Messages", "From %{sender} to %{recipient}") % {sender: message.sender, recipient: group}
+    elsif message.sender == Session.name
+      p_("Messages", "To %{recipient}") % {recipient: message.receiver}
+    else
+      p_("Messages", "From %{sender}") % {sender: message.sender}
+    end
+  end
+
   def message_list_header(user, subject, sp)
     return p_("Messages", "Flagged messages") if sp == "flagged"
     return p_("Messages", "Found items") if sp == "search"
@@ -584,55 +678,42 @@ def deleteconversation(c)
     p_("Messages", "Messages in conversation %{subject} with %{user}") % {subject: utf8(subject), user: user}
   end
 
-  def load_messages(user,subject,sp=nil,limit=@messages_limit||50,complete=false, announce_header: true)
+  def load_messages(user,subject,sp=nil,limit=@messages_limit||50,complete=false, announce_header: true, older: false)
+    return true if complete && @search_filters
     if @cat == 2 && @form_messages && user == @messages_user && subject == @messages_subject && sp == @messages_sp
       previous = @messages
       previous_reply = @form_messages.fields[3]
     end
-    @messages=[] if !complete
-   @messages_user=user
-   @messages_subject=subject
-   @messages_sp=sp
-   @messages_limit=limit if !complete
-   result=nil
-   if sp=="flagged"
-     begin
-       result=EltenLink::Messages.flagged_messages(elten_link)
-     rescue EltenLink::Error
-       alert(_("Error"))
-      return $scene=Scene_Main.new
-     end
-   elsif sp=="search"
-     begin
-       result=EltenLink::Messages.search_messages(elten_link, @lastsearch)
-     rescue EltenLink::Error
-       alert(_("Error"))
-      return $scene=Scene_Main.new
-     end
-     else
-   begin
-     result=EltenLink::Messages.messages(elten_link, user: user, subject: subject, limit: @messages_limit)
-   rescue EltenLink::Error
-     alert(_("Error"))
-      return $scene=Scene_Main.new
-   end
-   end
-@messages_wn=0
-   if $notification_msg_count!=nil
-     @messages_wn=$notification_msg_count
-       end
-@messages_more=result.more if !complete
+    begin
+      result = case sp
+               when "flagged"
+                 EltenLink::Messages.flagged_messages(elten_link)
+               when "search"
+                 EltenLink::Messages.filtered_search(elten_link, @search_filters, before: older ? @messages.last.id : nil, limit: limit)
+               else
+                 EltenLink::Messages.messages(elten_link, user: user, subject: subject, limit: limit)
+               end
+    rescue EltenLink::Error
+      alert(_("Error"))
+      $scene = Scene_Main.new unless sp == "search"
+      return false
+    end
+    @messages_user, @messages_subject, @messages_sp = user, subject, sp
+    @messages_limit = limit unless complete || older
+    @messages_wn = $notification_msg_count || 0
+    @messages_more = result.more unless complete
+    @messages = [] unless complete || older
     known_ids = @messages.to_h { |message| [message.id, true] }
     new_messages = result.messages.uniq(&:id).reject { |message| known_ids[message.id] }
-    @messages = new_messages + @messages
+    @messages = older ? @messages + new_messages : new_messages + @messages
          selt=[]
          states=[]
          audio_urls=[]
          audio_autoplay=[]
          audio_completion_labels=[]
-    new_messages.each do |m|
+    (older ? @messages : new_messages).each do |m|
         m.date=Time.now if m.date==0
-            sender=EltenAPI::SpeechSequence.new(utf8(m.sender))
+            sender=EltenAPI::SpeechSequence.new(@search_filters ? search_message_parties(m) : utf8(m.sender))
             sender << attachment_message_command if m.attachments.size>0
             selt.push(sender)
             states[selt.size-1]=message_item_statuses(m)
@@ -643,6 +724,7 @@ def deleteconversation(c)
             audio_completion_labels[selt.size-1]=format_date(m.date) if autoplay_audio
             forwarded=forwarded_message_label(m)
             if autoplay_audio
+              selt[-1]+=":\r\n"+utf8(m.subject) if @search_filters && !m.subject.to_s.empty?
               selt[-1]+=":\r\n"+forwarded if !forwarded.empty?
             else
               text=message_list_content(m)
@@ -662,8 +744,11 @@ def deleteconversation(c)
     states.each_with_index{|st,i|@sel_messages.set_item_states(i, st) if st!=nil}
     audio_urls.each_with_index{|url,i|@sel_messages.set_item_audio(i, url, autoplay: audio_autoplay[i]!=false, completion_label: audio_completion_labels[i]) if url!=nil && url.to_s!=""}
     @sel_messages.bind_context{|menu|context_messages(menu)}
-        @form_messages=Form.new([@sel_messages,nil,nil,previous_reply || EditBox.new(p_("Messages", "Your reply"),type: EditBox::Flags::MultiLine,text: "",quiet: true),nil,Button.new(p_("Messages", "Compose"))],index: 0,silent: true,quiet: true)
-  @form_messages.fields[3..5]=[nil,nil,nil] if !result.can_reply or @messages_sp=='flagged' or @messages_sp=='search'
+    if result.can_reply && !%w[flagged search].include?(sp)
+      reply = previous_reply || EditBox.new(p_("Messages", "Your reply"), type: EditBox::Flags::MultiLine, quiet: true)
+      compose = Button.new(p_("Messages", "Compose"))
+    end
+    @form_messages = Form.new([@sel_messages, nil, nil, reply, nil, compose], index: 0, silent: true, quiet: true)
     bind_message_draft
     @form_messages.focus(announce_header: announce_header)
   elsif !new_messages.empty?
@@ -672,7 +757,8 @@ def deleteconversation(c)
     @sel_messages.index = index
     play_sound("messages_update")
   end
-      end
+    true
+  end
   def bind_message_draft
     field = @form_messages.fields[3]
     return unless field.is_a?(EditBox)
@@ -689,7 +775,7 @@ def deleteconversation(c)
   end
 
   def update_messages
-   if $notification_msg_count != nil and @form_messages!=nil and @form_messages.index!=3 and @form_messages.index!=4
+   if !@search_filters and $notification_msg_count != nil and @form_messages!=nil and @form_messages.index!=3 and @form_messages.index!=4
      mwn=$notification_msg_count
           load_messages(@messages_user, @messages_subject, @messages_sp, @messages_limit, true) if mwn>@messages_wn
      @messages_wn=mwn
@@ -700,6 +786,7 @@ def deleteconversation(c)
       return hide_message if @form_messages.fields[0] != @sel_messages
       draft = message_draft
       return if draft && !draft.close
+      return $scene = @search_origin if @search_origin
       return $scene=Scene_Main.new if @wn.is_a?(String) || @wn.is_a?(Hash) || @close_to_main
 
       if @messages_subject && !["flagged", "search"].include?(@messages_sp)
@@ -738,14 +825,18 @@ def deleteconversation(c)
     open_item = on_list && (key_pressed?(:key_enter) || key_pressed?(:key_right))
     if open_item && @sel_messages.index == @messages.size && @sel_messages.options.size > @messages.size
       additional = key_held?(0x10) ? 500 : 50
-      load_messages(@messages_user, @messages_subject, @messages_sp, @messages_limit + additional, announce_header: false)
+      if @search_filters
+        load_messages(@messages_user, @messages_subject, @messages_sp, additional, announce_header: false, older: true)
+      else
+        load_messages(@messages_user, @messages_subject, @messages_sp, @messages_limit + additional, announce_header: false)
+      end
       return
     end
     message = @messages[@sel_messages.index]
     if message
       if @message_display.nil? || @message_display[0] != message.id
         @message_display = [message.id, Time.now]
-      elsif Time.now - @message_display[1] > 3 && message.receiver == Session.name && message.mread == 0
+      elsif !@search_filters && Time.now - @message_display[1] > 3 && message.receiver == Session.name && message.mread == 0
         message.mread = 1
         @sel_messages.clear_item_state(@sel_messages.index, unread_message_status)
       end
@@ -774,7 +865,7 @@ def deleteconversation(c)
       show_message(message)
       loop_update
       return if $scene != self
-      @sel_messages.clear_item_state(@sel_messages.index, unread_message_status) if message.receiver == Session.name
+      @sel_messages.clear_item_state(@sel_messages.index, unread_message_status) if !@search_filters && message.receiver == Session.name
     end
     reply_field = @form_messages.fields[3]
     return unless reply_field
@@ -808,10 +899,15 @@ def deleteconversation(c)
 
   def context_messages(menu)
     return if @sel_messages==nil
+    unless @search_filters
+      menu.option(p_("Messages", "Search"), nil, "f") {
+        open_message_search(@form_messages, @messages_user, @messages_subject, initial: @messages_subject.nil? ? :participant : :topic)
+      }
+    end
     if @sel_messages.index<@messages.size and @messages[@sel_messages.index].sender_is_user
       menu.useroption(@messages[@sel_messages.index].sender)
     end
-    unread_index=@messages.find_index{|message|message.receiver==Session.name && message.mread==0}
+    unread_index=@messages.find_index{|message| @search_filters ? unread_search_result?(message) : (message.receiver==Session.name && message.mread==0) }
     if unread_index!=nil
       menu.option(p_("Messages", "Go to first unread message"), nil, "u") {
         @sel_messages.index=unread_index
@@ -819,9 +915,17 @@ def deleteconversation(c)
         @form_messages.focus
       }
     end
-    menu.option(p_("Messages", "Reply"), nil, "o") {
-    open_composer(@messages_user,"RE: " + (@messages_subject||"").sub("RE: ",""),@form_messages.fields[3])
-    }
+    selected = @messages[@sel_messages.index]
+    if @search_filters && selected
+      recipient = selected.receiver == Session.name ? selected.sender : selected.receiver
+      menu.option(p_("Messages", "Reply"), nil, "o") {
+        open_composer(recipient, "RE: " + selected.subject.sub("RE: ", ""))
+      }
+    elsif !@search_filters
+      menu.option(p_("Messages", "Reply"), nil, "o") {
+        open_composer(@messages_user,"RE: " + (@messages_subject||"").sub("RE: ",""),@form_messages.fields[3])
+      }
+    end
     if @messages.size>0 and @sel_messages.index<@messages.size
 menu.option(p_("Messages", "Reply to message sender"), nil, "O") {
   rec=@messages[@sel_messages.index].sender
@@ -883,13 +987,13 @@ rescue EltenLink::Error
 end
         }
 end
-if @messages.size>0 and @sel_messages.index<@messages.size and @messages_user[0..0]!="["
+if @messages.size>0 and @sel_messages.index<@messages.size and @messages_user[0..0]!="[" && !selected.receiver.start_with?("[")
 menu.option(_("Delete")) {
   deletemessage
 }
 end
 message_draft&.context(menu)
-if @messages_sp!="new"
+if @messages_sp!="new" && !@search_filters
 menu.option(p_("Messages", "Send a new message in this conversation"), nil, "n") {
 open_composer(@messages_user, draft_subjectless: @messages_subject == nil)
 }
@@ -904,21 +1008,33 @@ load_messages(@messages_user, @messages_subject, @messages_sp)
 }
 end
   def show_message(message)
-                 dialog_open
-         message.mread = 1 if message.receiver==Session.name
-         date=format_date(message.date)
-         @sel_messages.close_item_audio(@sel_messages.index) if @sel_messages.respond_to?(:close_item_audio)
-         type=EditBox::Flags::MultiLine|EditBox::Flags::ReadOnly
-         type|=EditBox::Flags::Transcripted if message.transcription.to_s.strip!=""
-         if message.receiver!=Session.name
-                                        message_field=EditBox.new(message.subject + " #{p_("Messages", "From")}: " + message.sender,type: type,text: message_display_text(message, date))
-                                      else
-                                        message_field=EditBox.new(message.subject + " #{p_("Messages", "To")}: " + message.receiver,type: type,text: message_display_text(message, date))
-                                        end
-                                        message_field.audio_url=message.audio_url if message.respond_to?(:audio_url) && message.audio_url.to_s!=""
-                                        @form_messages.fields[0]=message_field
-                                        @form_messages.fields[0].focus
-                                      end
+    if @search_filters && unread_search_result?(message)
+      begin
+        EltenLink::Messages.mark_read(elten_link, message.id)
+      rescue EltenLink::Error
+        alert(_("Error"))
+        return
+      end
+      message.mread = 1
+      @sel_messages.clear_item_state(@sel_messages.index, unread_message_status)
+    end
+    dialog_open
+    message.mread = 1 if message.receiver == Session.name
+    @sel_messages.close_item_audio(@sel_messages.index) if @sel_messages.respond_to?(:close_item_audio)
+    type = EditBox::Flags::MultiLine | EditBox::Flags::ReadOnly
+    type |= EditBox::Flags::Transcripted unless message.transcription.to_s.strip.empty?
+    parties = if @search_filters
+      search_message_parties(message)
+    elsif message.receiver != Session.name
+      "#{p_("Messages", "From")}: #{message.sender}"
+    else
+      "#{p_("Messages", "To")}: #{message.receiver}"
+    end
+    field = EditBox.new("#{message.subject} #{parties}", type: type, text: message_display_text(message, format_date(message.date)))
+    field.audio_url = message.audio_url if message.respond_to?(:audio_url) && !message.audio_url.to_s.empty?
+    @form_messages.fields[0] = field
+    field.focus
+  end
   def hide_message
     @form_messages.index = 0
     @form_messages.fields[0] = @sel_messages
@@ -926,7 +1042,7 @@ end
     @form_messages.focus
   end
                        def deletemessage
-                         return if @messages_user[0..0]=="["
+                         return if @messages_user[0..0]=="[" || @messages[@sel_messages.index].receiver.start_with?("[")
   confirm(p_("Messages", "Are you sure you want to delete this message?")) do
     begin
       EltenLink::Messages.delete_message(elten_link, @messages[@sel_messages.index].id)
