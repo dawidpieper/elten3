@@ -3709,6 +3709,7 @@ class Scene_Forum_Thread
   POST_FIELDS = 4
 
   FORUM_SIGNATURE_MODE_KEY = "ForumSignatureMode"
+  FORUM_LIKE_COUNT_SOUND_KEY = "ForumLikeCountSound"
   REPORT_SUGGESTION_RANGE_LIMIT = 4_096
   SIGNATURE_MODE_NONE = "none"
   SIGNATURE_MODE_SOUND = "sound"
@@ -4034,6 +4035,7 @@ loop do
     @closed_thread_reply_button = nil
     return if @posts == nil
     signature_mode = effective_forum_signature_mode
+    like_count_sound = forum_like_count_sound
     for i in 0...@posts.size
       post = @posts[i]
       index = i * POST_FIELDS if index == -1 and @param == -3 and @query.is_a?(Struct_Forum_SearchQuery) and post.post.downcase.include?(@query.phrase.downcase) && @query.phrase_in.include?(:content)
@@ -4048,7 +4050,7 @@ loop do
       label+=" (#{p_("Forum", "Banned")})" if post.banned
       label+=" (#{p_("Forum", "Account archived")})" if post.archived
       post_field = EditBox.new(label, type: flags, text: "", quiet: true)
-      update_post_field(post_field, post, signature_mode, post_index: i)
+      update_post_field(post_field, post, signature_mode, post_index: i, like_count_sound: like_count_sound)
       post_field.audio_url = post.audio_url if post.respond_to?(:audio_url) && post.audio_url.to_s != ""
       @fields.push(post_field, nil, nil, question_display_button(post))
       post_field.add_sound("user_sponsor") if sponsors.key?(post.author)
@@ -4214,14 +4216,26 @@ loop do
     join_forum_post_segments(segments + footer)
   end
 
-  def update_post_field(field, post, signature_mode=effective_forum_signature_mode, post_index: nil)
-    field.remove_sound("listbox_itemliked")
-    field.add_sound("listbox_itemliked") if post.liked
+  def forum_like_count_sound
+    mode = LocalConfig[FORUM_LIKE_COUNT_SOUND_KEY, "all", type: :string]
+    return mode if ["all", "liked", "off"].include?(mode)
+
+    "all"
+  end
+
+  def update_post_like_count_sound(field, post, mode)
     field.remove_sound("signal")
-    if post.likes > 0
+    if post.likes > 0 && (mode == "all" || (mode == "liked" && post.liked))
       pitch = 70 + 130.0 * post.likes / (post.likes + 8)
       field.add_sound("signal", volume: 35, pitch: pitch)
     end
+  end
+
+  def update_post_field(field, post, signature_mode=effective_forum_signature_mode, post_index: nil,
+                        like_count_sound: forum_like_count_sound)
+    field.remove_sound("listbox_itemliked")
+    field.add_sound("listbox_itemliked") if post.liked
+    update_post_like_count_sound(field, post, like_count_sound)
     segments, footer = forum_post_parts(post, signature_mode, post_index: post_index)
     field.set_text(join_forum_post_segments(segments + footer))
     return field if signature_mode != SIGNATURE_MODE_SOUND
@@ -4546,6 +4560,22 @@ if post.edited && !post.locked
         end
       end
     }
+    menu.submenu(p_("Forum", "Like count sound")) do |m|
+      current_mode = forum_like_count_sound
+      {
+        "all" => p_("Forum", "All posts"),
+        "liked" => p_("Forum", "Posts I have liked"),
+        "off" => p_("Forum", "Off")
+      }.each do |mode, label|
+        label = p_("Forum", "%{option} (selected)") % {option: label} if mode == current_mode
+        m.option(label) do
+          LocalConfig[FORUM_LIKE_COUNT_SOUND_KEY] = mode
+          @posts.each_with_index do |post, index|
+            update_post_like_count_sound(@form.fields[index * POST_FIELDS], post, mode)
+          end
+        end
+      end
+    end
     menu.option(p_("Forum", "Signature notifications")) {
       current_mode = forum_signature_mode
       selected = selector(
