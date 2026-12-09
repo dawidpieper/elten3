@@ -533,19 +533,8 @@ module EltenAPI
 
       def navigate_feed(action)
         case action
-        when :pagedown
-          open_feed_replies
         when :stop
           cancel_feed_reply_request
-        when :pageup
-          if @feed_replies || @feed_reply_request
-            cancel_feed_reply_request
-            @feed_replies = @feed_reply = nil
-            quick_audio_stop
-            announce_feed(current_feed)
-          else
-            play_border
-          end
         when :up
           read_feed(:next)
         when :down
@@ -557,11 +546,26 @@ module EltenAPI
         when :say
           announce_feed(current_feed)
         when :select
-          play_current_feed_audio
+          if @feed_reply == nil && (@feed_replies || @feed_reply_request || current_feed&.responses.to_i > 0)
+            toggle_feed_replies
+          else
+            play_current_feed_audio
+          end
         when :like
           like_current_feed
         when :reply
           reply_current_feed
+        end
+      end
+
+      def toggle_feed_replies
+        if @feed_replies || @feed_reply_request
+          cancel_feed_reply_request
+          @feed_replies = @feed_reply = nil
+          quick_audio_stop
+          announce_feed(current_feed)
+        else
+          open_feed_replies
         end
       end
 
@@ -606,23 +610,26 @@ module EltenAPI
         replies = replies.select { |reply| reply.id != id && (!reply.message.to_s.empty? || !feed_audio_url(reply).empty?) }
         return play_border if replies.empty?
 
-        @feed_replies = replies
-        read_feed(:first)
+        @feed_replies = ([current_feed] + replies).compact.sort_by { |reply| reply.id.to_i }
+        @feed_reply = nil
+        quick_audio_stop
+        announce_feed(current_feed)
       end
 
       def read_feed(action)
-        feeds = (@feed_replies || feed_values).select { |feed| navigable_feed?(feed) }
+        return read_feed_reply(action) if @feed_replies
+        feeds = feed_values
         if feeds.empty?
           play_border
           return
         end
         @feed_id = feeds.last.id if @feed_id == nil || @feed_id.to_i == 0
-        id = @feed_reply ? @feed_reply.id : @feed_id.to_i
+        id = @feed_id.to_i
         feed = case action
         when :prev
-          feeds.select { |f| f.id.to_i < id.to_i }.max_by { |f| f.id.to_i }
+          feeds.select { |f| f.id.to_i < @feed_id.to_i }.max_by { |f| f.id.to_i }
         when :next
-          feeds.select { |f| f.id.to_i > id.to_i }.min_by { |f| f.id.to_i }
+          feeds.select { |f| f.id.to_i > @feed_id.to_i }.min_by { |f| f.id.to_i }
         when :first
           feeds.min_by { |f| f.id.to_i }
         when :last
@@ -630,20 +637,34 @@ module EltenAPI
         end
         if feed != nil
           quick_audio_stop
-          if @feed_replies
-            @feed_reply = feed
-          else
-            cancel_feed_reply_request if @feed_id != feed.id
-            @feed_id = feed.id
-            Scene_Main.feed_id = feed.id if defined?(Scene_Main)
-            @feed_lasttext = feed.user.to_s + ": " + feed.message.to_s
-          end
+          cancel_feed_reply_request if @feed_id != feed.id
+          @feed_id = feed.id
+          Scene_Main.feed_id = feed.id if defined?(Scene_Main)
+          @feed_lasttext = feed.user.to_s + ": " + feed.message.to_s
           play_move
           announce_feed(feed)
         else
           play_border
           say(feed_lasttext) if feed_lasttext != nil
         end
+      end
+
+      def read_feed_reply(action)
+        index = @feed_reply ? @feed_replies.index(@feed_reply) : -1
+        target = case action
+        when :next then index + 1
+        when :prev then index - 1
+        when :first then -1
+        when :last then @feed_replies.size - 1
+        end
+        if target == nil || target < -1 || target >= @feed_replies.size
+          play_border
+          return
+        end
+        quick_audio_stop
+        @feed_reply = target == -1 ? nil : @feed_replies[target]
+        play_move
+        announce_feed(current_feed)
       end
 
       def like_current_feed
@@ -714,11 +735,11 @@ module EltenAPI
           return
         end
         text = feed.user.to_s + ": " + feed.message.to_s
-        if feed.responses.to_i > 0
+        if @feed_reply == nil && (feed.responses.to_i > 0 || @feed_replies)
           if Configuration.soundthemeactivation == true
-            play_sound("listbox_itemcontaining")
+            play_sound(@feed_replies ? "listbox_treeexpand" : "listbox_itemcontaining")
           else
-            text = p_("FeedViewer", "Show responses") + ": " + text
+            text = (@feed_replies ? p_("FeedViewer", "Expanded conversation") : p_("FeedViewer", "Collapsed conversation")) + ": " + text
           end
         end
         if feed_audio_url(feed) != ""
