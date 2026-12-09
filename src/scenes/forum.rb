@@ -2801,15 +2801,6 @@ break
     target_forum = @forums.find { |candidate| candidate.id == id }
     @forumtype = target_forum&.type || 0
     @sthreads = []
-    rsl=[]
-    if id==-3
-      rsl=[]
-      for r in @results
-        i=r/100
-        rsl[i]=[] if rsl[i]==nil
-        rsl[i].push(r)
-        end
-      end
   @sthreads=@threads.map{|t|
       case id
       when -13
@@ -2880,12 +2871,7 @@ break
           nil
           end
       when -3
-        i=t.id/100
-        if rsl[i]!=nil && rsl[i].include?(t.id)
-          t
-        else
-          nil
-          end
+        t if @results.key?(t.id)
       when -2
         if t.followed == true and t.readposts < t.posts
           t
@@ -2920,7 +2906,9 @@ break
       }
       @sthreads = u + d
     end
-    if id == -8
+    if id == -3 && @results.each_value.any?
+      @sthreads.sort_by! { |thread| [-(@results[thread.id] || thread.lastupdate), -thread.id] }
+    elsif id == -8
       @sthreads.sort! { |a, b| @popular.index(a.id) <=> @popular.index(b.id) }
     end
     if id == -7 or id==-11
@@ -3321,6 +3309,7 @@ if forum_attempt(nil) {
     menu.option(_("Refresh"), nil, "r") {
       next unless getcache
       @pre = @sthreads[@thrsel.index].id if @sthreads[@thrsel.index] != nil
+      usequery if @forum == -3
       threadsmain(@forum)
     }
   end
@@ -3818,53 +3807,49 @@ if flp[0..3] != "OggS"
   end
 
   def usequery
-        ids=[]
-        @results = []
-    if @query != "" and @query.is_a?(String)
-      sr = forum_fetch([], nil) { EltenLink::Forum.search(elten_link, query: @query) }
-        for result in sr
-            thread = @threads.find{|t|t.id==result.thread}
-            @results.push(thread.id) if thread!=nil
-        end
-    elsif @query.is_a?(Struct_Forum_SearchQuery)
-            scoped_threads = nil
-            if @query.threadids != nil
-              scoped_threads = @query.threadids.each_with_object({}) { |threadid, result| result[threadid.to_i] = true }
-            end
-            if @query.phrase_in.include?(:content)
-      sr = forum_fetch([], nil) { EltenLink::Forum.search(elten_link, query: @query.phrase, transcriptions: @query.transcriptions) }
-      ids += sr.map(&:thread)
+    if @query.is_a?(String) && !@query.empty?
+      @results = matching_post_dates(@query)
+      return
     end
-    if @query.phrase_in.include?(:author)
-      sr = forum_fetch([], nil) { EltenLink::Forum.search(elten_link, query: @query.phrase, type: "author") }
-      ids += sr.map(&:thread)
+
+    @results = {}
+    unless @query.is_a?(Struct_Forum_SearchQuery)
+      @threads.each do |thread|
+        next if @query.is_a?(Struct_Forum_Group) && thread.forum.group.id != @query.id
+        @results[thread.id] = nil
+      end
+      return
     end
-      phr=@query.phrase.downcase
-              @results = @threads.map {|thread|
-          suc_th=false
-          suc_se=false
-          suc_se=true if @query.phrase_in.include?(:name) && (phr=="" || thread.name.downcase.include?(phr))
-          suc_se=true if ids.include?(thread.id)
-          if scoped_threads != nil
-            suc_th=scoped_threads.key?(thread.id)
-          else
-            suc_th=true if @query.thread_in.include?(:joined) && (thread.forum.group.role==1 || thread.forum.group.role==2)
-            suc_th=true if @query.thread_in.include?(:recommended) && thread.forum.group.recommended
-            suc_th=true if @query.thread_in.include?(:notjoined) && (thread.forum.group.role!=1 && thread.forum.group.role!=2)
-            suc_th=true if @query.groupid==thread.forum.group.id
-            suc_th=true if @query.forumid==thread.forum.id
-          end
-          if suc_se && suc_th
-          thread.id
-        else
-          nil
-          end
-          }.compact
-    elsif @query.is_a?(Struct_Forum_Group)
-      @threads.each { |t| @results.push(t.id) if t.forum.group.id == @query.id }
-    else
-      @threads.each { |t| @results.push(t.id) }
+
+    fields = @query.phrase_in
+    post_dates = fields.include?(:content) ? matching_post_dates(@query.phrase, transcriptions: @query.transcriptions) : {}
+    if fields.include?(:author)
+      post_dates.merge!(matching_post_dates(@query.phrase, type: "author")) { |_, content, author| [content, author].compact.max }
     end
+    phrase = @query.phrase.downcase
+    search_titles = fields.include?(:name) || fields.include?(:title)
+    scoped_threads = @query.threadids&.to_h { |id| [id.to_i, true] }
+
+    @threads.each do |thread|
+      title_match = search_titles && thread.name.downcase.include?(phrase)
+      next unless title_match || post_dates.key?(thread.id)
+
+      group = thread.forum.group
+      in_scope = if scoped_threads
+        scoped_threads.key?(thread.id)
+      else
+        joined = group.role == 1 || group.role == 2
+        @query.groupid == group.id || @query.forumid == thread.forum.id ||
+          @query.thread_in.include?(joined ? :joined : :notjoined) ||
+          (group.recommended && @query.thread_in.include?(:recommended))
+      end
+      @results[thread.id] = title_match ? nil : post_dates[thread.id] if in_scope
+    end
+  end
+
+  private def matching_post_dates(phrase, type: nil, transcriptions: false)
+    results = forum_fetch([], nil) { EltenLink::Forum.search(elten_link, query: phrase, type: type, transcriptions: transcriptions) }
+    results.to_h { |result| [result.thread, result.last_match_date] }
   end
 end
 
