@@ -267,33 +267,28 @@ rescue EltenLink::Error => error
 end
 alert(p_("Blog", "The blog has been created."))
 speech_wait
-show_introduction(blog_id) unless @shared
-$scene=Scene_Blog_Options.new(blog_id, @scene)
+if @shared || show_introduction
+  $scene = Scene_Blog_Options.new(blog_id, @scene)
+else
+  $scene = @scene
+end
   end
 
-  def show_introduction(blog_id)
-    information = EditBox.new(p_("Blog", "Getting started with your blog"), type: EditBox::Flags::ReadOnly | EditBox::Flags::MultiLine, text: p_("Blog", "You can publish posts and manage your blog directly in Elten. For advanced settings, you can also use the WordPress admin panel in your browser.\n\nWordPress uses a separate password. To set it and find your WordPress username, choose My WordPress account. You can also find these options later in your blog settings."))
-    account = Button.new(p_("Blog", "My WordPress account"))
-    admin = Button.new(p_("Blog", "Open WordPress admin panel in my browser"))
-    continue_button = Button.new(_("Continue"))
-    form = Form.new([information, account, admin, continue_button])
-    account.on(:press) do
-      insert_scene(Scene_Blog_Profile.new)
-      form.focus
+  def show_introduction
+    information = EditBox.new(p_("Blog", "Getting started with your blog"), type: EditBox::Flags::ReadOnly | EditBox::Flags::MultiLine, text: p_("Blog", "Your blog uses WordPress, the software that publishes your posts as a website. You can write posts and manage your blog in Elten. You do not need to configure WordPress to start blogging.\n\nA domain is your blog's web address. Your blog already has one; you can change it in the blog settings. The settings also contain My WordPress account, where you can find your WordPress username and set a separate password, and a link to the WordPress admin panel. That panel opens in your browser and offers additional website settings."))
+    configure = Button.new(p_("Blog", "Configure blog"))
+    back = Button.new(p_("Blog", "Go to blog list"))
+    form = Form.new([information, configure, back])
+    configure_blog = false
+    configure.on(:press) do
+      configure_blog = true
+      form.resume
     end
-    admin.on(:press) do
-      begin
-        domain = EltenLink::Blog.domain_info(elten_link, blog: blog_id)
-        process_url("https://" + domain.domain + "/wp-admin")
-      rescue EltenLink::Error
-        alert(_("Error"))
-      end
-      form.focus
-    end
-    continue_button.on(:press) { form.resume }
-    form.accept_button = continue_button
-    form.cancel_button = continue_button
+    back.on(:press) { form.resume }
+    form.accept_button = back
+    form.cancel_button = back
     form.wait
+    configure_blog
   end
 end
 
