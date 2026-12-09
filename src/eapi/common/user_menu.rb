@@ -19,15 +19,7 @@ module EltenAPI
       end
 
       ringtone = user_ringtone_set?(user)
-      blacklisted = nil
-      if Session.logged? && !user.to_s.casecmp?(Session.name.to_s)
-        begin
-          blacklisted = EltenLink::Accounts.blacklist(elten_link).any? { |name| name.casecmp?(user.to_s) }
-        rescue EltenLink::Error => error
-          Log.warning("Could not load blacklist actions: #{error.message}")
-        end
-      end
-      actions = user_menu_actions(user, user_info, ringtone, blacklisted: blacklisted)
+      actions = user_menu_actions(user, user_info, ringtone)
       play_sound("menu_open") unless submenu
       Menu.menubg_play if !submenu && Configuration.bgsounds == true && Configuration.soundthemeactivation == true
 
@@ -78,7 +70,7 @@ module EltenAPI
       play_sound("menu_close") unless submenu
     end
 
-    def user_menu_actions(user, user_info, ringtone, blacklisted: nil)
+    def user_menu_actions(user, user_info, ringtone)
       guest = !Session.logged?
       in_contacts = user_info.in_contacts unless guest
       banned = user_info.banned
@@ -209,7 +201,8 @@ module EltenAPI
           end
         end
 
-        unless blacklisted == nil
+        blacklisted = user_info.blacklisted unless user.to_s.casecmp?(Session.name.to_s)
+        unless blacklisted.nil?
           blacklist_label = blacklisted ? p_("EAPI_Common", "Remove from blacklist") : p_("EAPI_Common", "Add to blacklist")
           actions << user_menu_action(blacklist_label, close_all: false) do
             change_user_blacklist(user, blacklisted: !blacklisted)
