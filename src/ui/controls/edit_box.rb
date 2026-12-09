@@ -1894,7 +1894,30 @@ end
        end
 end
 
-# A listbox class
+class UsernamesEditBox < EditBox
+  def initialize(header="", **options)
+    super
+    add_tip(p_("EAPI_Form", "Separate usernames with commas or semicolons. Press the Down Arrow key to select a contact."))
+    bind_context { |menu| menu.option(p_("EAPI_Form", "Select contact")) { choose_contact } }
+  end
+
+  def update
+    super
+    choose_contact if key_pressed?(:key_up) || key_pressed?(:key_down)
+  end
+
+  private
+
+  def choose_contact
+    user = selectcontact
+    if user != nil && !user.empty?
+      names = parse_usernames(text)
+      names << user unless names.any? { |name| name.casecmp?(user) }
+      set_text(names.join(", "))
+    end
+    focus
+  end
+end
 
   end
 end

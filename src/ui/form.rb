@@ -638,30 +638,13 @@ loop_update
   end
 
   def input_users(header="")
-    editor = EditBox.new(header, quiet: true)
-    editor.add_tip(p_("EAPI_Form", "Separate usernames with commas or semicolons. Press the Down Arrow key to select a contact."))
+    editor = UsernamesEditBox.new(header, quiet: true)
     add = Button.new(_("Add"))
     cancel = Button.new(_("Cancel"))
     form = Form.new([editor, add, cancel])
-    def form.key_processed(key)
-      return false if index == 0 && [:up, :down].include?(key)
-      super
-    end
     form.accept_button = add
     form.cancel_button = cancel
     selected = nil
-    choose_contact = proc do
-      user = selectcontact
-      if user != nil && !user.empty?
-        names = parse_usernames(editor.text)
-        names << user unless names.any? { |name| name.casecmp?(user) }
-        editor.set_text(names.join(", "))
-      end
-      editor.focus
-    end
-    form.on(:key_down) { choose_contact.call if form.index == 0 }
-    form.on(:key_up) { choose_contact.call if form.index == 0 }
-    editor.bind_context { |menu| menu.option(p_("EAPI_Form", "Select contact"), &choose_contact) }
     add.on(:press) do
       names = parse_usernames(editor.text)
       if names.empty? || names.any? { |name| name.start_with?("[") || name.include?("@") }
