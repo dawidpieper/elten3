@@ -4600,31 +4600,7 @@ if post.edited && !post.locked
         @form.focus
         end
       }
-      if @type != 1
-        m.option(p_("Forum", "Search in thread"), nil, "F") {
-          search = input_text(p_("Forum", "Enter a phrase to look for"), flags: 0,text: "",escapable: true)
-          if search != nil
-            selt = []
-            sr = []
-            ind = -1
-            for i in 0..@posts.size - 1
-              if @posts[i].post.downcase.include?(search.downcase)
-                selt.push((i + 1).to_s + ": " + @posts[i].author)
-                sr.push(i)
-                ind = selt.size - 1 if i >= @form.index and ind == -1
-              end
-            end
-            ind = 0 if ind == -1
-            if selt.size > 0
-                            ind = selector(selt, header: p_("Forum", "Select post"), start_index: ind, cancel_index: -1)
-              @form.index = sr[ind] * POST_FIELDS if ind != -1
-              @form.focus
-            else
-              alert(p_("Forum", "The entered phrase cannot be found."))
-            end
-          end
-        }
-      end
+      m.option(p_("Forum", "Search in thread"), nil, "F") { search_in_thread }
       m.option(p_("Forum", "Go to first post"), nil, ",") {
         @form.index = 0
         @form.focus
@@ -4856,6 +4832,55 @@ if post.edited && !post.locked
         menu.option(_("Refresh"), nil, "r") {
       refresh
     }
+  end
+
+  def thread_search_criteria
+    dialog_open
+    phrase = EditBox.new(p_("Forum", "Enter a phrase to look for")) unless @type == 1
+    authors = @posts.map(&:author).uniq(&:downcase).sort_by(&:downcase)
+    author_list = ListBox.new([p_("Forum", "All authors")] + authors, header: p_("Forum", "Author"))
+    search = Button.new(p_("Forum", "Search"))
+    cancel = Button.new(_("Cancel"))
+    form = Form.new([phrase, author_list, search, cancel].compact, quiet: true)
+    form.accept_button = search
+    form.cancel_button = cancel
+    criteria = nil
+    search.on(:press) do
+      author = authors[author_list.index - 1].downcase if author_list.index.positive?
+      criteria = [phrase&.text.to_s.downcase, author]
+      form.resume
+    end
+    cancel.on(:press) { form.resume }
+    form.wait
+    criteria
+  ensure
+    dialog_close
+  end
+
+  def search_in_thread
+    criteria = thread_search_criteria
+    return unless criteria
+
+    phrase, author = criteria
+    matches = @posts.each_index.select do |index|
+      post = @posts[index]
+      (!author || post.author.downcase == author) && (phrase.empty? || post.post.downcase.include?(phrase))
+    end
+    return alert(p_("EAPI_Form", "No match found.")) if matches.empty?
+
+    labels = matches.map do |index|
+      post = @posts[index]
+      preview = post.post.strip
+      preview = post.transcription.strip if preview.empty?
+      preview = preview.empty? ? post.date : preview[0, 100].gsub(/\s+/, " ").rstrip
+      "#{index + 1}: #{post.author}: #{preview}"
+    end
+    current = @form.index / POST_FIELDS
+    start = matches.index { |index| index >= current } || 0
+    selected = selector(labels, header: p_("Forum", "Select post"), start_index: start, cancel_index: -1)
+    @form.index = matches[selected] * POST_FIELDS if selected >= 0
+  ensure
+    @form.focus
   end
 
   def reply_to_mention(mention, select_type=false)
