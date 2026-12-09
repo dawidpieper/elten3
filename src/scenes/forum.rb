@@ -4609,18 +4609,16 @@ if post.edited && !post.locked
     if @form.index < @posts.size * POST_FIELDS
       if @type!=2
       menu.option(p_("Forum", "Listen to the thread")) {
-        nvda_text = speech_output_nvda? && @type == 0
-        separator = LocalConfig["ForumThreadPostSeparator", !nvda_text, type: :bool]
-        if nvda_text
-          indexed = speech_indexes_supported?
+        separator = LocalConfig["ForumThreadPostSeparator", @type != 0, type: :bool]
+        if @type == 0 && speech_indexes_supported?
           parts = []
           @posts.drop(@form.index / POST_FIELDS).each do |post|
-            if separator && indexed && !parts.empty?
+            if separator && !parts.empty?
               parts << EltenAPI::SpeechCommands::SoundCommand.new("signal", immediate: false)
             end
             parts << "#{post.author}\r\n#{post.post}\r\n#{post.date}\r\n\r\n"
           end
-          speak(EltenAPI::SpeechSequence.new(parts))
+          speak(EltenAPI::SpeechSequence.new(parts), limit: 0)
         else
           cur = @form.index / POST_FIELDS - 1
           started = false
@@ -4634,7 +4632,7 @@ if post.edited && !post.locked
               started = true
               pst = @posts[cur]
               parts << "#{(cur + 1).to_s}: " + pst.author + ":\r\n" + pst.post
-              speak(EltenAPI::SpeechSequence.new(parts))
+              speak(EltenAPI::SpeechSequence.new(parts), limit: 0)
             end
             if (key_pressed?(:key_right) and !key_held?(0x10))
               speech_stop
@@ -4697,10 +4695,9 @@ if post.edited && !post.locked
         end
       end
     }
-    nvda_text = speech_output_nvda? && @type == 0
-    if @type != 2 && (!nvda_text || speech_indexes_supported?)
+    if @type != 2
       menu.option(p_("Forum", "Sound between posts during thread playback")) do
-        enabled = LocalConfig["ForumThreadPostSeparator", !nvda_text, type: :bool]
+        enabled = LocalConfig["ForumThreadPostSeparator", @type != 0, type: :bool]
         choice = selector([_("No"), _("Yes")], header: p_("Forum", "Sound between posts during thread playback"),
           start_index: enabled ? 1 : 0, cancel_index: -1)
         LocalConfig["ForumThreadPostSeparator"] = choice == 1 if choice >= 0
