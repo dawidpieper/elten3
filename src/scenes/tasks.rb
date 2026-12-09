@@ -318,21 +318,17 @@ module TasksSceneHelpers
       due_entries = [[parent_due_label, :inherit]]
       if parent.due?
         due_entries += task_due_presets(today, task_date(parent.plantime))
-        due_entries << [p_("Tasks", "Custom due date and time"), :custom]
+        due_entries << [p_("Tasks", "Custom due date"), :custom]
       end
     else
       due_entries = [[p_("Tasks", "No due date"), :none]] +
                     task_due_presets(today) +
-                    [[p_("Tasks", "Custom due date and time"), :custom]]
+                    [[p_("Tasks", "Custom due date"), :custom]]
     end
     due_index = 0
     if task != nil && task.due? && (!goal || parent.due?)
       current_date = task_date(due_time)
-      due_index = if [due_time.hour, due_time.min, due_time.sec] == [23, 59, 59]
-                    due_entries.index { |_, value| value == current_date } || due_entries.size - 1
-                  else
-                    due_entries.size - 1
-                  end
+      due_index = due_entries.index { |_, value| value == current_date } || due_entries.size - 1
     end
     repeat_values = [0, 1, 7, -1, :custom]
     repeat_labels = [
@@ -368,7 +364,10 @@ module TasksSceneHelpers
         header: goal ? p_("Tasks", "Goal due date") : p_("Tasks", "Due date"),
         index: due_index
       ),
-      btn_due = DateField.new(p_("Tasks", "Custom due date and time"), date: due_time, years: (min_year..max_year), include_time: true),
+      btn_due = DateField.new(p_("Tasks", "Custom due date"), date: due_time, years: (min_year..max_year)),
+      chk_time = CheckBox.new(p_("Tasks", "Set a due time"), checked: task != nil && task.due? && [due_time.hour, due_time.min, due_time.sec] != [23, 59, 59]),
+      lst_hour = ListBox.new((0..23).map { |value| format("%02d", value) }, header: p_("Tasks", "Hour"), index: due_time.hour),
+      lst_minute = ListBox.new((0..59).map { |value| format("%02d", value) }, header: p_("Tasks", "Minute"), index: due_time.min),
       lst_repeat = ListBox.new(repeat_labels, header: p_("Tasks", "Repeat"), index: repeat_index),
       edt_repeat_days = EditBox.new(p_("Tasks", "Number of days"), type: EditBox::Flags::Numbers, text: custom_repeat, quiet: true),
       btn_save = Button.new(task == nil ? p_("Tasks", "Add task") : _("Save")),
@@ -384,9 +383,17 @@ module TasksSceneHelpers
     form.hide(lst_repeat) if goal
     selected_due = proc { due_entries[due_control.index.to_i][1] }
     manual_due_selected = proc { selected_due.call == :custom }
-    due_control.on(:move) do
+    update_due_fields = proc do
+      due = selected_due.call
       manual_due_selected.call ? form.show(btn_due) : form.hide(btn_due)
+      has_date = due == :custom || due.is_a?(Date)
+      has_date ? form.show(chk_time) : form.hide(chk_time)
+      [lst_hour, lst_minute].each do |field|
+        has_date && chk_time.checked ? form.show(field) : form.hide(field)
+      end
     end
+    chk_time.on(:change) { update_due_fields.call }
+    due_control.on(:move) { update_due_fields.call }
     due_control.trigger(:move)
     lst_project.on(:move) do
       selected_user = lst_performer.index.to_i.zero? ? nil : performer_users[lst_performer.index - 1]
@@ -401,16 +408,9 @@ module TasksSceneHelpers
     frequency = 0
     current_state = proc do
       due = selected_due.call
-      deadline = if due == :custom
-                   value = [btn_due.date, btn_due.hour, btn_due.minute]
-                   second = if value == [due_time.to_date, due_time.hour, due_time.min]
-                              due_time.sec
-                            else
-                              btn_due.hour == 23 && btn_due.minute == 59 ? 59 : 0
-                            end
-                   value + [second]
-                 elsif due.is_a?(Date)
-                   [due, 23, 59, 59]
+      due = btn_due.date if due == :custom
+      deadline = if due.is_a?(Date)
+                   chk_time.checked ? [due, lst_hour.index, lst_minute.index, true] : [due, 23, 59, false]
                  else
                    due
                  end
@@ -432,11 +432,14 @@ module TasksSceneHelpers
           edt_name.focus
         else
           due = selected_due.call
-          if due == :custom
-            plantime = task_due_time(timezone, btn_due.date, btn_due.hour, btn_due.minute, due_time)
-            next if plantime == nil
-          elsif due.is_a?(Date)
-            plantime = EltenLink::TimeZones.local_times(timezone, due, 23, 59, 59, resolve: true).last
+          due = btn_due.date if due == :custom
+          if due.is_a?(Date)
+            if chk_time.checked
+              plantime = task_due_time(timezone, due, lst_hour.index, lst_minute.index, due_time)
+              next if plantime == nil
+            else
+              plantime = EltenLink::TimeZones.local_times(timezone, due, 23, 59, 59, resolve: true).last
+            end
           else
             plantime = nil
           end
@@ -482,16 +485,17 @@ module TasksSceneHelpers
   end
 
   def task_date_label(time)
+    return format_localized_date(task_date(time)) if [time.hour, time.min, time.sec] == [23, 59, 59]
     "#{format_localized_date(task_date(time))}, #{time.strftime("%H:%M")}"
   end
 
   def task_due_time(timezone, date, hour, minute, previous=nil)
-    if previous != nil && [previous.to_date, previous.hour, previous.min] == [date, hour, minute]
+    if previous != nil && [previous.hour, previous.min, previous.sec] != [23, 59, 59] &&
+        [previous.to_date, previous.hour, previous.min] == [date, hour, minute]
       return previous
     end
 
-    second = hour == 23 && minute == 59 ? 59 : 0
-    times = EltenLink::TimeZones.local_times(timezone, date, hour, minute, second)
+    times = EltenLink::TimeZones.local_times(timezone, date, hour, minute, 0)
     return times.first if times.size == 1
 
     labels = times.map { |time| "#{time.strftime("%H:%M %Z")} (#{EltenLink::TimeZones.offset_label(time.utc_offset)})" }
