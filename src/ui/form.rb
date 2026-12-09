@@ -643,6 +643,10 @@ loop_update
     add = Button.new(_("Add"))
     cancel = Button.new(_("Cancel"))
     form = Form.new([editor, add, cancel])
+    def form.key_processed(key)
+      return false if index == 0 && [:up, :down].include?(key)
+      super
+    end
     form.accept_button = add
     form.cancel_button = cancel
     selected = nil
