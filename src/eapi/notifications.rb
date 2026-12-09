@@ -1220,24 +1220,22 @@ module EltenAPI
         reset = @lastfeeds.nil?
         changed = {}
         pending_likes = Session.pending_feed_likes
-        played = false
+        updated_conversations = []
         feeds.each do |id, current|
           previous = @lastfeeds && @lastfeeds[id]
           next if !pending_likes.key?(id) && EltenLink::Feeds.same_message?(previous, current)
-          if !previous && !reset && current.message != ""
+          if !previous && !reset && current.message != "" && !EltenAPI::FeedConversations.muted?(current.conversation_id, user: key[0])
             if mention?(current.message) && !EltenAPI::UI.notifications_muted?
-              enqueue_event("func" => "notif", "sound" => "feed_mention", "feed_generation" => generation)
+              enqueue_event("func" => "notif", "sound" => "feed_mention", "feed_generation" => generation, "feed_conversation" => current.conversation_id)
             end
-            unless played
-              played = true
-              if !EltenAPI::UI.notifications_muted? && Configuration.disablefeednotifications != true
-                enqueue_event("func" => "notif", "sound" => "feed_update", "feed_generation" => generation)
-              end
-            end
+            updated_conversations << current.conversation_id
           end
           changed[id] = current
         end
         return unless generation == Session.feed_generation_for(key)
+        if !updated_conversations.empty? && !EltenAPI::UI.notifications_muted? && Configuration.disablefeednotifications != true
+          enqueue_event("func" => "notif", "sound" => "feed_update", "feed_generation" => generation, "feed_conversations" => updated_conversations.uniq)
+        end
         @feedstime = [@feedstime.to_i, response_data["feedtime"].to_i, @ag_feedtime.to_i].max
         @ag_feed = request_data["feed"].to_i
         @ag_feedtime = [@ag_feedtime.to_i, request_data["feedtime"].to_i, @feedstime.to_i].max

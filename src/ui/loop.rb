@@ -158,6 +158,8 @@ end
          end
          events.each do |d|
            next if d.key?("feed_generation") && d["feed_generation"] != Session.feed_generation
+           next if d.key?("feed_conversation") && EltenAPI::FeedConversations.muted?(d["feed_conversation"])
+           next if d.key?("feed_conversations") && d["feed_conversations"].all? { |id| EltenAPI::FeedConversations.muted?(id) }
            batch_sounds = d.delete("batch_sounds")
            if d['func']=="app_notification"
              program, notification, presentation = Programs.receive_app_notification(d["notification"])
