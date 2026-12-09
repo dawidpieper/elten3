@@ -3326,13 +3326,8 @@ if forum_attempt(nil) {
 
   def select_thread_offer_group(threads)
     source_ids = threads.map { |thread| thread.forum.group.id }.uniq
-    members = source_ids.map do |id|
-      result = forum_fetch { EltenLink::Forum.group_members(elten_link, group_id: id) }
-      return nil unless result
-      result.map(&:user)
-    end
     groups = @groups.select do |group|
-      !source_ids.include?(group.id) && members.all? { |users| users.include?(group.founder) }
+      !source_ids.include?(group.id)
     end.sort { |a, b| polsorter(a.name, b.name) }
     categories = [
       [p_("Forum", "Groups I moderate"), groups.select { |group| group.role == 2 }],
