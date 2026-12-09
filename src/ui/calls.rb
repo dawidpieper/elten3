@@ -8,9 +8,10 @@ module EltenAPI
   module UI
     private
 class CallWindow
-      attr_reader :id, :caller, :channel, :password
-      def initialize(id, caller, channel, password, ringtone=nil)
+      attr_reader :id, :caller, :channel, :password, :started_at
+      def initialize(id, caller, channel, password, ringtone=nil, started_at: nil)
         @id, @caller, @channel, @password = id, caller, channel, password
+        @started_at = started_at
         @ringtone = ringtone || "ringing"
         @ringing = nil
         @visible = false
@@ -66,15 +67,15 @@ class CallWindow
 
       class MissedCallsWindow
       def initialize(callers=[])
-        @callers=callers
+        @calls = callers.map { |caller| [caller, 0] }
         @form = Form.new([
-        @lst_callers = ListBox.new(@callers, header: p_("EAPI_UI", "Unanswered calls")),
+        @lst_callers = ListBox.new(callers, header: p_("EAPI_UI", "Unanswered calls")),
         @btn_callback = Button.new(p_("EAPI_UI", "Call back")),
         @btn_close = Button.new(p_("EAPI_UI", "Close"))
         ])
 @form.cancel_button = @btn_close
 @btn_callback.on(:press) {
-caller=@callers[@lst_callers.index]
+caller = @calls[@lst_callers.index]&.first
 if caller!=nil
 ui=userinfo(caller)
 if ui!=-1
@@ -94,27 +95,29 @@ def close
   clear_callers
 end
 def active
-  @callers.size>0
+  !@calls.empty?
   end
 def update
   if EltenAPI::UI.calls_muted?
-    @callers.each { |caller| NotificationGroups.add_missed_call(caller) }
+    @calls.each { |caller, _| NotificationGroups.add_missed_call(caller) }
     clear_callers
     return
   end
   @form.update
 end
-def add_caller(caller)
-  @callers.push(caller)
+def add_caller(caller, started_at=nil)
+  @calls << [caller, started_at.to_i]
   update_list
-  focus if @callers.size==1
+  focus if @calls.size == 1
 end
 def clear_callers
-  @callers=[]
+  @calls.clear
   update_list
 end
 def update_list
-  @lst_callers.options=@callers
+  @lst_callers.options = @calls.map do |caller, time|
+    time.positive? ? "#{caller}, #{format_date(Time.at(time), false, false)}" : caller
+  end
 end
 def focus
   @form.focus
@@ -125,13 +128,13 @@ def call_window_active?
   @@call != nil || (@@missedcalls_window != nil && @@missedcalls_window.active)
 end
 
-def show_missed_call(caller)
+def show_missed_call(caller, started_at=nil)
   return if caller == nil
   if EltenAPI::UI.calls_muted?
     NotificationGroups.add_missed_call(caller)
   else
     @@missedcalls_window ||= MissedCallsWindow.new
-    @@missedcalls_window.add_caller(caller)
+    @@missedcalls_window.add_caller(caller, started_at)
   end
 end
 

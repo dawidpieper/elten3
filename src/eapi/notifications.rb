@@ -1024,6 +1024,7 @@ module EltenAPI
             "func" => "call_start",
             "call_id" => call["id"],
             "caller" => call["caller"],
+            "time" => call["time"],
             "channel" => call["channel"].to_i,
             "password" => call["channel_password"],
             "ringtone" => ringtone_for(call["caller"])

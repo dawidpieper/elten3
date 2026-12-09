@@ -198,17 +198,19 @@ end
                 end
               end
             elsif d['func']=='call_start'
-              @@call = CallWindow.new(d['call_id'], d['caller'], d['channel'], d['password'], d['ringtone']) if @@call==nil || @@call.id!=d['call_id']
+              if @@call == nil || @@call.id != d['call_id']
+                @@call = CallWindow.new(d['call_id'], d['caller'], d['channel'], d['password'], d['ringtone'], started_at: d['time'])
+              end
            elsif d['func']=='call_stop'
               call_sound_stop
               missed_call = @@call if @@call != nil && @@call.id == d['call_id'] && !@@call.handled?
               @@call=nil
               if missed_call != nil && missed_call.caller != nil
-                show_missed_call(missed_call.caller)
+                show_missed_call(missed_call.caller, missed_call.started_at)
               end
               $focus=true unless EltenAPI::UI.calls_muted?
            elsif d['func']=='missed_call'
-             show_missed_call(d['caller'])
+             show_missed_call(d['caller'], d['time'])
            elsif d['func']=='premiumpackages'
              update_premiumpackages(d['premiumpackages'].to_s.split(","))
            elsif d['func']=="program_updates"
