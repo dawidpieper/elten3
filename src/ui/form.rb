@@ -633,6 +633,59 @@ loop_update
     return r
   end
 
+  def parse_usernames(input)
+    input.split(/[,;]/).map { |part| part.strip.sub(/@elten\.me\z/i, "") }.reject(&:empty?).uniq(&:downcase)
+  end
+
+  def input_users(header="")
+    editor = EditBox.new(header, quiet: true)
+    editor.add_tip(p_("EAPI_Form", "Separate usernames with commas or semicolons. Press the Down Arrow key to select a contact."))
+    add = Button.new(_("Add"))
+    cancel = Button.new(_("Cancel"))
+    form = Form.new([editor, add, cancel])
+    form.accept_button = add
+    form.cancel_button = cancel
+    selected = nil
+    choose_contact = proc do
+      user = selectcontact
+      if user != nil && !user.empty?
+        names = parse_usernames(editor.text)
+        names << user unless names.any? { |name| name.casecmp?(user) }
+        editor.set_text(names.join(", "))
+      end
+      editor.focus
+    end
+    form.on(:key_down) { choose_contact.call if form.index == 0 }
+    form.on(:key_up) { choose_contact.call if form.index == 0 }
+    editor.bind_context { |menu| menu.option(p_("EAPI_Form", "Select contact"), &choose_contact) }
+    add.on(:press) do
+      names = parse_usernames(editor.text)
+      if names.empty? || names.any? { |name| name.start_with?("[") || name.include?("@") }
+        alert(p_("EAPI_Form", "Enter Elten usernames."))
+        next
+      end
+      begin
+        missing = Tasks.run(title: p_("EAPI_Form", "Checking users")) do
+          client = EltenLink::Client.new
+          names.reject { |name| EltenLink::Users.exists?(client, name) }
+        end
+        if missing.empty?
+          selected = names
+          form.resume
+        else
+          alert(p_("EAPI_Form", "The following users could not be found: %{users}.") % {users: missing.join(", ")})
+        end
+      rescue Tasks::Cancelled
+      rescue EltenLink::Error => error
+        Log.warning("User selection failed: #{error.message}")
+        alert(_("Error"))
+      end
+    end
+    cancel.on(:press) { form.resume }
+    form.wait
+    selected
+  end
+
   def input_user(header="", escapable: true)
     edt = EditBox.new(header, quiet: true)
     edt.add_tip(p_("EAPI_Form", "Press the Up or Down Arrow key to select a contact"))

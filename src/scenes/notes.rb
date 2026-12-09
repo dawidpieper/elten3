@@ -87,124 +87,35 @@ class Scene_Notes
     @notes.empty? ? @sel.focus : @sel.sayoption
     true
   end
-  def show(note,edit=false)
-    id=note.id
-    changed=false
-    shares=[]
-begin
-  shares = EltenLink::Notes.shares(elten_link, note)
-rescue EltenLink::Error => e
-  Log.warning("Notes share list failed: #{e.message}")
+  def show(note, edit=false)
+    if edit
+      @refresh = NoteEditor.new(note).run || @refresh
+      return
+    end
+    shares = EltenAPI::Tasks.run(title: p_("Notes", "Loading note")) do
+      EltenLink::Notes.shares(EltenLink::Client.new, note)
+    end
+    shares = shares.map { |user| user == Session.name ? note.author : user }
+    content = EditBox.new(note.name, type: EditBox::Flags::MultiLine | EditBox::Flags::ReadOnly, text: note.text, quiet: true)
+    edit_button = Button.new(p_("Notes", "Edit"))
+    delete_button = Button.new(_("Delete")) if note.author == Session.name
+    close = Button.new(_("Close"))
+    form = Form.new([content, ListBox.new(shares, header: p_("Notes", "Note shared with")), edit_button, delete_button, close])
+    form.cancel_button = close
+    open_editor = false
+    edit_button.on(:press) { open_editor = true; form.resume }
+    close.on(:press) { form.resume }
+    delete_button&.on(:press) { form.resume if delete(note) }
+    form.bind_context do |menu|
+      menu.option(p_("Notes", "Edit"), nil, "e") { edit_button.press }
+    end
+    form.wait
+    @refresh = NoteEditor.new(note).run || @refresh if open_editor
+  rescue EltenAPI::Tasks::Cancelled
+  rescue EltenLink::Error => error
+    Log.warning("Note read failed: #{error.message}")
     alert(_("Error"))
-    return
-end
-shares.map! { |share| share == Session.name ? note.author : share }
-sharest=shares+[]
-@fields=[EditBox.new(note.name,type: EditBox::Flags::MultiLine|EditBox::Flags::ReadOnly,text: note.text,quiet: true),Button.new(p_("Notes", "Edit")),ListBox.new(sharest,header: p_("Notes", "Note shared with")),nil,Button.new(_("Cancel"))]
-@fields[0].on(:change) {changed=true}
-@form=Form.new(@fields)
-@form.bind_context{|menu|
-if note.author==Session.name
-menu.option(p_("Notes", "Share"), nil, "n") {
-        inpt=EditBox.new(p_("Notes", "Who do you want to share this note with?"))
-    inpt.focus
-    loop do
-      loop_update
-      inpt.update
-      if key_pressed?(:key_escape)
-        dialog_close
-        break
-        end
-      inpt.set_text(selectcontact) if key_pressed?(:key_up) or key_pressed?(:key_down)
-      if key_pressed?(:key_enter)
-        user=EltenLink.legacy_line_to_text(inpt.text).delete("\r\n")
-                user=finduser(user) if finduser(user).upcase==user.upcase
-                if user_exists(user) == false
-          alert(p_("Notes", "The user cannot be found"))
-        else
-          begin
-            EltenLink::Notes.add_share(elten_link, note, user)
-          rescue EltenLink::Error => e
-            Log.warning("Note share add failed: #{e.message}")
-            alert(_("Error"))
-          else
-            speak(p_("Notes", "You are now sharing this note with %{user}")%{:user=>user})
-            speech_wait
-            shares.push(user)
-            sharest=shares
-            @form.fields[2].options=sharest
-                        break
-            end
-          end
-        end
-    end
-}
-end
-}
-if edit == true
-@form.fields[0].flags=EditBox::Flags::MultiLine
-@form.fields[1]=Button.new(_("Save"))
-end
-@form.fields[3]=Button.new(_("Delete")) if note.author==Session.name
-    loop do
-  loop_update
-  @form.update
-  if key_pressed?(:key_escape) or ((key_pressed?(:key_enter) or key_pressed?(:key_space)) and @form.index==4)
-    if changed==false or confirm(p_("Notes", "Are you sure you want to close this note without saving?"))
-break
-end
-    end
-  if (((key_pressed?(:key_enter) or key_pressed?(:key_space)) and @form.index==1)) or (key_held?(0x11) && !key_held?(0x12) && !key_held?(0x10) && key_pressed?(69))
-    if edit == false
-    edit=true
-    @form.fields[0].flags=EditBox::Flags::MultiLine
-    @form.index=0
-    @form.fields[0].focus
-    EltenWindow.take_character(true) if defined?(EltenWindow) && EltenWindow.respond_to?(:take_character)
-    @form.fields[1]=Button.new(_("Save"))
-  else
-    text=@form.fields[0].text
-    begin
-      EltenLink::Notes.update(elten_link, note, text)
-    rescue EltenLink::Error => e
-      Log.warning("Note update failed: #{e.message}")
-          alert(_("Error"))
-    else
-          alert(p_("Notes", "The note has been modified."))
-          @refresh=true
-          break
-          end
-    end
-        end
-  if key_pressed?(0x2e) and @form.index==2 and note.author==Session.name and @form.fields[2].index<shares.size
-  if confirm(p_("Notes", "Do you want to stop sharing this note with %{user}?")%{:user=>@form.fields[2].options[@form.fields[2].index]})
-  user=shares[@form.fields[2].index]
-          begin
-            EltenLink::Notes.delete_share(elten_link, note, user)
-          rescue EltenLink::Error => e
-            Log.warning("Note share delete failed: #{e.message}")
-            alert(_("Error"))
-          else
-            speak(p_("Notes", "You are no longer sharing this note with %{user}")%{:user=>user})
-                        shares.delete(user)
-            sharest=shares
-@form.fields[2].index-=1
-@form.fields[2].index=0 if @form.fields[2].index<0
-            @form.fields[2].options=sharest
-            speech_wait
-          end
-        end
-        @form.fields[2].focus
   end
-if (key_pressed?(:key_enter) or key_pressed?(:key_space)) and @form.index==3
-  if delete(note) == true
-break
-else
-  @form.fields[3].focus
-  end
-  end
-end
-        end
 def delete(note)
   id=note.id
 if note.author==Session.name
@@ -246,38 +157,180 @@ else
 
 class Scene_Notes_New
   def main
-    @fields=[EditBox.new(p_("Notes", "note title"),type: 0,text: "",quiet: true),EditBox.new(p_("Notes", "Note content"),type: EditBox::Flags::MultiLine,text: "",quiet: true),Button.new(p_("Notes", "Add")),Button.new(_("Cancel"))]
-    @form=Form.new(@fields)
-    btn=@form.fields[2]
-    loop do
-      loop_update
-      if (@form.fields[0].text=="" or @form.fields[1].text=="") and @form.fields[2]!=nil
-        btn=@form.fields[2]
-        @form.fields[2]=nil
-      elsif (@form.fields[0].text!="" and @form.fields[1].text!="") and @form.fields[2]==nil
-        @form.fields[2]=btn
-        end
-      @form.update
-      if key_pressed?(:key_escape) or ((key_pressed?(:key_enter) or key_pressed?(:key_space)) and @form.index==3)
-        break if (@form.fields[0].text=="" and @form.fields[1].text=="") or confirm(p_("Notes", "Are you sure you want to close this note without saving?"))
-      end
-      if ((key_pressed?(:key_enter) or key_pressed?(:key_space)) and @form.index==2)
-        name=@form.fields[0].text
-        text=@form.fields[1].text
-        begin
-          EltenLink::Notes.create(elten_link, name, text)
-        rescue EltenLink::Error => e
-          Log.warning("Note create failed: #{e.message}")
-          alert(_("Error"))
-        else
-          alert(p_("Notes", "The note has been created"))
-          break
-          end
-        end
+    NoteEditor.new.run
+    $scene = Scene_Notes.new
+  end
+end
+
+class NoteEditor
+  def initialize(note=nil)
+    @note = note
+    @owner = note == nil || note.author == Session.name
+    @saved = false
+    @uncertain = false
+  end
+
+  def run
+    @shares = @note == nil ? [] : EltenAPI::Tasks.run(title: p_("Notes", "Loading note")) do
+      EltenLink::Notes.shares(EltenLink::Client.new, @note)
     end
-    $scene=Scene_Notes.new
+    @shares = @shares.uniq(&:downcase)
+    @users = @shares.dup
+    @title = EditBox.new(p_("Notes", "Note title"), type: @owner ? 0 : EditBox::Flags::ReadOnly, text: @note&.name.to_s, quiet: true)
+    @content = EditBox.new(p_("Notes", "Note content"), type: EditBox::Flags::MultiLine, text: @note&.text.to_s, quiet: true)
+    @people = ListBox.new(share_options, header: p_("Notes", "Note shared with"))
+    @save = Button.new(_("Save"))
+    cancel = Button.new(_("Cancel"))
+    @form = Form.new([@title, @content, @people, @save, cancel])
+    @form.header = @note == nil ? p_("Notes", "Add") : p_("Notes", "Edit")
+    @form.accept_button = @save
+    @form.cancel_button = cancel
+    @form.on(:move) { @form.accept_button = @form.index == 2 ? nil : @save }
+    @title.on(:change) { update_save_button }
+    @content.on(:change) { update_save_button }
+    @people.on(:select) { add_users if @owner && @people.index == @users.size }
+    @people.bind_context do |menu|
+      if @owner
+        menu.option(_("Add")) { add_users }
+        menu.option(_("Remove"), nil, :del) { remove_user } if @people.index < @users.size
+      end
+    end
+    @save.on(:press) { save }
+    cancel.on(:press) do
+      @form.resume if !changed? || confirm(p_("Notes", "Are you sure you want to close this note without saving?"))
+    end
+    update_save_button
+    @form.wait
+    @saved
+  rescue EltenAPI::Tasks::Cancelled
+    false
+  rescue EltenLink::Error => error
+    Log.warning("Note editor failed: #{error.message}")
+    alert(_("Error"))
+    @saved
   end
+
+  def share_options
+    users = @users.map { |user| !@owner && user == Session.name ? @note.author : user }
+    @owner ? users + [_("Add")] : users
   end
+
+  def add_users
+    users = input_users(p_("Notes", "Who do you want to share this note with?"))
+    return if users == nil
+    users.each do |user|
+      next if user.casecmp?(@note&.author || Session.name) || @users.any? { |existing| existing.casecmp?(user) }
+      @users << user
+    end
+    @people.options = share_options
+    @people.focus
+  end
+
+  def remove_user
+    return unless @owner && @people.index.between?(0, @users.size - 1)
+    @users.delete_at(@people.index)
+    @people.options = share_options
+    @people.index = [@people.index, @users.size].min
+    @people.focus
+  end
+
+  def changed?
+    @title.text != @note&.name.to_s || @content.text != @note&.text.to_s ||
+      @users.map(&:downcase).sort != @shares.map(&:downcase).sort
+  end
+
+  def update_save_button
+    if @uncertain || @title.text.empty? || @content.text.empty?
+      @form.hide(@save)
+    else
+      @form.show(@save)
+    end
+  end
+
+  def save
+    return if @uncertain || @title.text.empty? || @content.text.empty?
+    name, text, users = @title.text, @content.text, @users.dup
+    result = EltenAPI::Tasks.run(title: p_("Notes", "Saving note"), cancellable: false) do
+      save_changes(name, text, users)
+    end
+    @note, @shares = result[:note], result[:shares]
+    @saved ||= result[:changed] || result[:uncertain]
+    if result[:error] == nil
+      @form.resume
+    else
+      Log.warning("Note save failed: #{result[:error].message}")
+      @uncertain = result[:uncertain]
+      update_save_button
+      message = if @uncertain
+        p_("Notes", "Saving could not be confirmed. Some changes may already be saved. Close and reopen the note before saving again.")
+      else
+        p_("Notes", "Not all changes were saved. Your entries are still in the form. You can try saving again.")
+      end
+      alert(message)
+    end
+  end
+
+  def save_changes(name, text, users)
+    note = @note
+    shares = @shares.dup
+    result = {note: note, shares: shares, changed: false}
+    client = EltenLink::Client.new
+    writing = false
+    if note == nil
+      writing = true
+      id = EltenLink::Notes.create(client, name, text)
+      writing = false
+      note = EltenLink::Note.new(id: id, name: name, text: text)
+      result[:note] = note
+      result[:changed] = true
+    else
+      if @owner && note.name != name
+        writing = true
+        EltenLink::Notes.rename(client, note, name)
+        writing = false
+        note.name = name
+        result[:changed] = true
+      end
+      if note.text != text
+        writing = true
+        EltenLink::Notes.update(client, note, text)
+        writing = false
+        note.text = text
+        result[:changed] = true
+      end
+    end
+    if @owner
+      removed = @shares.reject { |user| users.any? { |desired| desired.casecmp?(user) } }
+      added = users.reject { |user| @shares.any? { |existing| existing.casecmp?(user) } }
+      return result if removed.empty? && added.empty?
+      # Refresh access before applying only the changes made in this editor.
+      current = EltenLink::Notes.shares(client, note)
+      removed.each do |user|
+        if current.any? { |existing| existing.casecmp?(user) }
+          writing = true
+          EltenLink::Notes.delete_share(client, note, user)
+          writing = false
+          result[:changed] = true
+        end
+        shares.reject! { |existing| existing.casecmp?(user) }
+      end
+      added.each do |user|
+        unless current.any? { |existing| existing.casecmp?(user) }
+          writing = true
+          EltenLink::Notes.add_share(client, note, user)
+          writing = false
+          result[:changed] = true
+        end
+        shares << user
+      end
+    end
+    result
+  rescue EltenLink::Error => error
+    result[:error] = error
+    result[:uncertain] = writing && (!error.status.to_i.between?(400, 499) || error.status.to_i == 408)
+    result
+  end
+end
 
 class Struct_Note < EltenLink::Note
   def initialize(id=0)

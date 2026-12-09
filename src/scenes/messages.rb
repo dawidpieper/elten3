@@ -1354,7 +1354,7 @@ def audiolimit
   end
 
   def resolve_separate_recipients(input)
-    recipients = input.split(/[,;]/).map { |part| part.strip.sub(/@elten\.me\z/i, "") }.reject(&:empty?).uniq(&:downcase)
+    recipients = parse_usernames(input)
     if recipients.empty? || recipients.any? { |name| name.start_with?("[") || name.include?("@") }
       alert(p_("Messages", "Enter Elten usernames to send separate private messages."))
       return
