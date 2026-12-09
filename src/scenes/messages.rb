@@ -1211,8 +1211,8 @@ def audiolimit
                end
              if (key_pressed?(:key_up) or key_pressed?(:key_down)) and @form.index == 0
                s = selectcontact
-               if s != nil
-                 @form.fields[0].set_text(s)
+               if s != nil && !s.empty?
+                 @form.fields[0].set_text(append_message_recipient(@form.fields[0].text, s))
                  end
                end
                if @form.fields[3].is_a?(OpusRecordButton)
@@ -1369,6 +1369,12 @@ def audiolimit
     Log.warning("Could not verify separate message recipients: #{error.message}")
     alert(p_("Messages", "Elten could not verify the recipients. %{error}") % {error: error.message})
     nil
+  end
+
+  def append_message_recipient(input, user)
+    recipients = input.split(/[,;]/).map { |part| part.strip.sub(/@elten\.me\z/i, "") }.reject(&:empty?).uniq(&:downcase)
+    recipients << user unless recipients.any? { |recipient| recipient.casecmp?(user) }
+    recipients.join(", ")
   end
 
   def send_separate_messages(recipients, subject, text)
