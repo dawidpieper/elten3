@@ -720,7 +720,7 @@ end
 
 def speech_value_gsub(value, pattern, replacement="")
   return value.gsub(pattern, replacement) if !value.is_a?(SpeechSequence)
-  SpeechSequence.new(value.to_s.gsub(pattern, replacement))
+  SpeechSequence.new(value.commands.map { |part| part.is_a?(String) ? part.gsub(pattern, replacement) : part })
 end
 
 def speak_item_option(id=self.index, base=nil, prefix="", include_selection=true, include_hotkey=true, play_states=true, pos=lpos)
