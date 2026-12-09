@@ -704,6 +704,9 @@ module EltenAPI
         opts << [conference.pushtotalk == true ? p_("Conference", "Disable push-to-talk") : p_("Conference", "Enable push-to-talk"), Proc.new { conference.pushtotalk = !conference.pushtotalk }]
         opts << [p_("Conference", "Show chat history"), Proc.new { open_chat_history }]
         opts << [p_("Conference", "Post in chat"), Proc.new { open_chat_dialog }]
+        if Conference.channel.id != 0
+          opts << [p_("Conference", "Leave"), Proc.new { Conference.leave }]
+        end
         conference.transmitters.each { |id, transmitter| opts << [transmitter.username, Proc.new { open_user_category(id, transmitter) }] }
         opts
       end

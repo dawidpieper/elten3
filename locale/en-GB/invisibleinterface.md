@@ -24,6 +24,8 @@ A complete list of the shortcuts that work in Elten invisible interface can be f
 - MOD+ENTER: Activates the currently selected option.
 - MOD+BACKSPACE: Mutes speech if you are using the SAPI output on Elten, as well as the audio stream.
 
+To leave a conference, select the Conference tab with MOD+LEFT/RIGHT, find Leave with MOD+UP/DOWN and press MOD+ENTER. This leaves the current channel; muting the microphone remains a separate action.
+
 ## Invisible interface settings
 
 There is a new "Invisible Interface" tab in the Elten settings from now on. It will be described below.
