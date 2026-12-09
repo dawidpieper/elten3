@@ -176,7 +176,7 @@ class NoteEditor
     end
     @shares = @shares.uniq(&:downcase)
     @users = @shares.dup
-    @title = EditBox.new(p_("Notes", "Note title"), type: @owner ? 0 : EditBox::Flags::ReadOnly, text: @note&.name.to_s, quiet: true)
+    @title = EditBox.new(p_("Notes", "note title"), type: @owner ? 0 : EditBox::Flags::ReadOnly, text: @note&.name.to_s, quiet: true)
     @content = EditBox.new(p_("Notes", "Note content"), type: EditBox::Flags::MultiLine, text: @note&.text.to_s, quiet: true)
     @people = ListBox.new(share_options, header: p_("Notes", "Note shared with"))
     @save = Button.new(_("Save"))
