@@ -919,6 +919,10 @@ def deleteconversation(c)
       }
     end
     selected = @messages[@sel_messages.index]
+    group_message = selected && (@messages_user.start_with?("[") || selected.receiver.start_with?("["))
+    if group_message
+      menu.option(p_("Messages", "Show who has read this message")) { show_read_receipts(selected.id) }
+    end
     if @search_filters && selected
       recipient = selected.receiver == Session.name ? selected.sender : selected.receiver
       menu.option(p_("Messages", "Reply"), nil, "o") {
@@ -990,7 +994,7 @@ rescue EltenLink::Error
 end
         }
 end
-if @messages.size>0 and @sel_messages.index<@messages.size and @messages_user[0..0]!="[" && !selected.receiver.start_with?("[")
+if selected && !group_message
 menu.option(_("Delete")) {
   deletemessage
 }
@@ -1010,6 +1014,18 @@ menu.option(_("Refresh"), nil, "r") {
 load_messages(@messages_user, @messages_subject, @messages_sp)
 }
 end
+  def show_read_receipts(id)
+    rows = EltenLink::Messages.read_receipts(elten_link, id).map do |user, time|
+      [user, time ? format_date(time) : p_("Messages", "Unknown time")]
+    end
+    display_table([p_("Messages", "User"), p_("Messages", "Read at")], rows,
+      header: p_("Messages", "Read receipts"), empty_label: p_("Messages", "No read receipts yet."))
+  rescue EltenLink::Error
+    alert(p_("Messages", "Could not load read receipts."))
+  ensure
+    @form_messages.focus(announce_header: false)
+  end
+
   def show_message(message)
     if @search_filters && unread_search_result?(message)
       begin
