@@ -371,7 +371,6 @@ load_users
 }
 end
 def edit_conversation(c=nil)
-  banned=isbanned(Session.name)
   cname=""
     cusers=[Session.name]
   if c!=nil
@@ -395,7 +394,6 @@ def edit_conversation(c=nil)
   cre=form.fields[2]
   form.fields[2]=nil
   form.fields[1].bind_context{|menu|
-  if !banned
   menu.option(p_("Messages", "Add user"), nil, "n") {
         user=input_user(p_("Messages", "User to add"))
       if user!=nil and !users.include?(user)
@@ -404,7 +402,6 @@ def edit_conversation(c=nil)
               form.focus
             end
             }
-            end
             if users.size>0 and users[form.fields[1].index]!=Session.name and !cusers.include?(users[form.fields[1].index])
                   menu.option(p_("Messages", "Delete user from conversation"), nil, :del) {
       play_sound("editbox_delete")
@@ -432,7 +429,13 @@ if form.fields[2]!=nil and form.fields[2].pressed?
   end
   begin
     EltenLink::Messages.save_group(elten_link, name: form.fields[0].text, users: users, group_id: (c == nil ? nil : c.user), addusers: addusers)
-  rescue EltenLink::Error
+  rescue EltenLink::Error => error
+    if error.code == "message_groups.cannot_add"
+      form.index = 1
+      alert(p_("Messages", "One or more users cannot be added to this group conversation."))
+      form.focus
+      next
+    end
     alert(_("Error"))
   else
     if c==nil
