@@ -313,6 +313,9 @@ def load_notifications_settings
   for i in 0...sets.size
     make_setting(cats[i], :whatsnew_delivery, sets[i])
     end
+  if currentconfig("wn_newprograms") != nil
+    make_setting(p_("Account", "New programs"), :whatsnew_delivery, "wn_newprograms")
+  end
   end
   def load_security
     setting_category(p_("Account", "Account security"))

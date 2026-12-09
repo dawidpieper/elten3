@@ -8,10 +8,10 @@ require "fileutils"
 require "tmpdir"
 
 class Scene_Programs
-  PROGRAM_LANGUAGE_FILTER_KEY = ProgramCatalogue::LANGUAGE_FILTER_KEY
-  PROGRAM_LANGUAGE_FILTER_KNOWN_OR_ENGLISH = ProgramCatalogue::LANGUAGE_FILTER_KNOWN_OR_ENGLISH
-  PROGRAM_LANGUAGE_FILTER_KNOWN = ProgramCatalogue::LANGUAGE_FILTER_KNOWN
-  PROGRAM_LANGUAGE_FILTER_ALL = ProgramCatalogue::LANGUAGE_FILTER_ALL
+  PROGRAM_LANGUAGE_FILTER_KEY = "ProgramsLanguageFilter"
+  PROGRAM_LANGUAGE_FILTER_KNOWN_OR_ENGLISH = "known_or_english"
+  PROGRAM_LANGUAGE_FILTER_KNOWN = "known"
+  PROGRAM_LANGUAGE_FILTER_ALL = "all"
   AutomaticUpdateDownload = Struct.new(:session, :program, :installed_snapshot, :directory, :file, :token, :thread, :succeeded)
   private_constant :AutomaticUpdateDownload
 
@@ -536,11 +536,32 @@ class Scene_Programs
      end
 
      def server_program_language_filter
-       ProgramCatalogue.language_filter
+       mode=LocalConfig[PROGRAM_LANGUAGE_FILTER_KEY, PROGRAM_LANGUAGE_FILTER_KNOWN_OR_ENGLISH, type: :string]
+       [PROGRAM_LANGUAGE_FILTER_KNOWN_OR_ENGLISH, PROGRAM_LANGUAGE_FILTER_KNOWN, PROGRAM_LANGUAGE_FILTER_ALL].include?(mode) ? mode : PROGRAM_LANGUAGE_FILTER_KNOWN_OR_ENGLISH
      end
 
      def filter_server_programs(programs)
-       ProgramCatalogue.filter_by_language(programs) { |program| installed_program_for(program)!=nil }
+       mode=server_program_language_filter
+       return Array(programs) if mode==PROGRAM_LANGUAGE_FILTER_ALL
+       known=Session.languages.to_s.split(",").filter_map{|language|normalize_server_program_language(language)}.uniq
+       known.push("en") if mode==PROGRAM_LANGUAGE_FILTER_KNOWN_OR_ENGLISH && !known.include?("en")
+       Array(programs).select do |program|
+         installed_program_for(program)!=nil || !(server_program_languages(program)&known).empty?
+       end
+     end
+
+     def server_program_languages(program)
+       languages=[]
+       if program.respond_to?(:supported_languages)
+         languages.concat(Array(program.supported_languages))
+       end
+       languages.push(program.main_language) if program.respond_to?(:main_language)
+       languages.filter_map{|language|normalize_server_program_language(language)}.uniq
+     end
+
+     def normalize_server_program_language(language)
+       match=/\A([a-zA-Z]{2})(?:[-_][a-zA-Z]{2})?\z/.match(language.to_s.strip)
+       match==nil ? nil : match[1].downcase
      end
 
      def server_program_language_filter_menu(menu, &on_change)
@@ -796,7 +817,8 @@ class Scene_Programs
      end
 
      def remote_program_platform_compatible?(program)
-       ProgramCatalogue.platform_compatible?(program)
+       platforms=Array(program.platforms)
+       !(platforms & ["all", "universal", "*", Programs.platform_family, platform_target]).empty?
      end
 
      def remote_program_api_compatible?(program)
