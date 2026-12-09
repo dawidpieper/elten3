@@ -49,6 +49,14 @@ super(label)
     @form.hide(@btn_play)
     @form.hide(@btn_encodeplay)
     @form.hide(@btn_delete)
+    @form.bind_context do |menu|
+      if @recorder != nil
+        menu.option(p_("EAPI_Form", "Remaining recording time"), nil, :t) { announce_remaining_time }
+      end
+    end
+    [@btn_pause, @btn_stop].each do |button|
+      button.add_tip(p_("EAPI_Form", "Use Ctrl+T to check the remaining recording time.").sub(/Ctrl/i, main_modifier_name))
+    end
     @btn_record.on(:press) {
         if @status==0 or confirm(p_("EAPI_Form", "Are you sure you want to delete the previous recording and create a new one?"))
           @current_filename = @filename
@@ -450,6 +458,15 @@ form.resume
       end
       def empty?
         @status==0
+      end
+      def announce_remaining_time
+        return if @recorder == nil
+        if @timelimit <= 0
+          speak(p_("EAPI_Form", "No recording time limit."))
+        else
+          seconds = (@recstoptimer.remaining || 0).ceil
+          speak(np_("EAPI_Form", "%{count} second remaining", "%{count} seconds remaining", seconds) % {count: seconds})
+        end
       end
       def source
         @status==2 ? @current_filename : nil

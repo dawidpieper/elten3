@@ -371,7 +371,6 @@ load_users
 }
 end
 def edit_conversation(c=nil)
-  banned=isbanned(Session.name)
   cname=""
     cusers=[Session.name]
   if c!=nil
@@ -395,7 +394,6 @@ def edit_conversation(c=nil)
   cre=form.fields[2]
   form.fields[2]=nil
   form.fields[1].bind_context{|menu|
-  if !banned
   menu.option(p_("Messages", "Add user"), nil, "n") {
         user=input_user(p_("Messages", "User to add"))
       if user!=nil and !users.include?(user)
@@ -404,7 +402,6 @@ def edit_conversation(c=nil)
               form.focus
             end
             }
-            end
             if users.size>0 and users[form.fields[1].index]!=Session.name and !cusers.include?(users[form.fields[1].index])
                   menu.option(p_("Messages", "Delete user from conversation"), nil, :del) {
       play_sound("editbox_delete")
@@ -432,7 +429,13 @@ if form.fields[2]!=nil and form.fields[2].pressed?
   end
   begin
     EltenLink::Messages.save_group(elten_link, name: form.fields[0].text, users: users, group_id: (c == nil ? nil : c.user), addusers: addusers)
-  rescue EltenLink::Error
+  rescue EltenLink::Error => error
+    if error.code == "message_groups.cannot_add"
+      form.index = 1
+      alert(p_("Messages", "One or more users cannot be added to this group conversation."))
+      form.focus
+      next
+    end
     alert(_("Error"))
   else
     if c==nil
@@ -916,6 +919,10 @@ def deleteconversation(c)
       }
     end
     selected = @messages[@sel_messages.index]
+    group_message = selected && (@messages_user.start_with?("[") || selected.receiver.start_with?("["))
+    if group_message
+      menu.option(p_("Messages", "Show who has read this message")) { show_read_receipts(selected.id) }
+    end
     if @search_filters && selected
       recipient = selected.receiver == Session.name ? selected.sender : selected.receiver
       menu.option(p_("Messages", "Reply"), nil, "o") {
@@ -987,7 +994,7 @@ rescue EltenLink::Error
 end
         }
 end
-if @messages.size>0 and @sel_messages.index<@messages.size and @messages_user[0..0]!="[" && !selected.receiver.start_with?("[")
+if selected && !group_message
 menu.option(_("Delete")) {
   deletemessage
 }
@@ -1007,6 +1014,18 @@ menu.option(_("Refresh"), nil, "r") {
 load_messages(@messages_user, @messages_subject, @messages_sp)
 }
 end
+  def show_read_receipts(id)
+    rows = EltenLink::Messages.read_receipts(elten_link, id).map do |user, time|
+      [user, time ? format_date(time) : p_("Messages", "Unknown time")]
+    end
+    display_table([p_("Messages", "User"), p_("Messages", "Read at")], rows,
+      header: p_("Messages", "Read receipts"), empty_label: p_("Messages", "No read receipts yet."))
+  rescue EltenLink::Error
+    alert(p_("Messages", "Could not load read receipts."))
+  ensure
+    @form_messages.focus(announce_header: false)
+  end
+
   def show_message(message)
     if @search_filters && unread_search_result?(message)
       begin
@@ -1211,8 +1230,8 @@ def audiolimit
                end
              if (key_pressed?(:key_up) or key_pressed?(:key_down)) and @form.index == 0
                s = selectcontact
-               if s != nil
-                 @form.fields[0].set_text(s)
+               if s != nil && !s.empty?
+                 @form.fields[0].set_text(append_message_recipient(@form.fields[0].text, s))
                  end
                end
                if @form.fields[3].is_a?(OpusRecordButton)
@@ -1369,6 +1388,12 @@ def audiolimit
     Log.warning("Could not verify separate message recipients: #{error.message}")
     alert(p_("Messages", "Elten could not verify the recipients. %{error}") % {error: error.message})
     nil
+  end
+
+  def append_message_recipient(input, user)
+    recipients = input.split(/[,;]/).map { |part| part.strip.sub(/@elten\.me\z/i, "") }.reject(&:empty?).uniq(&:downcase)
+    recipients << user unless recipients.any? { |recipient| recipient.casecmp?(user) }
+    recipients.join(", ")
   end
 
   def send_separate_messages(recipients, subject, text)

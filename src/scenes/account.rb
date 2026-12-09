@@ -121,8 +121,10 @@ def apply_settings
     Session.languages=v if k=="languages"
   end
   EltenLink::Accounts.update_config(elten_link, j)
-rescue EltenLink::Error
-  end
+rescue EltenLink::Error => error
+  alert(error.message)
+  false
+end
 def make_window
   @form=Form.new
   @form.fields[0] = ListBox.new([], header: p_("Account", "Category"))
@@ -297,6 +299,10 @@ def load_privacy
   setting_category(p_("Account", "Privacy"))
   make_setting(p_("Account", "Hide my profile for strangers"), :bool, "publicprofile")
   make_setting(p_("Account", "Prevent banned users from sending me private messages"), :bool, "preventbanned")
+  if currentconfig("messages_group_invitation_policy") != nil
+    make_setting(p_("Account", "Allow these users to add me to group conversations"),
+      [p_("Account", "Users who are not banned"), p_("Account", "Everyone"), p_("Account", "Only my contacts")], "messages_group_invitation_policy")
+  end
   make_setting(p_("Account", "Accept incoming voice calls"), [p_("Account", "Never"), p_("Account", "Only from my friends"), p_("Account", "From all users")], "calls")
   make_setting(p_("Account", "Black list"), :custom, Proc.new{insert_scene(Scene_Account_BlackList.new)})
   end
@@ -359,11 +365,10 @@ def load_notifications_settings
           @form.update
           show_category(@form.fields[0].index) if @category!=@form.fields[0].index
           if @form.fields[-3].pressed?
-            apply_settings
-            speak(_("Saved"))
+            speak(_("Saved")) if apply_settings
           end
                     if @form.fields[-2].pressed? or (key_pressed?(:key_enter) and !@form.fields[@form.index].is_a?(Button) and !(@form.fields[@form.index].is_a?(EditBox) && (@form.fields[@form.index].flags&EditBox::Flags::MultiLine)>0))
-            apply_settings
+            next unless apply_settings
             alert(_("Saved"))
             $scene=Scene_Main.new
           end

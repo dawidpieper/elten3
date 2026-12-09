@@ -3859,6 +3859,7 @@ class Scene_Forum_Thread
   POST_FIELDS = 4
 
   FORUM_SIGNATURE_MODE_KEY = "ForumSignatureMode"
+  FORUM_LIKE_COUNT_SOUND_KEY = "ForumLikeCountSound"
   REPORT_SUGGESTION_RANGE_LIMIT = 4_096
   SIGNATURE_MODE_NONE = "none"
   SIGNATURE_MODE_SOUND = "sound"
@@ -3871,12 +3872,13 @@ class Scene_Forum_Thread
     SIGNATURE_MODE_HIDDEN
   ].freeze
 
-  def initialize(thread, param = nil, cat = 0, query = "", mention = nil, scene=nil, tag=nil)
+  def initialize(thread, param = nil, cat = 0, query = "", mention = nil, scene=nil, tag=nil, show_mention_on_open: false)
     @threadclass=thread
     @param = param
     @cat = cat
     @query = query
     @mention = mention
+    @show_mention_on_open = show_mention_on_open && mention_has_content?(mention)
     @scene=scene
     @tag=tag
     forum_fetch(nil, nil) { EltenLink::Forum.notice_mention(elten_link, mention_id: mention.id) } if mention != nil
@@ -4205,6 +4207,7 @@ loop do
     @closed_thread_reply_button = nil
     return if @posts == nil
     signature_mode = effective_forum_signature_mode
+    like_count_sound = forum_like_count_sound
     for i in 0...@posts.size
       post = @posts[i]
       index = i * POST_FIELDS if index == -1 and @param == -3 and @query.is_a?(Struct_Forum_SearchQuery) and post.post.downcase.include?(@query.phrase.downcase) && @query.phrase_in.include?(:content)
@@ -4219,7 +4222,7 @@ loop do
       label+=" (#{p_("Forum", "Banned")})" if post.banned
       label+=" (#{p_("Forum", "Account archived")})" if post.archived
       post_field = EditBox.new(label, type: flags, text: "", quiet: true)
-      update_post_field(post_field, post, signature_mode, post_index: i)
+      update_post_field(post_field, post, signature_mode, post_index: i, like_count_sound: like_count_sound)
       post_field.audio_url = post.audio_url if post.respond_to?(:audio_url) && post.audio_url.to_s != ""
       @fields.push(post_field, nil, nil, question_display_button(post))
       post_field.add_sound("user_sponsor") if sponsors.key?(post.author)
@@ -4310,6 +4313,10 @@ loop do
     @form.hide(@fields.size-2) if @threadclass.forum.group.preventattachments
     @form.bind_context(p_("Forum", "Forum")) {|menu|context(menu)}
     bind_reply_draft
+    if @show_mention_on_open
+      @show_mention_on_open = false
+      show_mention(@mention)
+    end
     @form.focus
   end
 
@@ -4385,7 +4392,26 @@ loop do
     join_forum_post_segments(segments + footer)
   end
 
-  def update_post_field(field, post, signature_mode=effective_forum_signature_mode, post_index: nil)
+  def forum_like_count_sound
+    mode = LocalConfig[FORUM_LIKE_COUNT_SOUND_KEY, "all", type: :string]
+    return mode if ["all", "liked", "off"].include?(mode)
+
+    "all"
+  end
+
+  def update_post_like_count_sound(field, post, mode)
+    field.remove_sound("signal")
+    if post.likes > 0 && (mode == "all" || (mode == "liked" && post.liked))
+      pitch = 70 + 130.0 * post.likes / (post.likes + 8)
+      field.add_sound("signal", volume: 35, pitch: pitch)
+    end
+  end
+
+  def update_post_field(field, post, signature_mode=effective_forum_signature_mode, post_index: nil,
+                        like_count_sound: forum_like_count_sound)
+    field.remove_sound("listbox_itemliked")
+    field.add_sound("listbox_itemliked") if post.liked
+    update_post_like_count_sound(field, post, like_count_sound)
     segments, footer = forum_post_parts(post, signature_mode, post_index: post_index)
     field.set_text(join_forum_post_segments(segments + footer))
     return field if signature_mode != SIGNATURE_MODE_SOUND
@@ -4472,9 +4498,9 @@ loop do
     mention = @threadclass.mention || @mention
     if mention!=nil
       menu.submenu(p_("Forum", "Received mention")) {|m|
-      m.option(p_("Forum", "Show mention"), nil, "/") {
-      input_text(p_("Forum", "Mention from %{user}")%{:user=>mention.author}, flags: EditBox::Flags::ReadOnly, text: mention.message, escapable: true)
-      }
+      if mention_has_content?(mention)
+        m.option(p_("Forum", "Show mention"), nil, "/") { show_mention(mention) }
+      end
       m.option(p_("Forum", "Reply to the user who mentioned you"), nil, "?") {
       reply_to_mention(mention)
       }
@@ -4609,21 +4635,30 @@ if post.edited && !post.locked
     if @form.index < @posts.size * POST_FIELDS
       if @type!=2
       menu.option(p_("Forum", "Listen to the thread")) {
-        if speech_output_nvda? and @type == 0
-          text = ""
-          for pst in @posts[@form.index / POST_FIELDS..@posts.size]
-            text += pst.author + "\r\n" + pst.post + "\r\n" + pst.date + "\r\n\r\n"
+        separator = LocalConfig["ForumThreadPostSeparator", @type != 0, type: :bool]
+        if @type == 0 && speech_indexes_supported?
+          parts = []
+          @posts.drop(@form.index / POST_FIELDS).each do |post|
+            if separator && !parts.empty?
+              parts << EltenAPI::SpeechCommands::SoundCommand.new("signal", immediate: false)
+            end
+            parts << "#{post.author}\r\n#{post.post}\r\n#{post.date}\r\n\r\n"
           end
-          speak(text)
+          speak(EltenAPI::SpeechSequence.new(parts), limit: 0)
         else
           cur = @form.index / POST_FIELDS - 1
+          started = false
           while cur < @posts.size
             loop_update
             if speech_actived == false and !(speech_output.pause_supported? && speech_output.paused?)
               cur += 1
-              play_sound("signal")
+              break if cur >= @posts.size
+              parts = []
+              parts << EltenAPI::SpeechCommands::SoundCommand.new("signal") if separator && started
+              started = true
               pst = @posts[cur]
-              speak("#{(cur + 1).to_s}: " + pst.author + ":\r\n" + pst.post) if pst != nil
+              parts << "#{(cur + 1).to_s}: " + pst.author + ":\r\n" + pst.post
+              speak(EltenAPI::SpeechSequence.new(parts), limit: 0)
             end
             if (key_pressed?(:key_right) and !key_held?(0x10))
               speech_stop
@@ -4686,6 +4721,30 @@ if post.edited && !post.locked
         end
       end
     }
+    menu.submenu(p_("Forum", "Like count sound")) do |m|
+      current_mode = forum_like_count_sound
+      {
+        "all" => p_("Forum", "All posts"),
+        "liked" => p_("Forum", "Posts I have liked"),
+        "off" => p_("Forum", "Off")
+      }.each do |mode, label|
+        label = p_("Forum", "%{option} (selected)") % {option: label} if mode == current_mode
+        m.option(label) do
+          LocalConfig[FORUM_LIKE_COUNT_SOUND_KEY] = mode
+          @posts.each_with_index do |post, index|
+            update_post_like_count_sound(@form.fields[index * POST_FIELDS], post, mode)
+          end
+        end
+      end
+    end
+    if @type != 2
+      menu.option(p_("Forum", "Sound between posts during thread playback")) do
+        enabled = LocalConfig["ForumThreadPostSeparator", @type != 0, type: :bool]
+        choice = selector([_("No"), _("Yes")], header: p_("Forum", "Sound between posts during thread playback"),
+          start_index: enabled ? 1 : 0, cancel_index: -1)
+        LocalConfig["ForumThreadPostSeparator"] = choice == 1 if choice >= 0
+      end
+    end
     menu.option(p_("Forum", "Signature notifications")) {
       current_mode = forum_signature_mode
       selected = selector(
@@ -4877,6 +4936,17 @@ if post.edited && !post.locked
       alert(p_("Forum", "The post has been repositioned."))
       main
     end
+  end
+
+  def mention_has_content?(mention)
+    mention&.message.to_s.match?(/[^[:space:]]/)
+  end
+
+  def show_mention(mention)
+    return unless mention_has_content?(mention)
+
+    input_text(p_("Forum", "Mention from %{user}") % {user: mention.author},
+      flags: EditBox::Flags::ReadOnly, text: mention.message, escapable: true)
   end
 
   def reply_to_mention(mention, select_type=false)

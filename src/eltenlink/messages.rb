@@ -165,6 +165,16 @@ module EltenLink
         client.api_data("PATCH", "/api/v1/messages/#{id.to_i}", { "read" => 1 })
       end
 
+      def read_receipts(client, id)
+        receipts = client.api_data("GET", "/api/v1/messages/#{id.to_i}/read-receipts")["receipts"]
+        raise Error, "Missing message read receipts" unless receipts.is_a?(Array)
+
+        receipts.map do |row|
+          time = row["time"].to_i
+          [utf8(row["user"]), time.positive? ? Time.at(time) : nil]
+        end
+      end
+
       def mark_all_read(client, user: nil)
         params = {}
         params["user"] = user if user != nil
