@@ -211,7 +211,6 @@ end
 
   def self.setup_ogg_symbols
     return if $ogg_stream_init != nil
-    $vorbisrecordproc ||= EltenRubyFunction.new { |_handle, _buffer, _size, _user| 0 }
     begin
       ogg=EltenRuntimePaths.dlopen("ogg")
       $ogg_stream_init=Fiddle::Function.new(ogg["ogg_stream_init"], [Fiddle::TYPE_VOIDP, Fiddle::TYPE_INT], Fiddle::TYPE_INT)

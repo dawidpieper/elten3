@@ -185,6 +185,7 @@ src/eapi/common/premium.rb
 src/eapi/common/platform.rb
 src/eapi/common/activity.rb
 src/eapi/common/feed.rb
+src/eapi/feed_conversations.rb
 src/eapi/common/soundthemes.rb
 src/eapi/common/voice.rb
 src/eapi/common/url.rb

@@ -1063,6 +1063,8 @@ module NotificationGroups
       end
     when "groupinvitation"
       Proc.new { insert_scene(Scene_Forum.new(nil, nil, 4), true) }
+    when "grouprole"
+      Proc.new { insert_scene(Scene_Forum.new(nil, nil, 5), true, return_to_main: true) }
     when "app"
       return nil if group == nil || group.program_class == nil || group.app_notification == nil
       return nil if group.presentation == nil || group.presentation.action == nil

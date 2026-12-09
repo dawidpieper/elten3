@@ -64,7 +64,7 @@ module EltenLink
   ForumUserPost = Struct.new(:post_id, :thread_id, :text, :transcription, :audio_url, :date, :format, :meta, keyword_init: true)
   ForumUserPostsPage = Struct.new(:posts, :more, :next_before, keyword_init: true)
   ForumThreadStats = Struct.new(:followers, :mentions, :authors, :readers, :readers_below_half, :readers_above_90, :readers_all, keyword_init: true)
-  ForumSearchResult = Struct.new(:thread, :count, keyword_init: true)
+  ForumSearchResult = Struct.new(:thread, :count, :last_match_date, keyword_init: true)
   ForumMember = Struct.new(:user, :role, :inherit, :totime, keyword_init: true)
   ForumTag = Struct.new(:id, :label, :taglist, keyword_init: true)
   ForumGroupSize = Struct.new(:audio, :attachments, :text, keyword_init: true) do
@@ -311,7 +311,9 @@ module EltenLink
           "type" => type,
           "transcriptions" => truth_param(transcriptions)
         ))
-        data["results"].to_a.map { |row| ForumSearchResult.new(thread: row["thread"].to_i, count: row["count"].to_i) }
+        data["results"].to_a.map do |row|
+          ForumSearchResult.new(thread: row["thread"].to_i, count: row["count"].to_i, last_match_date: row["last_match_date"]&.to_i)
+        end
       end
 
       def popular_threads(client)
@@ -948,6 +950,7 @@ module EltenLink
           group.description = row["description"].to_s
           group.lang = row["lang"].to_s
           group.recommended = truthy?(row["recommended"])
+          group.members_can_invite = truthy?(row["members_can_invite"])
           group.open = truthy?(row["open"])
           group.public = truthy?(row["public"])
           group.role = row["role"].to_i
