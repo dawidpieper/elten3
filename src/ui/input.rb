@@ -37,65 +37,61 @@ module EltenAPI
     private
 # User interface related functions
     def play_sound(voice, volume: 100, pitch: 100, pan: 50, ignore_soundtheme: false)
-                              if Configuration.soundthemeactivation == true or FileTest.exists?(voice) or ignore_soundtheme==true
-                          b=nil
-                        if volume >= 0
-                          volume = (volume.to_f * Configuration.volume.to_f / 100.0)
-                        volume = 100 if volume > 100
-                          volume = 1 if volume < 1
-                                                volume = volume.to_i
-                                              else
-                                                volume = volume * -1
-                                                volume = 100 if volume > 100
-                                              end
-                                                sound=nil
-                                                sound=getsound(voice)
-                                                if sound!=nil || FileTest.exists?(voice)
-stream=nil
-if sound!=nil
-                                                  stream=Bass.create_file_stream_from_memory(sound, Bass::BASS_STREAM_AUTOFREE)
-                                                else
-                                                  stream=Bass.create_file_stream_from_path(voice, 0, Bass::BASS_STREAM_AUTOFREE)
-                                                  end
-if stream.to_i == 0
-  Log.error("Cannot play sound #{voice.inspect}: #{Bass.error_name}")
-  return
-end
-Bass::BASS_ChannelSetAttribute.call(stream, 2, volume.to_f/100.0*0.5)
-if pitch != 100
-  f = [0].pack("f")
-  Bass::BASS_ChannelGetAttribute.call(stream, 1, f)
-  frq = f.unpack("f").first
-  freq = frq * pitch / 100.0
-  Bass::BASS_ChannelSetAttribute.call(stream, 1, freq.to_f)
-  end
-if Configuration.usepan==true
-  Bass::BASS_ChannelSetAttribute.call(stream, 3, pan.to_f/50.0-1.0)
-                                                  end
-                                                                                                                                                                                                      Bass.play_stream(stream, 0)
-                        end
-                        end
-                      end
+      return unless Configuration.soundthemeactivation == true || FileTest.exist?(voice) || ignore_soundtheme == true
 
-                        def play_file(file, volume: 100, pitch: 100, pan: 50)
-if FileTest.exists?(file)
-stream=Bass.create_file_stream_from_path(file, 0, 256|Bass::BASS_STREAM_AUTOFREE)
-if stream.to_i == 0
-  Log.error("Cannot play file #{file.inspect}: #{Bass.error_name}")
-  return
-end
-if pitch!=100
-f=[0].pack("f")
-Bass::BASS_ChannelGetAttribute.call(stream, 1, f)
-frq=f.unpack("f").first
-freq = frq*pitch/100.0
-Bass::BASS_ChannelSetAttribute.call(stream, 1, freq.to_f)
-end
-Bass::BASS_ChannelSetAttribute.call(stream, 2, volume.to_f/100.0)
-  Bass::BASS_ChannelSetAttribute.call(stream, 3, pan.to_f/50.0-1.0)
-                                                                                                                                                                                                      Bass::BASS_ChannelPlay.call(stream, 0)
-                        end
-                      end
+      if volume >= 0
+        volume = volume.to_f * Configuration.volume.to_f / 100.0
+        volume = 100 if volume > 100
+        volume = 1 if volume < 1
+        volume = volume.to_i
+      else
+        volume *= -1
+        volume = 100 if volume > 100
+      end
+
+      sound = getsound(voice)
+      if sound != nil
+        stream = Bass.create_file_stream_from_memory(sound, Bass::BASS_STREAM_AUTOFREE)
+      elsif FileTest.exist?(voice)
+        stream = Bass.create_file_stream_from_path(voice, 0, Bass::BASS_STREAM_AUTOFREE)
+      else
+        return
+      end
+      if stream.to_i == 0
+        Log.error("Cannot play sound #{voice.inspect}: #{Bass.error_name}")
+        return
+      end
+
+      Bass.play_autofree_stream(stream) do |channel|
+        Bass::BASS_ChannelSetAttribute.call(channel, 2, volume.to_f / 100.0 * 0.5)
+        if pitch != 100
+          frequency = [0].pack("f")
+          Bass::BASS_ChannelGetAttribute.call(channel, 1, frequency)
+          Bass::BASS_ChannelSetAttribute.call(channel, 1, frequency.unpack1("f") * pitch / 100.0)
+        end
+        Bass::BASS_ChannelSetAttribute.call(channel, 3, pan.to_f / 50.0 - 1.0) if Configuration.usepan == true
+      end
+    end
+
+    def play_file(file, volume: 100, pitch: 100, pan: 50)
+      return unless FileTest.exist?(file)
+
+      stream = Bass.create_file_stream_from_path(file, 0, 256 | Bass::BASS_STREAM_AUTOFREE)
+      if stream.to_i == 0
+        Log.error("Cannot play file #{file.inspect}: #{Bass.error_name}")
+        return
+      end
+
+      Bass.play_autofree_stream(stream) do |channel|
+        if pitch != 100
+          frequency = [0].pack("f")
+          Bass::BASS_ChannelGetAttribute.call(channel, 1, frequency)
+          Bass::BASS_ChannelSetAttribute.call(channel, 1, frequency.unpack1("f") * pitch / 100.0)
+        end
+        Bass::BASS_ChannelSetAttribute.call(channel, 2, volume.to_f / 100.0)
+        Bass::BASS_ChannelSetAttribute.call(channel, 3, pan.to_f / 50.0 - 1.0)
+      end
+    end
 
                       def call_sound_start(ringtone)
                         call_sound_stop

@@ -1063,6 +1063,8 @@ module NotificationGroups
       end
     when "groupinvitation"
       Proc.new { insert_scene(Scene_Forum.new(nil, nil, 4), true) }
+    when "grouprole"
+      Proc.new { insert_scene(Scene_Forum.new(nil, nil, 5), true, return_to_main: true) }
     when "app"
       return nil if group == nil || group.program_class == nil || group.app_notification == nil
       return nil if group.presentation == nil || group.presentation.action == nil
@@ -1128,7 +1130,8 @@ module NotificationGroups
       post_id = payload["postid"].to_i
       query = ["followedthread", "followedforumpost"].include?(cat.to_s) ? :first_unread : (post_id > 0 ? post_id : "")
       mention = forum_mention_from_payload(payload) if cat.to_s == "mention" && post_id > 0
-      insert_scene(Scene_Forum_Thread.new(thread_id, -13, 0, query, mention, Scene_Main.new), true, return_to_main: true)
+      scene = Scene_Forum_Thread.new(thread_id, -13, 0, query, mention, Scene_Main.new, show_mention_on_open: !mention.nil?)
+      insert_scene(scene, true, return_to_main: true)
     else
       insert_scene(Scene_Forum.new, true, return_to_main: true)
     end

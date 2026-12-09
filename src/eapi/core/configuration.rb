@@ -52,7 +52,7 @@ module EltenAPI
       normalized
     end
 
-    def load_configuration(interactive: true)
+    def load_configuration(interactive: true, apply: false)
         Log.info("Loading configuration")
         migrate_configuration
         LocalConfig.load
@@ -69,6 +69,7 @@ module EltenAPI
   Configuration.iimodifiers = load_configuration_choice("InvisibleInterface", "IIModifiers", [:automatic, :alt_ctrl_windows, :alt_shift_windows, :alt_ctrl_shift, :alt_ctrl, :alt_shift], :automatic)
   Configuration.iicards = load_configuration_list("InvisibleInterface", "Cards", [:messages, :feed, :conference], [:messages, :feed, :conference])
   Configuration.iireadmessagesubjects = load_configuration_boolean("InvisibleInterface", "ReadMessageSubjects", false)
+  Configuration.iienabled = load_configuration_boolean("InvisibleInterface", "Enabled", true)
   Configuration.roundupforms = load_configuration_boolean("Interface", "RoundUpForms", false)
   Configuration.usepan = load_configuration_boolean("Interface", "UsePan", true)
   Configuration.soundcard = readconfig("SoundCard", "SoundCard", "")
@@ -147,6 +148,7 @@ if $rvc==nil
                 end
                 Configuration.enablebraille = load_configuration_boolean("Interface", "EnableBraille", false)
                 Configuration.usevoicedictionary = load_configuration_boolean("Voice", "UseVoiceDictionary", true)
+                voice_changes = SpeechOutput.list.filter_map(&:load_settings)
           Configuration.language = readconfig("Interface", "Language", "")
           if Configuration.language.include?("_")
             Configuration.language.gsub!("_","-")
@@ -208,6 +210,7 @@ use_soundtheme(stheme)
                             SpeechOutput.apply_current_settings if defined?(SpeechOutput)
                           end
       configure_activity_reporting if interactive
+      voice_changes.each(&:call) if apply
     end
 
     def configure_activity_reporting

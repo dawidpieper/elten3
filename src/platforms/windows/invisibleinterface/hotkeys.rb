@@ -25,11 +25,15 @@ module EltenAPI
       WPARAM_OFFSET = Fiddle::SIZEOF_VOIDP == 8 ? 16 : 8
       PTR = Fiddle::SIZEOF_VOIDP == 8 ? Fiddle::TYPE_LONG_LONG : Fiddle::TYPE_INT
 
+      @thread_state_mutex = Mutex.new
+
       class << self
         def configure(modifiers, queue)
           modifiers = modifiers.to_i
-          return true if @thread != nil && @thread.alive? && @modifiers == modifiers
-          stop
+          return true if running? && !@stopping && @modifiers == modifiers && @queue.equal?(queue)
+          stop unless @stopping
+          return false if running?
+          @stopping = false
           @modifiers = modifiers
           @queue = queue
           @thread = Thread.new { run(modifiers, queue) }
@@ -42,23 +46,27 @@ module EltenAPI
         end
 
         def stop
-          @stopping = true
-          post_quit
-          @thread.join(0.5) if @thread != nil && @thread.alive?
+          @thread_state_mutex.synchronize do
+            @stopping = true
+            post_quit
+          end
+          @thread.join(0.5) if running?
         rescue Exception
         ensure
-          @thread = nil if @thread != nil && !@thread.alive?
-          @thread_id = nil if @thread == nil
-          @stopping = false
+          @thread = nil unless running?
         end
 
         private
 
         def run(modifiers, queue)
           ensure_api
-          @thread_id = @get_current_thread_id.call
           ensure_message_queue
+          @thread_state_mutex.synchronize do
+            return if @stopping
+            @thread_id = @get_current_thread_id.call
+          end
           selected = register_configured(modifiers, queue)
+          return if @stopping
           Log.info("Invisible Interface hotkeys registered: modifiers=#{selected}")
           queue << [:hotkey_modifiers_selected, selected] if modifiers.to_i == 0 && selected.to_i != 0
           message_loop(queue)
@@ -66,12 +74,14 @@ module EltenAPI
           queue << [:hotkey_error, e]
         ensure
           unregister_all
+          @thread_state_mutex.synchronize { @thread_id = nil }
         end
 
         def register_configured(modifiers, queue)
           if modifiers.to_i == 0
             AUTO_MODIFIERS.each do |candidate|
               errors = register_all(candidate)
+              return if @stopping
               return candidate if errors == 0
             end
             errors = register_all(AUTO_MODIFIERS.last)
@@ -89,6 +99,7 @@ module EltenAPI
           @registered = []
           errors = 0
           KEY_CODES.each do |key|
+            break if @stopping
             id = KEY_ID_BASE + key
             if @register_hotkey.call(0, id, modifiers.to_i, key) == 0
               errors += 1
@@ -123,7 +134,6 @@ module EltenAPI
 
         def post_quit
           return if @thread_id == nil
-          ensure_api
           @post_thread_message.call(@thread_id, WM_QUIT, 0, 0)
         rescue Exception
         end
