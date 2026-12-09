@@ -9,7 +9,7 @@ msgstr ""
 "Project-Id-Version: Elten 3.0\n"
 "Report-Msgid-Bugs-To: dawidpieper@o2.pl\n"
 "POT-Creation-Date: 2026-11-27 17:58+0100\n"
-"PO-Revision-Date: 2026-12-06 23:12+0100\n"
+"PO-Revision-Date: 2026-12-09 02:27+0100\n"
 "Last-Translator: László Bonta <bonta1hu@gmail.com>\n"
 "Language-Team: \n"
 "Language: hu_HU\n"
@@ -550,7 +550,7 @@ msgstr "Csengőhang eltávolítva"
 #: src/eapi/common/user_menu.rb:139
 msgctxt "EAPI_Common"
 msgid "Select ringtone for user %{user}"
-msgstr "Válasszon csengőhangot %{user} felhasználó számára"
+msgstr "Válasszon csengőhangot %{user} felhasználónak"
 
 #: src/eapi/common/user_menu.rb:146
 msgctxt "EAPI_Common"
@@ -1079,15 +1079,15 @@ msgstr[1] "Ismeri %{count} felhasználó"
 msgctxt "EAPI_Common_female"
 msgid "Known by %{count} user"
 msgid_plural "Known by %{count} users"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "Ismeri %{count} felhasználó"
+msgstr[1] "Ismeri %{count} felhasználó"
 
 #: src/eapi/eltensrv/profiles.rb:79
 msgctxt "EAPI_Common_male"
 msgid "Known by %{count} user"
 msgid_plural "Known by %{count} users"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "Ismeri %{count} felhasználó"
+msgstr[1] "Ismeri %{count} felhasználó"
 
 #: src/eapi/eltensrv/profiles.rb:82
 msgctxt "EAPI_Common"
@@ -1122,7 +1122,7 @@ msgstr "Szponzor"
 #: src/eapi/eltensrv/users.rb:99
 msgctxt "EAPI_EltenSRV"
 msgid "Select a user"
-msgstr ""
+msgstr "Válasszon felhasználót"
 
 #: src/eapi/external.rb:61
 msgctxt "EAPI_External"
@@ -1332,7 +1332,7 @@ msgstr "Egyéni fordítási &fájl betöltése"
 #: src/eapi/mainmenu.rb:119
 msgctxt "MainMenu"
 msgid "Select a translation file"
-msgstr "Válasszon egy fordítási fájlt"
+msgstr "Válasszon fordítási fájlt"
 
 #: src/eapi/mainmenu.rb:122
 msgctxt "MainMenu"
@@ -1532,7 +1532,7 @@ msgstr "Követett fórumok"
 #: src/eapi/notificationgroups.rb:607
 msgctxt "Notifications"
 msgid "Forum mentions"
-msgstr ""
+msgstr "Fórumemlítések"
 
 #: src/eapi/notificationgroups.rb:609
 msgctxt "Notifications"
@@ -1560,15 +1560,11 @@ msgid "Birthdays"
 msgstr "Születésnapok"
 
 #: src/eapi/notificationgroups.rb:619
-#| msgctxt "Calendar"
-#| msgid "Calendar name"
 msgctxt "Notifications"
 msgid "Calendar reminders"
 msgstr "Naptáremlékeztetők"
 
 #: src/eapi/notificationgroups.rb:621
-#| msgctxt "Tasks"
-#| msgid "Task details"
 msgctxt "Notifications"
 msgid "Task reminders"
 msgstr "Feladatemlékeztetők"
@@ -1596,7 +1592,7 @@ msgstr "Blogkövetők"
 #: src/eapi/notificationgroups.rb:631
 msgctxt "Notifications"
 msgid "Blog mentions"
-msgstr ""
+msgstr "Blogemlítések"
 
 #: src/eapi/notificationgroups.rb:633
 msgctxt "Notifications"
@@ -1604,8 +1600,6 @@ msgid "Group invitations"
 msgstr "Csoportmeghívók"
 
 #: src/eapi/notificationgroups.rb:635
-#| msgctxt "Forum"
-#| msgid "Group type"
 msgctxt "Notifications"
 msgid "Group roles"
 msgstr ""
@@ -1790,17 +1784,17 @@ msgstr ""
 #: src/eapi/notificationgroups.rb:818
 msgctxt "Notifications"
 msgid "%{title}: %{comment}"
-msgstr ""
+msgstr "%{title}: %{comment}"
 
 #: src/eapi/notificationgroups.rb:828
 msgctxt "Notifications"
 msgid "%{moderator} rejected your report in %{thread}"
-msgstr ""
+msgstr "%{moderator} elutasította a bejelentését a(z) %{thread} szálban"
 
 #: src/eapi/notificationgroups.rb:828
 msgctxt "Notifications"
 msgid "%{moderator} accepted your report in %{thread}"
-msgstr ""
+msgstr "%{moderator} elfogadta a bejelentését a %{thread} szálban"
 
 #: src/eapi/notificationgroups.rb:830
 msgctxt "Notifications"
@@ -2527,9 +2521,6 @@ msgid "No"
 msgstr "Nem"
 
 #: src/eapi/task_timer.rb:189
-#| msgctxt "Calendar"
-#| msgid "%{count} event"
-#| msgid_plural "%{count} events"
 msgctxt "EAPI_TaskTimer"
 msgid "%{count} minute"
 msgid_plural "%{count} minutes"
@@ -2537,9 +2528,6 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: src/eapi/task_timer.rb:192
-#| msgctxt "Calendar"
-#| msgid "%{count} event"
-#| msgid_plural "%{count} events"
 msgctxt "EAPI_TaskTimer"
 msgid "%{count} second"
 msgid_plural "%{count} seconds"
@@ -2907,7 +2895,7 @@ msgstr "Kategória"
 #: src/scenes/account.rb:136 src/scenes/calendar.rb:243 src/scenes/tasks.rb:20
 msgctxt "Account"
 msgid "Show in what's new"
-msgstr ""
+msgstr "Újdonságok megjelenítése"
 
 #: src/scenes/account.rb:137 src/scenes/calendar.rb:243 src/scenes/tasks.rb:20
 msgctxt "Account"
@@ -3110,7 +3098,7 @@ msgstr "Üzenetek"
 #: src/scenes/account.rb:311
 msgctxt "Account"
 msgid "Posts in followed threads"
-msgstr ""
+msgstr "Bejegyzések a követett szálakban"
 
 #: src/scenes/account.rb:311
 msgctxt "Account"
@@ -3145,7 +3133,7 @@ msgstr ""
 #: src/scenes/account.rb:311
 msgctxt "Account"
 msgid "Mentions"
-msgstr ""
+msgstr "Említések"
 
 #: src/scenes/account.rb:311
 msgctxt "Account"
@@ -3160,7 +3148,7 @@ msgstr "Blogkövetők"
 #: src/scenes/account.rb:311
 msgctxt "Account"
 msgid "Blog mentions"
-msgstr ""
+msgstr "Blogemlítések"
 
 #: src/scenes/account.rb:311
 msgctxt "Account"
@@ -3350,7 +3338,7 @@ msgstr ""
 #: src/scenes/account.rb:491
 msgctxt "Account"
 msgid "Log out all sessions"
-msgstr ""
+msgstr "Kijelentkezés az összes munkamenetből"
 
 #: src/scenes/account.rb:494 src/scenes/account.rb:610 src/scenes/blog.rb:1366
 #: src/scenes/calendar.rb:659 src/scenes/calendar.rb:949
@@ -3409,7 +3397,7 @@ msgstr ""
 #: src/scenes/account.rb:581
 msgctxt "Account"
 msgid "This user is already on your black list."
-msgstr ""
+msgstr "Ez a felhasználó már a feketelistáján van."
 
 #: src/scenes/account.rb:583
 msgctxt "Account"
@@ -3544,12 +3532,12 @@ msgstr ""
 #: src/scenes/account.rb:714
 msgctxt "AccountStatistics"
 msgid "Mentions on the feed"
-msgstr ""
+msgstr "Említések a hírfolyamban"
 
 #: src/scenes/account.rb:715
 msgctxt "AccountStatistics"
 msgid "Forum mentions sent"
-msgstr ""
+msgstr "Fórumemlítések elküldve"
 
 #: src/scenes/account.rb:716
 msgctxt "AccountStatistics"
@@ -3695,7 +3683,7 @@ msgstr "Folytatás"
 #: src/scenes/account.rb:995
 msgctxt "Account"
 msgid "Are you sure you want to archive this account?"
-msgstr ""
+msgstr "Biztosan archiválni szeretné ezt a fiókot?"
 
 #: src/scenes/account.rb:1003
 msgctxt "Account"
@@ -4053,7 +4041,7 @@ msgstr "Feloldva."
 #: src/scenes/blog.rb:36
 msgctxt "Blog"
 msgid "Managed blogs"
-msgstr ""
+msgstr "Kezelt blogok"
 
 #: src/scenes/blog.rb:36
 msgctxt "Blog"
@@ -4063,7 +4051,7 @@ msgstr "Nemrég frissített blogok"
 #: src/scenes/blog.rb:36
 msgctxt "Blog"
 msgid "Frequently updated blogs"
-msgstr ""
+msgstr "Gyakran frissített blogok"
 
 #: src/scenes/blog.rb:36
 msgctxt "Blog"
@@ -4088,7 +4076,7 @@ msgstr ""
 #: src/scenes/blog.rb:36
 msgctxt "Blog"
 msgid "Followed blog posts"
-msgstr ""
+msgstr "Követett blogbejegyzések"
 
 #: src/scenes/blog.rb:36
 msgctxt "Blog"
@@ -4098,7 +4086,7 @@ msgstr ""
 #: src/scenes/blog.rb:36
 msgctxt "Blog"
 msgid "Blogs library"
-msgstr ""
+msgstr "Blogok könyvtára"
 
 #: src/scenes/blog.rb:36 src/scenes/blog.rb:714
 msgctxt "Blog"
@@ -4153,7 +4141,7 @@ msgstr "A kategória törölve"
 #: src/scenes/blog.rb:210 src/scenes/blog.rb:469
 msgctxt "Blog"
 msgid "Select"
-msgstr ""
+msgstr "Kiválasztás"
 
 #: src/scenes/blog.rb:214
 msgctxt "Blog"
@@ -4723,12 +4711,12 @@ msgstr ""
 #: src/scenes/blog.rb:1388
 msgctxt "Blog"
 msgid "First name"
-msgstr ""
+msgstr "Keresztnév"
 
 #: src/scenes/blog.rb:1389
 msgctxt "Blog"
 msgid "Last name"
-msgstr ""
+msgstr "Vezetéknév"
 
 #: src/scenes/blog.rb:1390
 msgctxt "Blog"
@@ -4738,7 +4726,7 @@ msgstr "Becenév"
 #: src/scenes/blog.rb:1391
 msgctxt "Blog"
 msgid "Display name"
-msgstr ""
+msgstr "Megjelenített név"
 
 #: src/scenes/blog.rb:1392
 msgctxt "Blog"
@@ -4818,7 +4806,7 @@ msgstr "Kategória"
 #: src/scenes/blog.rb:1707
 msgctxt "Blog"
 msgid "General"
-msgstr ""
+msgstr "Általános"
 
 #: src/scenes/blog.rb:1708
 msgctxt "Blog"
@@ -5730,8 +5718,6 @@ msgid "%{time} occurs twice in this time zone. Choose which occurrence to use."
 msgstr ""
 
 #: src/scenes/calendar.rb:244
-#| msgctxt "Conference"
-#| msgid "Delete channel"
 msgctxt "Calendar"
 msgid "Delivery channels"
 msgstr "Kézbesítési csatornák"
@@ -5743,8 +5729,6 @@ msgstr "Globális"
 
 #: src/scenes/calendar.rb:247 src/scenes/calendar.rb:654
 #: src/scenes/calendar.rb:939
-#| msgctxt "Settings"
-#| msgid "Notification sorting"
 msgctxt "Calendar"
 msgid "Notification settings"
 msgstr "Értesítési beállítások"
@@ -6550,7 +6534,7 @@ msgstr ""
 #: src/scenes/conference.rb:397 src/ui/calls.rb:86
 msgctxt "EAPI_UI"
 msgid "You cannot call this user"
-msgstr ""
+msgstr "Nem tudja felhívni ezt a felhasználót"
 
 #: src/scenes/conference.rb:402 src/scenes/forum.rb:442
 msgctxt "EAPI_Speech"
@@ -7784,6 +7768,8 @@ msgstr "Új névjegy"
 msgctxt "Contacts"
 msgid "Enter the name of the user you want to add to your contact list."
 msgstr ""
+"Adja meg annak a felhasználónak a nevét, akit szeretne hozzáadni a "
+"névjegyzékéhez."
 
 #: src/scenes/contacts.rb:128
 msgctxt "Contacts"
@@ -7805,6 +7791,8 @@ msgctxt "Contacts"
 msgid ""
 "Enter the username of the person you want to remove from your contact list."
 msgstr ""
+"Adja meg annak a felhasználónevét vagy azt a személyt, akit szeretne "
+"eltávolítani a névjegyzékéből."
 
 #: src/scenes/contacts.rb:166
 msgctxt "Contacts"
@@ -7864,7 +7852,7 @@ msgstr "Bezárás"
 #: src/scenes/faq.rb:14
 msgctxt "FAQ"
 msgid "Frequently asked questions"
-msgstr ""
+msgstr "Gyakran ismétlődő kérdések"
 
 #: src/scenes/feedviewer.rb:48 src/scenes/main.rb:851
 msgctxt "EAPI_Speech"
@@ -8266,8 +8254,6 @@ msgid "Recommended groups"
 msgstr "Ajánlott csoportok"
 
 #: src/scenes/forum.rb:562
-#| msgctxt "Forum"
-#| msgid "New group"
 msgctxt "Forum"
 msgid "Open groups"
 msgstr "Csoportok megnyitása"
@@ -8278,8 +8264,6 @@ msgid "Group invitations"
 msgstr "Csoportmeghívók"
 
 #: src/scenes/forum.rb:564
-#| msgctxt "Forum"
-#| msgid "Create group"
 msgctxt "Forum"
 msgid "Moderated groups"
 msgstr "Moderált csoportok"
@@ -8421,7 +8405,7 @@ msgstr "Olvasatlan"
 #: src/scenes/forum.rb:831 src/scenes/forum.rb:1853
 msgctxt "Forum"
 msgid "Administrator"
-msgstr "Rendszergazda"
+msgstr "Adminisztrátor"
 
 #: src/scenes/forum.rb:822
 msgctxt "Forum"
@@ -9593,8 +9577,6 @@ msgid "No tag value"
 msgstr ""
 
 #: src/scenes/forum.rb:2390
-#| msgctxt "EAPI_Form"
-#| msgid "This file cannot be played."
 msgctxt "Forum"
 msgid "Thread name cannot be empty."
 msgstr "A szál neve nem lehet üres."
@@ -9762,22 +9744,16 @@ msgid "New posts in followed threads"
 msgstr "Új bejegyzések a követett szálakban"
 
 #: src/scenes/forum.rb:2617
-#| msgctxt "Polls"
-#| msgid "Show results"
 msgctxt "Forum"
 msgid "Search results"
 msgstr "Keresési eredmények"
 
 #: src/scenes/forum.rb:2618
-#| msgctxt "Notifications"
-#| msgid "Followed forums"
 msgctxt "Forum"
 msgid "New threads on followed forums"
 msgstr "Új szálak a követett fórumokban"
 
 #: src/scenes/forum.rb:2619
-#| msgctxt "Notifications"
-#| msgid "Followed forums"
 msgctxt "Forum"
 msgid "New posts on followed forums"
 msgstr "Új bejegyzések a követett fórumokban"
@@ -9882,7 +9858,7 @@ msgstr "Követők: %{count_followers}"
 #: src/scenes/forum.rb:2977
 msgctxt "Forum"
 msgid "All mentions: %{count_mentions}"
-msgstr ""
+msgstr "Összes említés: %{count_mentions}"
 
 #: src/scenes/forum.rb:2978
 msgctxt "Forum"
@@ -10088,7 +10064,7 @@ msgstr ""
 #: src/scenes/forum.rb:3365 src/scenes/forum.rb:4097 src/scenes/forum.rb:5119
 msgctxt "Forum"
 msgid "Use Markdown in this post"
-msgstr "Használjon Markdown-t ebben a bejegyzésben"
+msgstr "Markdown használata ebben a bejegyzésben"
 
 #: src/scenes/forum.rb:3365
 msgctxt "Forum"
@@ -10151,7 +10127,7 @@ msgstr ""
 #: src/scenes/forum.rb:3527 src/scenes/forum.rb:3825 src/scenes/forum.rb:5128
 msgctxt "Forum"
 msgid "Select file to attach"
-msgstr ""
+msgstr "Válasszon fájlt a csatoláshoz"
 
 #: src/scenes/forum.rb:3530 src/scenes/forum.rb:3828
 msgctxt "Forum"
@@ -10344,7 +10320,7 @@ msgstr ""
 #: src/scenes/forum.rb:4303
 msgctxt "Forum"
 msgid "Show mention"
-msgstr ""
+msgstr "Említés megjelenítése"
 
 #: src/scenes/forum.rb:4304
 msgctxt "Forum"
@@ -10439,7 +10415,7 @@ msgstr "Ugrás a bejegyzéshez"
 #: src/scenes/forum.rb:4406 src/scenes/forum.rb:4432
 msgctxt "Forum"
 msgid "Select post"
-msgstr ""
+msgstr "Válasszon bejegyzést"
 
 #: src/scenes/forum.rb:4409
 msgctxt "Forum"
@@ -10524,7 +10500,7 @@ msgstr "Privát üzenet"
 #: src/scenes/forum.rb:4691 src/scenes/forum.rb:4899
 msgctxt "Forum"
 msgid "Mention"
-msgstr ""
+msgstr "Említés"
 
 #: src/scenes/forum.rb:4700 src/scenes/forum.rb:4898
 msgctxt "Forum"
@@ -10566,7 +10542,7 @@ msgstr ""
 #: src/scenes/forum.rb:4764 src/scenes/forum.rb:5751
 msgctxt "Forum"
 msgid "No posts selected"
-msgstr ""
+msgstr "Nincsenek bejegyzések kiválasztva"
 
 #: src/scenes/forum.rb:4771
 msgctxt "Forum"
@@ -10636,7 +10612,7 @@ msgstr ""
 #: src/scenes/forum.rb:4893
 msgctxt "Forum"
 msgid "Nobody added you to their contact list."
-msgstr ""
+msgstr "Senki sem adta hozzá a névjegyzékéhez."
 
 #: src/scenes/forum.rb:4897
 msgctxt "Forum"
@@ -10695,7 +10671,7 @@ msgstr "A bejegyzés tartalma nem lehet üres."
 #: src/scenes/forum.rb:5027
 msgctxt "Forum"
 msgid "Too many posts selected."
-msgstr ""
+msgstr "Túl sok bejegyzés van kiválasztva."
 
 #: src/scenes/forum.rb:5053
 msgctxt "Forum"
@@ -11855,7 +11831,7 @@ msgstr ""
 #: src/scenes/login.rb:359
 msgctxt "Login"
 msgid "The PIN cannot be empty. Please try again."
-msgstr ""
+msgstr "A PIN nem lehet üres. Kérjük, próbálja meg újra."
 
 #: src/scenes/login.rb:362
 msgctxt "Login"
@@ -11927,7 +11903,7 @@ msgstr "Megjelölés olvasottként"
 #: src/scenes/main.rb:466 src/scenes/notifications.rb:129
 msgctxt "Notifications"
 msgid "Mark all as read"
-msgstr ""
+msgstr "Összes megjelölése olvasottként"
 
 #: src/scenes/main.rb:579
 msgctxt "Main"
@@ -12037,7 +12013,7 @@ msgstr ""
 #: src/scenes/main.rb:704
 msgctxt "Main"
 msgid "Select quick action to add"
-msgstr "Válassza ki a gyorsműveletet a hozzáadáshoz"
+msgstr "Válasszon gyorsműveletet a hozzáadáshoz"
 
 #: src/scenes/main.rb:821 src/scenes/main.rb:825
 msgctxt "Main"
@@ -12048,8 +12024,8 @@ msgstr "Hírfolyam"
 msgctxt "Main"
 msgid "%{count} user likes it"
 msgid_plural "%{count} users like it"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "%{count} felhasználó kedveli"
+msgstr[1] "%{count} felhasználó kedveli"
 
 #: src/scenes/main.rb:873
 msgctxt "Main"
@@ -12064,7 +12040,7 @@ msgstr "Beszélgetés megjelenítése"
 #: src/scenes/main.rb:882
 msgctxt "Main"
 msgid "Show likes"
-msgstr ""
+msgstr "Kedvelések megjelenítése"
 
 #: src/scenes/main.rb:891
 msgctxt "Main"
@@ -12709,7 +12685,7 @@ msgstr "A jegyzet létrehozva"
 #: src/scenes/notifications.rb:84
 msgctxt "Notifications"
 msgid "No notifications."
-msgstr ""
+msgstr "Nincsenek értesítések."
 
 #: src/scenes/notifications.rb:88
 msgctxt "Notifications"
@@ -12720,8 +12696,8 @@ msgstr "Értesítéstörténet"
 msgctxt "Online"
 msgid "%{count} user online"
 msgid_plural "%{count} users online"
-msgstr[0] "%{count} felhasználó elérhető"
-msgstr[1] "%{count} felhasználó elérhető"
+msgstr[0] "Elérhető %{count} felhasználó"
+msgstr[1] "Elérhető %{count} felhasználó"
 
 #: src/scenes/palantiri.rb:8
 msgctxt "Palantiri"
@@ -13431,7 +13407,7 @@ msgstr ""
 #: src/scenes/premiumpackages.rb:323
 msgctxt "PremiumPackages"
 msgid "Select payment method"
-msgstr ""
+msgstr "Válasszon fizetési módot"
 
 #: src/scenes/premiumpackages.rb:329
 msgctxt "PremiumPackages"
@@ -13441,12 +13417,12 @@ msgstr ""
 #: src/scenes/premiumpackages.rb:330
 msgctxt "PremiumPackages"
 msgid "Accept"
-msgstr ""
+msgstr "Elfogad"
 
 #: src/scenes/premiumpackages.rb:331
 msgctxt "PremiumPackages"
 msgid "Reject"
-msgstr ""
+msgstr "Elutasít"
 
 #: src/scenes/premiumpackages.rb:341
 msgctxt "PremiumPackages"
@@ -15467,7 +15443,7 @@ msgstr "Hova szeretné menteni ezt a témát?"
 #: src/scenes/sounds.rb:256
 msgctxt "Sounds"
 msgid "Do you want to save this sound theme?"
-msgstr ""
+msgstr "Szeretné menteni ezt a hangtémát?"
 
 #: src/scenes/sounds.rb:277
 msgctxt "Sounds"
@@ -15525,7 +15501,7 @@ msgstr "Kiválasztva"
 #: src/scenes/soundthemes.rb:64
 msgctxt "SoundThemes"
 msgid "Select"
-msgstr ""
+msgstr "Kiválaszt"
 
 #: src/scenes/soundthemes.rb:67
 msgctxt "SoundThemes"
@@ -15555,7 +15531,7 @@ msgstr ""
 #: src/scenes/soundthemes.rb:94
 msgctxt "SoundThemes"
 msgid "Do you wish to use this sound theme?"
-msgstr ""
+msgstr "Kívánja használni ezt a hangtémát?"
 
 #: src/scenes/soundthemes.rb:117
 msgctxt "SoundThemes"
@@ -15605,7 +15581,7 @@ msgstr ""
 #: src/scenes/soundthemes.rb:163
 msgctxt "Soundthemes"
 msgid "Select the theme to download"
-msgstr ""
+msgstr "Válasszon hangtémát a letöltéshez"
 
 #: src/scenes/soundthemes.rb:169
 msgctxt "SoundThemes"
@@ -15816,27 +15792,27 @@ msgstr ""
 #: src/scenes/tasks.rb:99
 msgctxt "Tasks"
 msgid "Custom reminders"
-msgstr ""
+msgstr "Egyéni emlékeztetők"
 
 #: src/scenes/tasks.rb:99
 msgctxt "Tasks"
 msgid "Reminders disabled"
-msgstr ""
+msgstr "Emlékeztetők letiltva"
 
 #: src/scenes/tasks.rb:99
 msgctxt "Tasks"
 msgid "Use default reminders"
-msgstr ""
+msgstr "Alapértelmezett emlékeztetők használata"
 
 #: src/scenes/tasks.rb:100 src/scenes/tasks.rb:145
 msgctxt "Tasks"
 msgid "Reminders"
-msgstr ""
+msgstr "Emlékeztetők"
 
 #: src/scenes/tasks.rb:108
 msgctxt "Tasks"
 msgid "Edit reminders"
-msgstr ""
+msgstr "Emlékeztetők szerkesztése"
 
 #: src/scenes/tasks.rb:120
 msgctxt "Tasks"
@@ -15891,7 +15867,7 @@ msgstr ""
 #: src/scenes/tasks.rb:146 src/scenes/tasks.rb:176
 msgctxt "Tasks"
 msgid "Add reminder"
-msgstr ""
+msgstr "Emlékeztető hozzáadása"
 
 #: src/scenes/tasks.rb:192
 msgctxt "Tasks"
@@ -15901,12 +15877,12 @@ msgstr ""
 #: src/scenes/tasks.rb:193
 msgctxt "Tasks"
 msgid "Hour"
-msgstr ""
+msgstr "Óra"
 
 #: src/scenes/tasks.rb:194
 msgctxt "Tasks"
 msgid "Minute"
-msgstr ""
+msgstr "Perc"
 
 #: src/scenes/tasks.rb:204
 msgctxt "Tasks"
@@ -16018,12 +15994,12 @@ msgstr ""
 #: src/scenes/tasks.rb:336
 msgctxt "Tasks"
 msgid "Daily"
-msgstr ""
+msgstr "Naponta"
 
 #: src/scenes/tasks.rb:337
 msgctxt "Tasks"
 msgid "Weekly"
-msgstr ""
+msgstr "Hetente"
 
 #: src/scenes/tasks.rb:338
 msgctxt "Tasks"
@@ -16053,7 +16029,7 @@ msgstr "Projekt"
 #: src/scenes/tasks.rb:358 src/scenes/tasks.rb:391
 msgctxt "Tasks"
 msgid "No performer"
-msgstr ""
+msgstr "Nincs előadó"
 
 #: src/scenes/tasks.rb:359
 msgctxt "Tasks"
@@ -16093,7 +16069,7 @@ msgstr ""
 #: src/scenes/tasks.rb:418
 msgctxt "Tasks"
 msgid "Enter a task name"
-msgstr ""
+msgstr "Adja meg a feladat nevét"
 
 #: src/scenes/tasks.rb:433
 msgctxt "Tasks"
@@ -16145,12 +16121,12 @@ msgstr[1] ""
 #: src/scenes/tasks.rb:506
 msgctxt "Tasks"
 msgid "Today, %{date}"
-msgstr ""
+msgstr "Ma, %{date}"
 
 #: src/scenes/tasks.rb:507
 msgctxt "Tasks"
 msgid "Tomorrow, %{date}"
-msgstr ""
+msgstr "Holnap, %{date}"
 
 #: src/scenes/tasks.rb:509
 msgctxt "Tasks"
@@ -16235,7 +16211,7 @@ msgstr "Projekt létrehozása"
 #: src/scenes/tasks.rb:672
 msgctxt "Tasks"
 msgid "Enter a project name"
-msgstr ""
+msgstr "Adja meg a projekt nevét"
 
 #: src/scenes/tasks.rb:696
 msgctxt "Tasks"
@@ -16300,22 +16276,22 @@ msgstr "Összes projekt"
 #: src/scenes/tasks.rb:862
 msgctxt "Tasks"
 msgid "Show"
-msgstr ""
+msgstr "Megjelenítés"
 
 #: src/scenes/tasks.rb:863 src/scenes/tasks.rb:925
 msgctxt "Tasks"
 msgid "Pending tasks"
-msgstr ""
+msgstr "Függőben lévő feladatok"
 
 #: src/scenes/tasks.rb:864 src/scenes/tasks.rb:923
 msgctxt "Tasks"
 msgid "Completed tasks"
-msgstr ""
+msgstr "Elkészült feladatok"
 
 #: src/scenes/tasks.rb:871 src/scenes/tasks.rb:1117
 msgctxt "Tasks"
 msgid "Show details"
-msgstr ""
+msgstr "Részletek megjelenítése"
 
 #: src/scenes/tasks.rb:872
 msgctxt "Tasks"
@@ -16340,12 +16316,12 @@ msgstr ""
 #: src/scenes/tasks.rb:957
 msgctxt "Tasks"
 msgid "The task has been added"
-msgstr ""
+msgstr "A feladat hozzáadva"
 
 #: src/scenes/tasks.rb:972
 msgctxt "Tasks"
 msgid "The task has been updated"
-msgstr ""
+msgstr "A feladat frissítve"
 
 #: src/scenes/tasks.rb:989
 msgctxt "Tasks"
@@ -18678,12 +18654,12 @@ msgstr "Válasz"
 #: src/ui/calls.rb:38
 msgctxt "EAPI_UI"
 msgid "Reject"
-msgstr ""
+msgstr "Elutasítás"
 
 #: src/ui/calls.rb:71
 msgctxt "EAPI_UI"
 msgid "Unanswered calls"
-msgstr ""
+msgstr "Nem fogadott hívások"
 
 #: src/ui/calls.rb:72
 msgctxt "EAPI_UI"
@@ -19387,7 +19363,7 @@ msgstr "Felvétel leállítása"
 #: src/ui/controls/opus_record_button.rb:38
 msgctxt "EAPI_Form"
 msgid "Use existing file"
-msgstr ""
+msgstr "Meglévő fájl használata"
 
 #: src/ui/controls/opus_record_button.rb:39
 msgctxt "EAPI_Form"
@@ -19521,7 +19497,7 @@ msgstr "Beszédprofil"
 #: src/ui/controls/opus_record_button.rb:204
 msgctxt "EAPI_Form"
 msgid "Music profile"
-msgstr ""
+msgstr "Zeneprofil"
 
 #: src/ui/controls/opus_record_button.rb:204
 msgctxt "EAPI_Form"
@@ -20280,7 +20256,3 @@ msgstr ""
 msgctxt "EAPI_UI"
 msgid "Alarm"
 msgstr "Ébresztő"
-
-#~ msgctxt "Ban"
-#~ msgid "Ban"
-#~ msgstr "Tiltás"
