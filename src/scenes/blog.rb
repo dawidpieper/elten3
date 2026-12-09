@@ -2305,6 +2305,7 @@ ph = EltenLink::Client.absolute_api_url(ph)
       if data["audio"] == true
         if File.file?(audio_draft_path)
           btn_audio.set_source(audio_draft_path)
+          btn_audio.recording_volume = data.fetch("audio_volume", 100).to_i.clamp(10, 300)
         else
           alert(p_("Blog", "The audio saved with this draft is no longer available on this device."))
         end
@@ -2334,6 +2335,7 @@ if @draft
       "tags" => @tags.each_with_index.select { |_, index| lst_tags.selected[index] }.map { |tag, _| tag.id },
       "private" => lst_visibility.index == 1, "comments" => chk_comments.checked, "schedule" => chk_schedule.checked,
       "audio" => btn_audio.source == audio_draft_path && File.file?(audio_draft_path),
+      "audio_volume" => btn_audio.recording_volume,
       "date" => [btn_scheduledate.year, btn_scheduledate.month, btn_scheduledate.day, btn_scheduledate.hour, btn_scheduledate.min, btn_scheduledate.sec] }
   }
   @form.focus

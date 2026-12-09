@@ -3751,6 +3751,7 @@ form.wait
       }
     else
       fl = form.fields[1].get_recording_file(true)
+      next if fl == nil
       flp = File.binread(fl)
 if flp[0..3] != "OggS"
         alert(_("Error"))
@@ -4447,6 +4448,7 @@ loop do
       return if ![1,2].include?(@threadclass.forum.group.role) and !canjoin
       f = @form.fields[@form.fields.size-8]
       file = f.get_recording_file(true)
+      return if file == nil
       fl = File.binread(file)
       if fl[0..3] != "OggS"
         alert(_("Error"))
