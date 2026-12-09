@@ -948,6 +948,7 @@ module EltenLink
           group.description = row["description"].to_s
           group.lang = row["lang"].to_s
           group.recommended = truthy?(row["recommended"])
+          group.members_can_invite = truthy?(row["members_can_invite"])
           group.open = truthy?(row["open"])
           group.public = truthy?(row["public"])
           group.role = row["role"].to_i

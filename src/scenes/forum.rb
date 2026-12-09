@@ -2161,26 +2161,27 @@ if users[sel.index]!=Session.name
       end
       end
     end
-    if group.role==2
-            if @sgroups[@grpsel.index - @grpheadindex].role == 2
-        s=p_("Forum", "Invite")
-        s=p_("Forum", "Add user") if @sgroups[@grpsel.index - @grpheadindex].recommended
-              menu.option(s, nil, "i") {
-          u = input_user(p_("Forum", "User to invite"))
-          if u != nil
-            begin
-              EltenLink::Forum.invite_user(elten_link, group_id: group.id, user: u)
-              alert(p_("Forum", "The user has been invited"))
-            rescue EltenLink::Error => e
-              log_forum_error(e)
-              alert(e.code.to_s == "forum.member_exists" ? p_("Forum", "This user already belongs to this group") : _("Error"))
+      end
+      if group.role == 2 || (group.role == 1 && group.members_can_invite)
+        label = group.role == 2 && group.recommended ? p_("Forum", "Add user") : p_("Forum", "Invite")
+        menu.option(label, nil, "i") do
+          user = input_user(p_("Forum", "User to invite"))
+          next unless user
+
+          begin
+            EltenLink::Forum.invite_user(elten_link, group_id: group.id, user: user)
+            alert(p_("Forum", "The user has been invited"))
+            rfr.call
+          rescue EltenLink::Error => e
+            log_forum_error(e)
+            case e.code.to_s
+            when "forum.member_exists" then alert(p_("Forum", "This user already belongs to this group"))
+            when "forum.invitation_unavailable" then alert(p_("Forum", "This user cannot be invited to the group."))
+            else alert(_("Error"))
             end
           end
-rfr.call
-        }
+        end
       end
-      end
-    end
       }
       loop do
         loop_update
@@ -6061,6 +6062,7 @@ class Struct_Forum_Group
   attr_accessor :open
   attr_accessor :public
   attr_accessor :recommended
+  attr_accessor :members_can_invite
   attr_accessor :description
   attr_accessor :founder
   attr_accessor :acmembers
@@ -6094,6 +6096,7 @@ attr_accessor :applyglobalbans
     @open = false
     @public = false
     @recommended = false
+    @members_can_invite = false
     @description = ""
     @founder = ""
     @acmembers = 0
@@ -6400,8 +6403,10 @@ def apply_settings
   if saved
     reasons = currentconfig("report_reasons").to_a
     featured = featured_thread_definitions.to_h { |field, _label| [field, currentconfig(field.to_s).to_i] }
-    if @group.reportreasons != reasons || featured.any? { |field, id| @group.public_send(field) != id }
+    members_can_invite = currentconfig("members_can_invite").to_i == 1
+    if @group.members_can_invite != members_can_invite || @group.reportreasons != reasons || featured.any? { |field, id| @group.public_send(field) != id }
       Scene_Forum.invalidate_structure!
+      @group.members_can_invite = members_can_invite
       @group.reportreasons = reasons.dup
       featured.each { |field, id| @group.public_send("#{field}=", id) }
     end
@@ -6444,6 +6449,9 @@ end
 dialog_close
 })
 make_setting(p_("Forum", "Prevent globally banned users from posting in this group"), :bool, "applyglobalbans")
+  end
+  if @values.key?("members_can_invite") && @group.founder == Session.name
+    make_setting(p_("Forum", "Allow members to invite other users to the group"), :bool, "members_can_invite")
   end
 if holds_premiumpackage("scribe")
   make_setting(p_("Forum", "Change group blog"), :custom, Proc.new{
