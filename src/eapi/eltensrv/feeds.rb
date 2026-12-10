@@ -145,6 +145,7 @@ module EltenAPI
           end
           published=feed(edit.text.to_s, response, audio: audio, message_max_length: message_max_length)
           raise p_("FeedViewer", "The server did not accept the feed entry.") if published!=true
+          alert(p_("FeedViewer", "The feed entry has been sent.")) if Configuration.soundthemeactivation != true
           recorder.delete_audio(true) if recorder!=nil
           return true
         rescue EltenLink::Error => error
