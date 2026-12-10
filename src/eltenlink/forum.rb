@@ -562,6 +562,11 @@ module EltenLink
         true
       end
 
+      def merge_posts(client, thread_id:, post_ids:, adjacent: false, revision: nil)
+        params = clean_hash("thread" => thread_id, "posts" => post_ids, "adjacent" => adjacent, "revision" => revision)
+        client.api_data(revision ? "PATCH" : "POST", "/api/v1/forum/posts/merge", params)
+      end
+
       def move_posts(client, post_ids:, thread_id: nil, before_post_id: nil)
         if thread_id.nil? == before_post_id.nil?
           raise ArgumentError, "exactly one post move destination is required"
@@ -1050,6 +1055,8 @@ module EltenLink
       def build_post(row)
         post = Struct_Forum_Post.new(row["id"].to_i)
         author = row["author"].to_s
+        post.raw_author = author
+        post.audio_post = row["type"].to_i != 0
         post.author = author.respond_to?(:maintext) ? author.maintext : author
         post.authorname = author.respond_to?(:lore) ? author.lore : ""
         post.post = content_text(row, "text")

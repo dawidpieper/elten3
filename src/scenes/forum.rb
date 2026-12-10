@@ -1940,6 +1940,8 @@ when "forum_threaddelete"
   action=p_("Forum", "Post deletion")
   when "forum_postedit"
   action=p_("Forum", "Post edit")
+  when "forum_postmerge"
+  action=p_("Forum", "Post merge")
   when "forum_threadmove"
   action=p_("Forum", "Thread move")
   when "forum_postmove"
@@ -4184,8 +4186,9 @@ loop do
   end
       end
   
-  def refresh(after_unconfirmed_reply: false)
-    reply_fields = @form.fields.drop(@postscount * POST_FIELDS) if after_unconfirmed_reply
+  def refresh(after_unconfirmed_reply: false, focus_post_id: nil)
+    keep_reply = after_unconfirmed_reply || focus_post_id
+    reply_fields = @form.fields.drop(@postscount * POST_FIELDS) if keep_reply
     pretext=""
     pretext=@textfields[0].text if @textfields!=nil
     lastindex=nil
@@ -4240,10 +4243,11 @@ loop do
       end
     end
 
-    if after_unconfirmed_reply
+    if keep_reply
       # Keep the existing reply controls, including any recording and uploaded attachments.
       @fields.concat(reply_fields)
-      return focus_thread_form(first_unread_or_last_index)
+      position = @posts.index { |post| post.id == focus_post_id } if focus_post_id
+      return focus_thread_form(position ? position * POST_FIELDS : first_unread_or_last_index)
     end
 
     index = @readposts * POST_FIELDS if index == -1 && @query == :first_unread && @readposts < @postscount
@@ -4791,6 +4795,13 @@ if post.edited && !post.locked
           }
         end
         end
+        if forum_group_moderator?(@threadclass.forum.group)
+          index = @form.index / POST_FIELDS
+          pair = @posts[index - 1, 2] if index.positive?
+          if pair && post_merge_problem(pair).nil?
+            m.option(p_("Forum", "Merge with previous post")) { merge_forum_posts(pair, adjacent: true) }
+          end
+        end
         if Session.moderator == 1 or @threadclass.forum.group.role == 2
           m.option(p_("Forum", "Move post"), nil, "O") {
             @struct = Scene_Forum.new.getstruct
@@ -5001,12 +5012,89 @@ if post.edited && !post.locked
     end
   end
 
+  def merge_forum_posts(posts, adjacent: false)
+    problem = post_merge_problem(posts)
+    if problem
+      alert(problem)
+      return false
+    end
+    options = { thread_id: @thread, post_ids: posts.map(&:id), adjacent: adjacent }
+    preview = EltenLink::Forum.merge_posts(elten_link, **options)
+    return false unless confirm_post_merge(preview)
+
+    result = EltenLink::Forum.merge_posts(elten_link, **options, revision: preview.fetch("revision"))
+    yield if block_given?
+    refresh(focus_post_id: result.fetch("id"))
+    alert(p_("Forum", "The posts have been merged."))
+    true
+  rescue EltenLink::Error => error
+    log_forum_error(error)
+    message = case error.code
+              when "forum.merge_changed", "forum.thread_changed", "forum.thread_not_found"
+                p_("Forum", "The selected posts have changed. Refresh the thread and review the selection again.")
+              when "forum.merge_ownership"
+                p_("Forum", "These posts have different application owners.")
+              when "forum.merge_limits"
+                p_("Forum", "The merged post would exceed the limits for attachments, polls or questions.")
+              when "forum.moderator_required"
+                p_("Forum", "Moderator permission is required to merge posts.")
+              else
+                _("Error")
+              end
+    alert(message)
+    false
+  end
+
+  def post_merge_problem(posts)
+    return p_("Forum", "Select at least two posts to merge.") if posts.size < 2
+    return p_("Forum", "Select posts by the same author.") if posts.first.raw_author.to_s.empty? || posts.map(&:raw_author).uniq.size > 1
+    return p_("Forum", "Locked posts cannot be merged.") if posts.any?(&:locked)
+    return p_("Forum", "Only text posts can be merged.") if posts.any? { |post| post.audio_post || !post.audio_url.to_s.empty? }
+    return p_("Forum", "Select posts with the same text format.") if posts.map(&:format).uniq.size > 1
+    return p_("Forum", "The merged post can contain at most three attachments.") if posts.flat_map(&:attachments).uniq.size > 3
+    return p_("Forum", "The merged post can contain at most three polls.") if posts.flat_map(&:polls).uniq.size > 3
+    return p_("Forum", "The merged post can contain at most one question.") if posts.sum(&:questions_count) > 1
+  end
+
+  def confirm_post_merge(preview)
+    flags = EditBox::Flags::MultiLine | EditBox::Flags::ReadOnly
+    flags |= EditBox::Flags::MarkDown if preview["format"] == 1
+    fields = [EditBox.new(p_("Forum", "Merged content of posts %{posts}") % { posts: preview.fetch("positions").join(", ") },
+      type: flags, text: preview.fetch("text"))]
+    files = preview.fetch("attachments").map { |id| name_attachments([id]).first || id }
+    fields << ListBox.new(files, header: p_("Forum", "Attachments")) unless files.empty?
+    polls = preview.fetch("polls").map do |id|
+      begin
+        EltenLink::Polls.get(elten_link, id.to_i).name
+      rescue EltenLink::Error
+        id.to_s
+      end
+    end
+    fields << ListBox.new(polls, header: p_("Forum", "Polls")) unless polls.empty?
+    if (question = preview["question"])
+      fields << ListBox.new(question.fetch("answers").map { |answer| answer.fetch("text") }, header: question.fetch("text"))
+    end
+    merge = Button.new(p_("Forum", "Merge"))
+    cancel = Button.new(_("Cancel"))
+    form = Form.new(fields + [merge, cancel])
+    accepted = false
+    merge.on(:press) do
+      accepted = true
+      form.resume
+    end
+    cancel.on(:press) { form.resume }
+    form.cancel_button = cancel
+    form.wait
+    accepted
+  end
+
   def moderation_mass_posts
     form = Form.new([
     lst_posts = ListBox.new(@posts.each_with_index.map{|ps,index|(index+1).to_s+": "+ps.author+": "+(ps.transcription.strip!="" ? ps.transcription[0...5000] : ps.post[0...5000])}, header: p_("Forum", "Posts"), index: @form.index / POST_FIELDS, flags: ListBox::Flags::MultiSelection),
     edt_post = EditBox.new(p_("Forum", "Post content"), type: EditBox::Flags::ReadOnly, text: ""),
     btn_move = Button.new(p_("Forum", "Move to another forum")),
     btn_reorder = Button.new(p_("Forum", "Move within this thread")),
+    btn_merge = Button.new(p_("Forum", "Merge selected posts")),
     btn_lock = Button.new(p_("Forum", "Lock post editing")),
     btn_unlock = Button.new(p_("Forum", "Unlock post editing")),
     btn_delete = Button.new(p_("Forum", "Delete")),
@@ -5040,6 +5128,10 @@ proceed = Proc.new { |action|
 }
 btn_move.on(:press) {proceed.call(:move)}
 btn_reorder.on(:press) {proceed.call(:reorder)}
+btn_merge.on(:press) do
+  selected = lst_posts.multiselections.map { |i| @posts[i] }
+  form.focus unless merge_forum_posts(selected) { form.resume }
+end
 btn_lock.on(:press) {proceed.call(:lock)}
 btn_unlock.on(:press) {proceed.call(:unlock)}
 btn_delete.on(:press) {proceed.call(:delete)}
@@ -6297,7 +6389,7 @@ class Struct_Forum_Post
   attr_accessor :date
   attr_accessor :attachments
   attr_accessor :polls
-  attr_accessor :questions_count, :append_until
+  attr_accessor :questions_count, :append_until, :raw_author, :audio_post
   attr_accessor :liked
 attr_accessor :edited
 attr_accessor :locked
