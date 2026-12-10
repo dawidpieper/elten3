@@ -14,9 +14,8 @@ module FeedNavigation
     parts = []
     if @feed_conversations.has_replies?(feed)
       expanded = @feed_conversations.fully_expanded?(feed)
-      sound = expanded ? "listbox_treeexpand" : "listbox_itemcontaining"
       label = expanded ? p_("FeedViewer", "Expanded conversation") : p_("FeedViewer", "Collapsed conversation")
-      parts << EltenAPI::SpeechCommands::SoundCommand.new(sound, label + ". ", expanded ? "v" : "->", immediate: true)
+      parts << EltenAPI::SpeechCommands::SoundCommand.new("listbox_itemcontaining", label + ". ", expanded ? "v" : "->", immediate: true)
     end
     parts << p_("FeedViewer", "Unfollowed") + ". " if EltenAPI::FeedConversations.muted?(feed.conversation_id)
     EltenAPI::SpeechSequence.new(parts)
