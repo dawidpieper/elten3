@@ -11,7 +11,7 @@ require "monitor"
 module EltenAPI
   class Conference
 class Channel
-      attr_accessor :id, :name, :bitrate, :framesize, :vbr_type, :codec_application, :prediction_disabled, :fec, :public, :users, :passworded, :spatialization, :channels, :lang, :creator, :width, :height, :objects, :administrators, :key_len, :groupid, :waiting_type, :banned, :permanent, :password, :uuid, :motd, :allow_guests, :room_id, :followed, :join_url, :conference_mode, :blacklist_policy, :whitelist, :followers_count, :stream_bitrate, :stream_framesize, :p2p_enabled, :p2p_participants_limit
+      attr_accessor :id, :name, :bitrate, :framesize, :vbr_type, :codec_application, :prediction_disabled, :fec, :public, :users, :passworded, :spatialization, :channels, :lang, :creator, :width, :height, :objects, :administrators, :key_len, :groupid, :waiting_type, :banned, :permanent, :password, :uuid, :motd, :allow_guests, :room_id, :followed, :join_url, :conference_mode, :blacklist_policy, :whitelist, :followers_count, :stream_bitrate, :stream_framesize, :p2p_enabled, :p2p_participants_limit, :invitation_policy, :invitation_users
       def initialize
         @name=""
         @framesize=60
@@ -40,6 +40,8 @@ class Channel
         @p2p_enabled=false
         @p2p_participants_limit=2
         @whitelist=[]
+        @invitation_policy=:all
+        @invitation_users=[]
 @followers_count=0
         end
       end
@@ -964,6 +966,8 @@ def self.waiting_channel_id
         ch.users.push(ChannelUser.new(u['id'], u['name']))
       end
       ch.administrators=cha['administrators']||[]
+      policy=cha.fetch('invitation_policy', 'all')
+      ch.invitation_policy=%w[all list none].include?(policy) ? policy.to_sym : :none
       ch.whitelist=cha['whitelist']||[]      
       ch.banned=cha['banned']||[]
       ch.key_len=cha['key_len']
@@ -1094,6 +1098,11 @@ end
             ch.height=params['height']
             ch.objects=params['objects'].map{|o|ChannelObject.new(o['id'], o['resid'], o['name'], o['x'], o['y'])}
             ch.administrators=params['administrators']||[]
+            policy=params.fetch('invitation_policy', 'all')
+            ch.invitation_policy=%w[all list none].include?(policy) ? policy.to_sym : :none
+            if ch.invitation_policy==:list && params['invitation_users'].is_a?(Array)
+              ch.invitation_users=params['invitation_users'].grep(String).reject{|name|name.strip.empty?}.uniq(&:downcase)
+            end
             ch.whitelist=params['whitelist']||[]      
                   ch.banned=params['banned']||[]
             ch.key_len=params['key_len']

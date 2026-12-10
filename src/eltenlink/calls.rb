@@ -23,6 +23,13 @@ module EltenLink
       end
 
       def invite(channel, user)
+        allowed = case channel.invitation_policy
+        when :all then true
+        when :list then channel.invitation_users.any? { |name| name.casecmp?(user) }
+        end
+        unless channel.id.positive? && allowed
+          raise Error.new("User is not callable in this channel", code: "calls.not_callable")
+        end
         data = @client.api_data("POST", "/api/v1/calls", {
           "channel" => channel.id, "channel_password" => channel.password, "user" => user, "call_protocol" => 2
         }, headers: @headers)

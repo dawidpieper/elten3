@@ -1243,7 +1243,7 @@ module EltenAPI
           previous = @lastfeeds && @lastfeeds[id]
           next if !pending_likes.key?(id) && EltenLink::Feeds.same_message?(previous, current)
           if !previous && !reset && current.message != "" && !EltenAPI::FeedConversations.muted?(current.conversation_id, user: key[0])
-            if mention?(current.message) && !EltenAPI::UI.notifications_muted?
+            if Common::FeedMessage.mentions_user?(current.message, key[0]) && !EltenAPI::UI.notifications_muted?
               enqueue_event("func" => "notif", "sound" => "feed_mention", "feed_generation" => generation, "feed_conversation" => current.conversation_id)
             end
             updated_conversations << current.conversation_id
@@ -1529,12 +1529,6 @@ module EltenAPI
         return payload["data"] if payload.is_a?(Hash) && payload["success"] == true && payload["data"].is_a?(Hash)
 
         payload
-      end
-
-      def mention?(text)
-        name = @session_key == nil ? nil : @session_key[0]
-        return false if name == nil || name == ""
-        (/\@#{Regexp.escape(name)}([^a-zA-Z0-9\.\-\_]|$)/i =~ text.to_s) != nil
       end
 
       def ringtone_for(caller)
