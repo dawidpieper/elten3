@@ -31,7 +31,7 @@ module EltenAPI
   end
 
   module ConfigurationMigrations
-    CURRENT_VERSION = 5
+    CURRENT_VERSION = 6
     REMOVED_SESSION_REFRESH_KEYS = %w[AgentSessionTime RefreshTime SessionRefreshInterval].freeze
     LEGACY_SESSION_REFRESH_KEYS = %w[AgentSessionTime RefreshTime].freeze
 
@@ -130,6 +130,7 @@ module EltenAPI
       migrate_configuration_to_version_3(path) if version < 3
       migrate_configuration_to_version_4(path) if version < 4
       return false if version < 5 && !migrate_configuration_to_version_5(path)
+      return false if version < 6 && !migrate_configuration_to_version_6(path)
       writeini(path, "Elten", "ConfigurationVersion", CURRENT_VERSION)
       true
     end
@@ -178,6 +179,10 @@ module EltenAPI
         return false
       end
       true
+    end
+
+    def migrate_configuration_to_version_6(path)
+      QuickActions.migrate_restart_action
     end
 
     def remove_session_refresh_configuration(path)
