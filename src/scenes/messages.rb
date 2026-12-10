@@ -1269,13 +1269,6 @@ def audiolimit
                          next
                        end
                        receiver.sub!("@elten.me","")
-                       if @form.fields[3] != nil && !@form.fields[3].empty?
-                         audio_file = @form.fields[3].get_recording_file(true)
-                         if audio_file == nil
-                           wait_for_send_release = true
-                           next
-                         end
-                       end
                        receiver=finduser(receiver) if receiver.include?("@")==false and finduser(receiver).upcase==receiver.upcase
                        if (user_exists(receiver) == false or @form.index == 8 and (/^[a-zA-Z0-9.\-_\+]+@[a-zA-Z0-9\-.]+\.[a-zA-Z]{2,4}$/=~receiver)==nil) and @form.fields[0]!=nil
                          alert(p_("Messages", "The recipient cannot be found."))
@@ -1316,7 +1309,7 @@ def audiolimit
               end
   elsif !sent
     f=@form.fields[3]
-                  fl = File.binread(audio_file)
+                  fl = File.binread(f.get_recording_file(true))
                                     if fl[0..3]!='OggS'
                     alert(_("Error"))
                     return $scene=Scene_Main.new

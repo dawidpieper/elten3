@@ -11,7 +11,7 @@ module EltenAPI
     private
   class OpusRecordButton < Button
 attr_accessor :label, :timelimit
-attr_reader :file, :recording_volume
+attr_reader :file
   def initialize(label, filename, max_bitrate: 320, bitrate: 64, time_limit: 0)
 super(label)
 @file = nil
@@ -29,7 +29,6 @@ super(label)
     @usevbr = 1
     @recorder=nil
     @status = 0
-    @recording_volume = 100
     @source_changed = false
     @source_needs_upload = false
     @uploaded_source = nil
@@ -53,6 +52,7 @@ super(label)
     @form.hide(@btn_play)
     @form.hide(@btn_encodeplay)
     @form.hide(@btn_delete)
+    @form.hide(@btn_adjust)
     @form.bind_context do |menu|
       if @recorder != nil
         menu.option(p_("EAPI_Form", "Remaining recording time"), nil, :t) { announce_remaining_time }
@@ -61,11 +61,8 @@ super(label)
     [@btn_pause, @btn_stop].each do |button|
       button.add_tip(p_("EAPI_Form", "Use Ctrl+T to check the remaining recording time.").sub(/Ctrl/i, main_modifier_name))
     end
-    @form.hide(@btn_adjust)
     @btn_record.on(:press) {
         if @status==0 or confirm(p_("EAPI_Form", "Are you sure you want to delete the previous recording and create a new one?"))
-          clear_adjusted_recording
-          @recording_volume = 100
           @current_filename = @filename
     @source_changed = true
     @source_needs_upload = true
@@ -130,8 +127,7 @@ set_source(file)
     @form.focus
     }
     @btn_play.on(:press) {
-    file = @recording_volume == 100 ? @current_filename : adjusted_recording_file
-    player(file, label: p_("EAPI_Form", "Recording preview")) if file != nil
+    player(@current_filename, label: p_("EAPI_Form", "Recording preview"))
     @form.focus
     }
     @btn_encodeplay.on(:press) {
@@ -188,11 +184,9 @@ delete_audio
           end
         end
         @form.hide(@btn_delete)
+        @form.hide(@btn_adjust)
         @form.hide(@btn_tags)
         @form.hide(@btn_play)
-        @form.hide(@btn_adjust)
-        clear_adjusted_recording
-        @recording_volume = 100
         @status=0
         @source_changed = true
         @source_needs_upload = false
@@ -501,7 +495,6 @@ form.resume
         return if @status!=2
         @uploaded_source = file
         @source_needs_upload = false
-        clear_adjusted_recording
       end
       def source_duration
         return nil if @status!=2
@@ -517,8 +510,6 @@ form.resume
       end
       def set_source(file, changed: true, needs_upload: changed)
         @btn_stop.press if @recorder!=nil
-        clear_adjusted_recording
-        @recording_volume = 100
                 @status=2
         @current_filename = file
         @source_changed = changed
@@ -526,18 +517,17 @@ form.resume
         @uploaded_source = (!needs_upload && (file[0..4]=="http:" || file[0..5]=="https:")) ? file : nil
         @form.show(@btn_tags) if holds_premiumpackage("audiophile")
         @form.show(@btn_play)
-        @form.show(@btn_adjust)
         if file[0..4]=="http:" or file[0..5]=="https:"
         @form.hide(@btn_encodeplay)
       else
         @form.show(@btn_encodeplay)
         end
         @form.show(@btn_delete)
+        @form.show(@btn_adjust)
         end
       def get_recording_file(force=false)
         @last_tags||=nil
         return nil if @status!=2
-        return adjusted_recording_file if @recording_volume != 100
         if @current_filename[0..4]=="http:" || @current_filename[0..5]=="https:"
           if force
           tmp=rand(36**16).to_s(36)
@@ -566,19 +556,10 @@ form.resume
           end
         return @filename
         end
-      def recording_volume=(value)
-        value = Integer(value)
-        raise ArgumentError, "Recording volume must be between 10 and 300 percent" unless (10..300).cover?(value)
-        return if @recording_volume == value
-        @recording_volume = value
-        @source_changed = @source_needs_upload = true
-        @uploaded_source = nil
-      end
-
       def adjust_recording
         return if @status != 2
-        volumes = ((10..300).step(10).to_a + [@recording_volume]).uniq.sort
-        volume = ListBox.new(volumes.map { |value| "#{value}%" }, header: p_("EAPI_Form", "Recording volume"), index: volumes.index(@recording_volume))
+        volumes = (10..300).step(10).to_a
+        volume = ListBox.new(volumes.map { |value| "#{value}%" }, header: p_("EAPI_Form", "Recording volume"), index: volumes.index(100))
         preview = Button.new(p_("EAPI_Form", "Preview"))
         apply = Button.new(_("Apply"))
         cancel = Button.new(_("Cancel"))
@@ -586,27 +567,33 @@ form.resume
         form.accept_button = apply
         form.cancel_button = cancel
         preview.on(:press) do
-          file = adjusted_recording_file(volumes[volume.index])
-          player(file, label: p_("EAPI_Form", "Recording preview")) if file != nil
+          with_adjusted_recording(volumes[volume.index]) do |file|
+            player(file, label: p_("EAPI_Form", "Recording preview"))
+          end
           form.focus
         end
         apply.on(:press) do
-          self.recording_volume = volumes[volume.index]
-          form.resume
+          if volumes[volume.index] == 100
+            form.resume
+          else
+            with_adjusted_recording(volumes[volume.index]) do |file|
+              FileUtils.mv(file, @filename)
+              set_source(@filename)
+              @last_tags = get_tags
+              @form.hide(@btn_encodeplay)
+              form.resume
+            end
+          end
         end
         cancel.on(:press) { form.resume }
         form.wait
-      ensure
-        clear_adjusted_recording
       end
 
-      private def adjusted_recording_file(volume = @recording_volume)
-        tags = get_tags
-        key = [@current_filename, volume, @bitrate, @framesize, @application, @usevbr, @timelimit, tags]
-        return @adjusted_filename if @adjusted_key == key && File.file?(@adjusted_filename)
+      private def with_adjusted_recording(volume)
         temporary = Tempfile.create(["elten-recording-", ".opus"], Dirs.temp)
         path = temporary.path
         temporary.close
+        tags = get_tags
         Tasks.run(title: p_("EAPI_Form", "Adjusting recording. Press Escape to cancel.")) do
           audio = Audio.open(@current_filename)
           audio = audio.segment(from: 0, to: @timelimit) if @timelimit > 0
@@ -615,10 +602,7 @@ form.resume
             application: @application == 2048 ? :voip : :audio, vbr: @usevbr != 0)
           audio.export(path, encoder: encoder, metadata: tags)
         end
-        clear_adjusted_recording
-        @adjusted_filename, @adjusted_key = path, key
-        path = nil
-        @adjusted_filename
+        yield path
       rescue Tasks::Cancelled
         nil
       rescue StandardError => error
@@ -627,14 +611,6 @@ form.resume
         nil
       ensure
         File.delete(path) if path != nil && File.file?(path)
-      end
-
-      private def clear_adjusted_recording
-        File.delete(@adjusted_filename) if @adjusted_filename != nil && File.file?(@adjusted_filename)
-      rescue SystemCallError => error
-        Log.warning("Cannot remove adjusted recording: #{error.class}: #{error.message}")
-      ensure
-        @adjusted_filename = @adjusted_key = nil
       end
 end
 
