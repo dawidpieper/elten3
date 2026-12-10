@@ -9,23 +9,15 @@
 class EltenAPI::Conference::Core
 class << self
 def ogg_stream_state_buffer
-  if EltenNativeStructs::POINTER_SIZE == 8
-    "\0" * 376
-  else
-    ([nil, 0, 0, 0, 0, 0, 0, 0, 0, 0]+[0]*282+[0,0,0,0,0,0,0]).pack("piiiiqiiii"+"C"*282+'iiiiiqq')
-  end
+  OggNative.stream_state_buffer
 end
 
 def ogg_page_buffer
-  "\0" * (EltenNativeStructs::POINTER_SIZE == 8 ? 32 : 16)
+  OggNative.page_buffer
 end
 
 def ogg_page_values(buffer)
-  if EltenNativeStructs::POINTER_SIZE == 8
-    [EltenNativeStructs.pointer_value(buffer, 0), EltenNativeStructs.dword_value(buffer, 8), EltenNativeStructs.pointer_value(buffer, 16), EltenNativeStructs.dword_value(buffer, 24)]
-  else
-    [EltenNativeStructs.pointer_value(buffer, 0), EltenNativeStructs.dword_value(buffer, 4), EltenNativeStructs.pointer_value(buffer, 8), EltenNativeStructs.dword_value(buffer, 12)]
-  end
+  OggNative.page_values(buffer)
 end
 
 def ogg_flush_pages(stream, output)
@@ -38,27 +30,11 @@ def ogg_flush_pages(stream, output)
 end
 
 def ogg_packet(data, bytes, b_o_s, e_o_s, granulepos, packetno)
-  buffer = "\0" * (EltenNativeStructs::POINTER_SIZE == 8 ? 40 : 32)
-  if EltenNativeStructs::POINTER_SIZE == 8
-    EltenNativeStructs.set_pointer(buffer, 0, data)
-    EltenNativeStructs.set_dword(buffer, 8, bytes)
-    EltenNativeStructs.set_dword(buffer, 12, b_o_s)
-    EltenNativeStructs.set_dword(buffer, 16, e_o_s)
-    buffer[24, 8] = [granulepos.to_i].pack("q")
-    buffer[32, 8] = [packetno.to_i].pack("q")
-  else
-    EltenNativeStructs.set_pointer(buffer, 0, data)
-    EltenNativeStructs.set_dword(buffer, 4, bytes)
-    EltenNativeStructs.set_dword(buffer, 8, b_o_s)
-    EltenNativeStructs.set_dword(buffer, 12, e_o_s)
-    buffer[16, 8] = [granulepos.to_i].pack("q")
-    buffer[24, 8] = [packetno.to_i].pack("q")
-  end
-  buffer
+  OggNative.packet(Fiddle::Pointer[data], bytes, b_o_s, e_o_s, granulepos, packetno)
 end
 
 def ogg_packet_set_eos(buffer, e_o_s)
-  EltenNativeStructs.set_dword(buffer, EltenNativeStructs::POINTER_SIZE == 8 ? 16 : 12, e_o_s)
+  OggNative.packet_set_eos(buffer, e_o_s)
 end
 
 def wake_and_join_thread(thread)
@@ -112,9 +88,221 @@ key=@frames.keys.min
 @frames.delete(key)
 end
 end
+
+def take_for_save
+  @mutex.synchronize do
+    @frames.keys.sort.filter_map do |key|
+      entry = @frames[key]
+      received_at = entry.last
+      next if received_at.nil?
+      entry[-1] = nil
+      [entry.first, received_at]
+    end
+  end
+end
+end
+
+class VorbisSave
+def initialize(file, float_input: false)
+  @queue = Thread::Queue.new
+  @mutex = Mutex.new
+  @output = File.open(file, "wb")
+  @encoder = VorbisAudioEncoder.new(500, float_input: float_input, vbr: true)
+  @encoder.start(@output, frequency: 48000, channels: 2)
+rescue Exception
+  if @output
+    @output.close
+    FileUtils.rm_f(file)
+  end
+  raise
+end
+
+def push(pcm)
+  @queue << pcm unless @output.closed?
+end
+
+def flush
+  @mutex.synchronize { encode_queued unless @output.closed? }
+end
+
+def close
+  @mutex.synchronize do
+    next if @output.closed?
+    begin
+      encode_queued
+      @encoder.finish
+    ensure
+      begin
+        @encoder.close
+      ensure
+        @queue.clear
+        @output.close
+      end
+    end
+  end
+end
+
+private
+
+def encode_queued
+  @encoder.feed(@queue.pop) until @queue.empty?
+end
+end
+
+module SaveSilence
+SaveGap = 0.2
+SaveWindow = 1.5
+SaveIdle = 30
+
+def fill_save_silence(time = save_clock)
+  @ogg_mutex.synchronize do
+    next if @ogg.nil?
+    commit_save_frames(time)
+    next if !@save_pending.empty? || time - @received_at.to_f < SaveIdle
+    save_queued_frames(time)
+    fill_save_gap(time)
+  end
+rescue Exception
+  stop_save($!)
+end
+
+private
+
+def save_clock
+  Process.clock_gettime(Process::CLOCK_MONOTONIC)
+end
+
+def save_file_name(text)
+  text.to_s.gsub(/[\\\/:*?"<>|\x00-\x1f]/, "_")
+end
+
+def save_queued_frames(time)
+  @queue.take_for_save.each { |frame, received_at| @save_pending << [frame, 0, received_at, time] }
+  commit_save_frames(time, true)
+end
+
+def save_frame(frame, lostframes, received_at)
+  return if received_at.nil?
+  @ogg_mutex.synchronize do
+    next if @ogg.nil?
+    time = save_clock
+    @save_pending << [frame, lostframes, received_at, time]
+    commit_save_frames(time)
+  end
+rescue Exception
+  stop_save($!)
+end
+
+def stop_save(error)
+  log(2, "Conference: stopping save of #{@username}: #{error.class}: #{error.message}")
+  end_save
+rescue Exception
+  log(2, "Conference: closing save of #{@username} failed: #{$!.class}: #{$!.message}")
+end
+
+def start_save_timeline
+  @save_started_at = @save_heard_at = save_clock
+  @save_pending = []
+end
+
+def commit_save_frames(time, all = false)
+  until @save_pending.empty?
+    frame, lostframes, received_at, saved_at = @save_pending.first
+    if received_at < @save_started_at
+      @save_pending.shift
+      next
+    end
+    samples = opus_packet_samples(frame)
+    if received_at - @save_heard_at >= SaveGap
+      break if !all && time - saved_at < SaveWindow
+      add_save_silence(save_gap_frames(samples), samples)
+    else
+      add_save_silence(lostframes, samples)
+    end
+    @save_pending.shift
+    @granulepos += samples
+    ogg_addpacket(frame)
+    @save_heard_at = received_at if received_at > @save_heard_at
+  end
+end
+
+def save_gap_frames(unit)
+  return 0 if unit <= 0
+  first_at = @save_pending.first[2]
+  position = @granulepos
+  missing = nil
+  @save_pending.each_with_index do |(frame, lostframes, received_at), i|
+    break if received_at - first_at > SaveWindow
+    samples = opus_packet_samples(frame)
+    position += (i > 0 ? [lostframes, 0].max * samples : 0) + samples
+    gap = ((received_at - @save_started_at) * 48000).to_i - position
+    missing = gap if missing.nil? || gap < missing
+  end
+  missing / unit
+end
+
+def fill_save_gap(time)
+  samples = save_frame_samples
+  return if samples <= 0
+  missing = ((time - @save_started_at) * 48000).to_i - samples - @granulepos
+  add_save_silence(missing / samples)
+end
+
+def add_save_silence(frames, samples = save_frame_samples)
+  return if frames <= 0 || samples <= 0
+  total = frames * samples
+  [2880, 960, 480, 240, 120].each do |size|
+    count, total = total.divmod(size)
+    write_silence_packets(count, size)
+  end
+end
+
+def write_silence_packets(count, samples)
+  return if count <= 0
+  @silence_packets ||= {}
+  packet = @silence_packets[samples] ||= encode_silence(samples)
+  count.times do
+    @granulepos += samples
+    ogg_addpacket(packet)
+  end
+end
+
+def encode_silence(samples)
+  encoder = Opus::Encoder.new(48000, @channels)
+  packet = encoder.encode("\0" * (samples * 2 * @channels), samples)
+  raise RuntimeError, "Opus could not encode #{samples} samples of silence" if packet.empty?
+  packet
+ensure
+  encoder&.free
+end
+
+def save_frame_samples
+  (@framesize * 48).to_i
+end
+
+def opus_packet_samples(packet)
+  toc = packet.to_s.getbyte(0)
+  return save_frame_samples if toc.nil?
+  config = toc >> 3
+  frame = if config < 12
+    [480, 960, 1920, 2880][config % 4]
+  elsif config < 16
+    [480, 960][config % 2]
+  else
+    [120, 240, 480, 960][config % 4]
+  end
+  count = case toc & 3
+  when 0 then 1
+  when 3 then packet.getbyte(1).to_i & 0x3f
+  else 2
+  end
+  samples = frame * count
+  samples > 0 && samples <= 5760 ? samples : save_frame_samples
+end
 end
 
 class Transmitter
+include SaveSilence
 attr_reader :decoder, :stream
 attr_reader :listener_x, :listener_y, :transmitter_x, :transmitter_y
 attr_reader :username
@@ -249,11 +437,12 @@ def reset
 end
 def begin_save(dir, id, savetime)
 @ogg_mutex.synchronize {
+next if @ogg || @closing
 msec=((Time.now.to_f-savetime)*1000).round
-file=dir+"/transmitters/#{msec}_#{id}_#{@username}.opus"
+file = "#{dir}/transmitters/#{msec}_#{id}_#{save_file_name(@username)}.opus"
+@ogg_file=File.open(file, "wb")
 @lastframetime=savetime
 @ogg=EltenAPI::Conference::Core.ogg_stream_state_buffer
-@ogg_file=File.open(file, "wb")
 @ogg_lastpacket=nil
 $ogg_stream_init.call(@ogg, rand(2**32)-2**31)
 head="OpusHead".b
@@ -265,6 +454,7 @@ head+=[0].pack("S")
 head+=[0].pack("C")
 @packetno=0
 @granulepos=0
+start_save_timeline
 ogg_addpacket(head, true, false)
 tags="OpusTags".b
 ver=Opus.version.to_s.b
@@ -305,15 +495,25 @@ if data!=nil
 end
 end
 def end_save
-return if @ogg==nil
-@ogg_mutex.synchronize {
-ogg_addpacket("") if @ogg_lastpacket==nil
-EltenAPI::Conference::Core.ogg_packet_set_eos(@ogg_lastpacket, 1)
-ogg_addpacket(nil)
-@ogg_file.close
-$ogg_stream_clear.call(@ogg)
-@ogg=@ogg_file=nil
-}
+  @ogg_mutex.synchronize do
+    next if @ogg.nil?
+    begin
+      time = save_clock
+      save_queued_frames(time)
+      fill_save_gap(time)
+      add_save_silence(1) if @ogg_lastpacket.nil?
+      ogg_addpacket("") if @ogg_lastpacket.nil?
+      EltenAPI::Conference::Core.ogg_packet_set_eos(@ogg_lastpacket, 1)
+      ogg_addpacket(nil)
+    ensure
+      begin
+        @ogg_file.close
+      ensure
+        $ogg_stream_clear.call(@ogg)
+        @ogg = @ogg_file = @ogg_lastpacket = @ogg_lastpacket_data = nil
+      end
+    end
+  end
 end
 def put(frame, type=1, x=-1, y=-1, frame_id=0, index=-1)
 return if @closing
@@ -322,7 +522,8 @@ if @thread!=nil && @thread.status!=false
 n=index
 n+=65535 if n<100
 if @lastindex<index || index<100
-@lastqueue=[frame, type, x, y, index, frame_id]
+@received_at = save_clock
+@lastqueue = [frame, type, x, y, index, frame_id, @received_at]
 @queue.push(n, @lastqueue)
 @thread.wakeup
 @lastindex=index
@@ -333,7 +534,11 @@ def free
 @closing=true
 EltenAPI::Conference::Core.wake_and_join_thread(@thread)
 @thread=nil
-end_save if @ogg!=nil
+begin
+  end_save
+rescue Exception
+  log(2, "Conference: Transmitter save close error: #{$!.class}: #{$!.message}")
+end
 begin
 set_hrtf(nil)
 rescue Exception
@@ -431,7 +636,7 @@ ab=400 if ab>400
 while !@closing
 ar = @queue.pop_if_above(ab)
 break if ar==nil
-frame, type, x, y, index, frame_id = ar
+frame, type, x, y, index, frame_id, received_at = ar
 fid=frame_id
 fid+=60000 if fid>0 && fid<100 && last_frame_id>59000
 lostframes=0
@@ -504,22 +709,7 @@ move(x,y)
 end
 end
 end
-@ogg_mutex.synchronize {
-if @ogg!=nil
-samples=(@framesize*48).to_i
-if lostframes>0
-e=Opus::Encoder.new(48000, @channels)
-fr=e.encode("\0"*(samples*2*@channels), samples)
-e.free
-lostframes.times {
-@granulepos+=samples
-ogg_addpacket(fr)
-}
-end
-@granulepos+=samples
-ogg_addpacket(frame)
-end
-}
+save_frame(frame, frame_id == 0 ? 0 : lostframes, received_at)
 @lastframetime=Time.now.to_f
 @mutex.synchronize {
 pcm=""
@@ -583,6 +773,7 @@ end
 end
 
 class Stream
+include SaveSilence
 attr_reader :decoder, :stream
 attr_reader :listener_x, :listener_y, :stream_x, :stream_y, :user_x, :user_y
 attr_reader :streamid, :userid, :username
@@ -729,11 +920,12 @@ def reset
 end
 def begin_save(dir, id, savetime)
 @ogg_mutex.synchronize {
+next if @ogg || @closing
 msec=((Time.now.to_f-savetime)*1000).round
-file=dir+"/streams/#{msec}_#{id}_#{@username}_#{@streamid}.opus"
+file = "#{dir}/streams/#{msec}_#{id}_#{save_file_name(@username)}_#{save_file_name(@streamid)}.opus"
+@ogg_file=File.open(file, "wb")
 @lastframetime=savetime
 @ogg=EltenAPI::Conference::Core.ogg_stream_state_buffer
-@ogg_file=File.open(file, "wb")
 @ogg_lastpacket=nil
 $ogg_stream_init.call(@ogg, rand(2**32)-2**31)
 head="OpusHead".b
@@ -745,6 +937,7 @@ head+=[0].pack("S")
 head+=[0].pack("C")
 @packetno=0
 @granulepos=0
+start_save_timeline
 ogg_addpacket(head, true, false)
 tags="OpusTags".b
 ver=Opus.version.to_s.b
@@ -785,15 +978,25 @@ if data!=nil
 end
 end
 def end_save
-return if @ogg==nil
-@ogg_mutex.synchronize {
-ogg_addpacket("") if @ogg_lastpacket==nil
-EltenAPI::Conference::Core.ogg_packet_set_eos(@ogg_lastpacket, 1)
-ogg_addpacket(nil)
-@ogg_file.close
-$ogg_stream_clear.call(@ogg)
-@ogg=@ogg_file=nil
-}
+  @ogg_mutex.synchronize do
+    next if @ogg.nil?
+    begin
+      time = save_clock
+      save_queued_frames(time)
+      fill_save_gap(time)
+      add_save_silence(1) if @ogg_lastpacket.nil?
+      ogg_addpacket("") if @ogg_lastpacket.nil?
+      EltenAPI::Conference::Core.ogg_packet_set_eos(@ogg_lastpacket, 1)
+      ogg_addpacket(nil)
+    ensure
+      begin
+        @ogg_file.close
+      ensure
+        $ogg_stream_clear.call(@ogg)
+        @ogg = @ogg_file = @ogg_lastpacket = @ogg_lastpacket_data = nil
+      end
+    end
+  end
 end
 def put(frame, frame_id=0, index=-1)
 return if @closing
@@ -802,7 +1005,8 @@ if @thread!=nil && @thread.status!=false
 n=index
 n+=65535 if n<100
 if @lastindex<index || index<100
-@lastqueue=[frame, index, frame_id]
+@received_at = save_clock
+@lastqueue = [frame, index, frame_id, @received_at]
 @queue.push(n, @lastqueue)
 @thread.wakeup
 @lastindex=index
@@ -813,7 +1017,11 @@ def free
 @closing=true
 EltenAPI::Conference::Core.wake_and_join_thread(@thread)
 @thread=nil
-end_save if @ogg!=nil
+begin
+  end_save
+rescue Exception
+  log(2, "Conference: Stream save close error: #{$!.class}: #{$!.message}")
+end
 begin
 set_hrtf(nil)
 rescue Exception
@@ -913,7 +1121,7 @@ ab=400 if ab>400
 while !@closing
 ar = @queue.pop_if_above(ab)
 break if ar==nil
-frame, index, frame_id = ar
+frame, index, frame_id, received_at = ar
 fid=frame_id
 fid+=60000 if fid>0 && fid<100 && last_frame_id>59000
 lostframes=0
@@ -971,22 +1179,7 @@ end
 end
 last_frame_id=frame_id
 update_position if @listener_x!=@position.x || @listener_y!=@position.y || @listener_dir != @position.dir
-@ogg_mutex.synchronize {
-if @ogg!=nil
-samples=(@framesize*48).to_i
-if lostframes>0
-e=Opus::Encoder.new(48000, @channels)
-fr=e.encode("\0"*(samples*2*@channels), samples)
-e.free
-lostframes.times {
-@granulepos+=samples
-ogg_addpacket(fr)
-}
-end
-@granulepos+=samples
-ogg_addpacket(frame)
-end
-}
+save_frame(frame, frame_id == 0 ? 0 : lostframes, received_at)
 @lastframetime=Time.now.to_f
 @mutex.synchronize {
 pcm=""
@@ -1566,12 +1759,15 @@ Bass.record_prepare
 @streams={}
 @outstreams=[]
 @volumes={@username=>[100,true,false,true]}
+@default_self_volume = true
+@session_volumes={}
 @speakers={}
 @volume=100
 @muted=false
 @stream_mutex = Mutex.new
 @saver_mutex=Mutex.new
 @fullsave_mutex=Mutex.new
+@fullsave_members_mutex = Mutex.new
 @lastframe_mutex=Mutex.new
 @saver_file=nil
 @saver_filename=nil
@@ -1599,6 +1795,7 @@ Bass.record_prepare
 @voip.on_params {|params|onparams(params)}
 @voip.on_ping {|t|onping(t)}
 @voip.connect(@username, @token)
+@volumes.clear if @voip.multi_session
 snd=getsound("conference_whisper")
 @whisper_sound=nil
 @whisper_sound=Bass.create_file_stream_from_memory(snd, 256) if snd!=nil
@@ -1674,73 +1871,132 @@ def saving?
 return @saver_file!=nil || @fullsave_chat!=nil || @fullsave_myrec!=nil || @fullsave_dir!=nil
 end
 def begin_fullsave(dir)
+end_save if saving?
 Dir.mkdir(dir) if !FileTest.exist?(dir)
 Dir.mkdir(dir+"/transmitters") if !FileTest.exist?(dir+"/transmitters")
 Dir.mkdir(dir+"/streams") if !FileTest.exist?(dir+"/streams")
+chat = File.open("#{dir}/chat.csv", "wb")
+begin
+  chat.write("time,transmitter,username,message\n")
+  chat.write("#{Time.now.strftime("%Y-%m-%d %H:%M:%S")},0,,\"Begin of save\"\n")
+rescue Exception
+  chat.close
+  raise
+end
+myrec = open_vorbis_save("#{dir}/myrec.ogg")
 @fullsave_mutex.synchronize {
 @fullsave_dir=dir
 @fullsave_time=Time.now.to_f
-@fullsave_chat = File.open(dir+"/chat.csv", "wb")
-@fullsave_chat.write("time,transmitter,username,message\n")
-@fullsave_chat.write("#{Time.now.strftime("%Y-%m-%d %H:%M:%S")},0,,\"Begin of save\"\n")
-@fullsave_myrec=$vorbisrecorderinit.call(unicode(dir+"/myrec.ogg"), 48000, 2, 500000)
+@fullsave_chat = chat
+@fullsave_myrec = myrec
 }
-for t in @transmitters.keys
-@transmitters[t].begin_save(dir, t, @fullsave_time)
-end
-for s in @streams.keys
-@streams[s].begin_save(dir, s, @fullsave_time)
-end
+@transmitters.to_a.each { |id, transmitter| begin_member_save(transmitter, id) }
+@streams.to_a.each { |id, stream| begin_member_save(stream, id) }
 begin_save(dir+"/mixed.ogg")
 rescue Exception
 log(2, "Conference: full save error "+$!.to_s+" "+$@.to_s)
 end
+def begin_member_save(member, id)
+  member.begin_save(@fullsave_dir, id, @fullsave_time)
+rescue Exception
+  log(2, "Conference: cannot start save of #{id}: #{$!.class}: #{$!.message}")
+end
 
 def begin_save(file)
-end_save if @saver_file!=nil
+end_single_save if @saver_file
 log(-1, "Conference: beginning save to file #{file}")
 case File.extname(file).downcase
 when ".w64"
 fp=File.open(file, "wb")
 fp.write("\0"*160)
 @saver_mutex.synchronize {
+drain_saver
 @saver_file=fp
 @saver_filename=file
 }
 when ".ogg"
-fp=$vorbisrecorderinit.call(unicode(file), 48000, 2, 500000)
+fp = open_vorbis_save(file, float_input: true)
 @saver_mutex.synchronize {
+drain_saver
 @saver_file=fp
 @saver_filename=file
 }
 end
 rescue Exception
 end
+def drain_saver
+  return if @saver.nil?
+  loop do
+    buf = "\0" * 2097152
+    sz = Bass::BASS_ChannelGetData.call(@saver, buf, buf.bytesize)
+    break if sz <= 0
+    yield buf.byteslice(0...sz) if block_given?
+    Bass::BASS_Encode_Write.call(@shoutcast, buf, sz) if @shoutcast
+    break if sz < buf.bytesize
+  end
+end
+def saver_read_size(bufsize)
+  return bufsize if @channel_mixer_saver.nil? || @output_stream.nil? || @output_stream == 0 || @channels.to_i <= 0
+  channel = Bass::BASS_Split_StreamGetAvailable.call(@channel_mixer_saver)
+  own = Bass::BASS_StreamPutData.call(@output_stream, nil, 0)
+  return bufsize if channel == 0xFFFFFFFF || own < 0
+  frames = [channel / 8, own / (2 * @channels)]
+  [[frames.min, frames.max - 12000].max * 8, bufsize].min
+end
+def open_vorbis_save(file, float_input: false)
+  VorbisSave.new(file, float_input: float_input)
+rescue Exception
+  log(2, "Conference: cannot start Ogg Vorbis save to #{file}: #{$!.class}: #{$!.message}")
+  nil
+end
+def close_vorbis_save(save)
+  save&.close
+rescue Exception
+  log(2, "Conference: Ogg Vorbis save close error: #{$!.class}: #{$!.message}")
+end
+def flush_vorbis_save(save)
+  save&.flush
+  true
+rescue Exception
+  log(2, "Conference: Ogg Vorbis save error: #{$!.class}: #{$!.message}")
+  close_vorbis_save(save)
+  false
+end
 def end_save
 log(-1, "Conference: ending save")
 return if !saving?
 fullsave=false
+chat = myrec = nil
+@fullsave_members_mutex.synchronize do
 @fullsave_mutex.synchronize {
 fullsave=@fullsave_dir!=nil
 @fullsave_dir=nil
 @fullsave_time=nil
-if @fullsave_chat!=nil
-@fullsave_chat.close
+chat = @fullsave_chat
 @fullsave_chat=nil
-end
-$vorbisrecorderclose.call(@fullsave_myrec) if @fullsave_myrec!=nil
+myrec = @fullsave_myrec
 @fullsave_myrec=nil
 }
+end
+begin
+  chat&.close
+rescue Exception
+  log(2, "Conference: chat save close error: #{$!.class}: #{$!.message}")
+end
+close_vorbis_save(myrec)
 if fullsave
-for t in @transmitters.values
-t.end_save
+(@transmitters.values + @streams.values).compact.each do |member|
+  member.end_save
+rescue Exception
+  log(2, "Conference: save close error for #{member.username}: #{$!.class}: #{$!.message}")
 end
-for s in @streams.values
-s.end_save
 end
+end_single_save
 end
-if @saver_file!=nil
-case File.extname(@saver_filename).downcase
+def end_single_save
+saver_filename = @saver_mutex.synchronize { @saver_filename if @saver_file }
+if saver_filename
+case File.extname(saver_filename).downcase
 when ".w64"
 guids={
 "RIFF"=>["726966662E91CF11A5D628DB04C10000"].pack("H*"),
@@ -1751,6 +2007,9 @@ guids={
 }
 @saver_mutex.synchronize {
 fp=@saver_file
+next if fp.nil?
+begin
+drain_saver { |data| fp.write(data) }
 ns=(fp.pos-160)/4/2
 siz=fp.pos
 fp.seek(0)
@@ -1772,13 +2031,20 @@ fp.write([32].pack("q"))
 fp.write([2*ns].pack("q"))
 fp.write(guids["data"])
 fp.write([24+4*2*ns].pack("q"))
+ensure
+begin
 fp.close
+ensure
 @saver_file=nil
 @saver_filename=nil
+end
+end
 }
 when ".ogg"
 @saver_mutex.synchronize {
-$vorbisrecorderclose.call(@saver_file)
+save = @saver_file
+drain_saver { |data| save.push(data) } if save
+close_vorbis_save(save)
 @saver_file=nil
 @saver_filename=nil
 }
@@ -2034,44 +2300,43 @@ end
 return id
 end
 
+def effective_volume(id, name)
+  account = @volumes[name] || [100, false, false, false]
+  device = @session_volumes[id]
+  device ||= [account[0], true, false, true] if @voip.multi_session && id == @voip.uid
+  return account unless device
+  [device[0], account[1] || device[1], account[2] || device[2], account[3] || device[3]]
+end
+
+def use_for_legacy_listeners
+  @voip.use_for_legacy_listeners
+end
+
 def setvolume(user, volume=100, muted=false, chat_muted=false, streams_muted=false)
-volume=300 if volume>300
-volume=10 if volume<10
-v=[volume, muted, chat_muted, streams_muted]
-@volumes[user]=v
-for t in @transmitters.values
-t.setvolume(v) if t.username==user
+  settings = [volume.clamp(10, 300), muted, chat_muted, streams_muted]
+  if user.is_a?(Integer)
+    transmitter = @transmitters[user]
+    return unless transmitter && @voip.set_session_mutes(user, muted, chat_muted, streams_muted)
+    @session_volumes[user] = settings
+    transmitter.setvolume(effective_volume(user, transmitter.username))
+  else
+    @default_self_volume = false if user == @username
+    @volumes[user] = settings
+    @transmitters.each do |id, transmitter|
+      transmitter.setvolume(effective_volume(id, user)) if transmitter.username == user
+    end
+    muted ? @voip.mute(user) : @voip.unmute(user)
+    chat_muted ? @voip.chat_mute(user) : @voip.chat_unmute(user)
+    streams_muted ? @voip.streams_mute(user) : @voip.streams_unmute(user)
+  end
+  apply_monitor_mutes if user == @username || user == @voip.uid
+  @volumes_hooks.each { |hook| hook.call(@volumes) }
 end
-if muted
-@voip.mute(user)
-else
-@voip.unmute(user)
-end
-if chat_muted
-@voip.chat_mute(user)
-else
-@voip.chat_unmute(user)
-end
-if streams_muted
-@voip.streams_mute(user)
-else
-@voip.streams_unmute(user)
-end
-if user==@username
-if !muted
-Bass::BASS_ChannelSetAttribute.call(@myself_mixer, 2, 0.0)
-@muteme=false
-else
-Bass::BASS_ChannelSetAttribute.call(@myself_mixer, 2, 1.0)
-@muteme=true
-end
-if !streams_muted
-Bass::BASS_ChannelSetAttribute.call(@outstreams_mixer, 2, 0.0)
-else
-Bass::BASS_ChannelSetAttribute.call(@outstreams_mixer, 2, 1.0)
-end
-end
-@volumes_hooks.each{|h|h.call(@volumes)}
+
+def apply_monitor_mutes
+  _, @muteme, _, streams_muted = effective_volume(@voip.uid, @username)
+  Bass::BASS_ChannelSetAttribute.call(@myself_mixer, 2, @muteme ? 1.0 : 0.0)
+  Bass::BASS_ChannelSetAttribute.call(@outstreams_mixer, 2, streams_muted ? 1.0 : 0.0)
 end
 def streamid_setvolume(id, volume, mute)
 volume=100 if volume>100
@@ -2346,6 +2611,13 @@ def join_channel(ch, password=nil)
 calling_stop
 @voip.join_channel(ch, password)
 end
+def session?(name, token)
+@username==name && @token==token
+end
+def message_group_call(group_id, call_id=nil)
+calling_stop
+@voip.message_group_call(group_id, call_id)
+end
 def leave_channel
 calling_stop
 @voip.leave_channel
@@ -2394,20 +2666,24 @@ end
 def whisper
 @whisper
 end
-def whisper=(w)
-if w.is_a?(Integer) && w>=0 && w<256**2
-log(-1, "Conference: whispering to #{w}")
-@whisper_key = @voip.public_key(w)
-@whisper_aes = OpenSSL::Cipher::AES128.new(:CBC)
-@whisper_aes_key = @whisper_aes.random_key
-@whisper=w
-if w>0
-play_sound("recording_start")
-else
-play_sound("recording_stop")
-end
-end
-@whisper
+def whisper=(target)
+  return @whisper unless target.is_a?(Integer) && target.between?(0, 65_535)
+  @encoder_mutex.synchronize do
+    @whisper = target
+    @whisper_sender = @voip.uid
+    @whisper_unavailable = target.positive? && (!@transmitters.key?(target) || Array(@unreachable_whispers).include?(target))
+    @whisper_key = nil
+    return target if @whisper_unavailable
+    if target.positive?
+      @whisper_unavailable = true
+      @whisper_key = @voip.public_key(target)
+      @whisper_aes = OpenSSL::Cipher::AES128.new(:CBC)
+      @whisper_aes_key = @whisper_aes.random_key
+      @whisper_unavailable = false
+    end
+  end
+  play_sound(target.positive? ? "recording_start" : "recording_stop")
+  target
 end
 def object_add(resid, name, x, y)
 log(-1, "Conference: adding object #{name} at #{x}, #{y}")
@@ -2466,7 +2742,8 @@ end
 def chat
 @chat.dup
 end
-def calling_play
+def calling_play(peer=nil)
+@expected_peer=peer
 calling_stop
 @callingplaying=true
 return if Configuration.soundthemeactivation == false
@@ -2833,6 +3110,19 @@ return if @closing
 @position.mutex.synchronize {
 @encoder_mutex.synchronize {
 if params['channel'].is_a?(Hash)
+if @local_uid != @voip.uid
+  @session_volumes.clear
+  @whisper_unavailable = true if @local_uid && @whisper.to_i > 0
+  @local_uid = @voip.uid
+  if @default_self_volume
+    if @voip.multi_session
+      @volumes.delete(@username)
+    else
+      @volumes[@username] = [100, true, false, true]
+    end
+  end
+  apply_monitor_mutes
+end
 channel_changed=@chid!=params['channel']['id']
 if channel_changed
 @chid=params['channel']['id']
@@ -2926,6 +3216,8 @@ end
 frs=@transmitters.size==0
 upusers=[]
 pch=false
+@unreachable_whispers = params['channel']['users'].select { |u| u['can_whisper'] == false }.map { |u| u['id'] }
+@whisper_unavailable = true if @unreachable_whispers.include?(@whisper)
 n=params['channel']['users'].size
 c = params['channel']['users'].find_index{|u|u['id']==@voip.uid}
 c=0 if c==nil
@@ -2945,22 +3237,20 @@ if @transmitters[uid].speech_requested==false && u['speech_requested']==true
 end
 @transmitters[uid].speech_requested=u['speech_requested']
 else
+calling_stop if @callingplaying && uid != @voip.uid && (@expected_peer ? u['name'].casecmp?(@expected_peer) : !u['name'].casecmp?(@username))
 if pch==false
-calling_stop
 position_changed
 pch=true
 end
 @user_hooks.each{|h|h.call(true, u['name'], uid)} if frs==false
 log(-1, "Conference: registering new transmitter #{uid}")
-@transmitters[uid] = Transmitter.new(params['channel']['channels'], params['channel']['framesize'], @encoder.preskip, @starttime, params['channel']['spatialization'], @position, u['name'], @volumes[u['name']])
+@transmitters[uid] = Transmitter.new(params['channel']['channels'], params['channel']['framesize'], @encoder.preskip, @starttime, params['channel']['spatialization'], @position, u['name'], effective_volume(uid, u['name']))
 @transmitters[uid].set_hrtf(@hrtf) if params['channel']['spatialization']==1 || params['channel']['spatialization']==2
 @transmitters[uid].set_mixer(@channel_mixer, @whisper_mixer)
 if params['channel']['spatialization']==2
 @transmitters[uid].move_absolute(x,y)
 end
-if @fullsave_dir!=nil
-@transmitters[uid].begin_save(@fullsave_dir, uid, @fullsave_time)
-end
+@fullsave_members_mutex.synchronize { begin_member_save(@transmitters[uid], uid) if @fullsave_dir }
 end
 @transmitters[uid].move(@position.x, @position.y) if uid==@voip.uid
 end
@@ -2968,7 +3258,8 @@ end
 @volumes_hooks.each{|h|h.call(@volumes)}
 for t in @transmitters.keys
 if !upusers.include?(t)
-@whisper=0 if @whisper==t
+@session_volumes.delete(t)
+@whisper_unavailable=true if @whisper==t
 @user_hooks.each{|h|h.call(false, @transmitters[t].username, t)} if frs==false
 log(-1, "Conference: unregistering transmitter #{t}")
 @transmitters[t].free
@@ -3015,7 +3306,7 @@ username=@transmitters[s['user']].username if @transmitters[s['user']]!=nil
 @streams[sid].set_hrtf(@hrtf) if params['channel']['spatialization']==1 || params['channel']['spatialization']==2
 @streams[sid].set_mixer(@channel_mixer)
 @streams[sid].set_user_position(@transmitters[s['user']].transmitter_x, @transmitters[s['user']].transmitter_y) if @transmitters[s['user']]!=nil and @transmitters[s['user']].transmitter_x>0
-@streams[sid].begin_save(@fullsave_dir, sid, @fullsave_time) if @fullsave_dir!=nil
+@fullsave_members_mutex.synchronize { begin_member_save(@streams[sid], sid) if @fullsave_dir }
 end
 end
 for s in @streams.keys
@@ -3146,16 +3437,9 @@ Bass::BASS_StreamPutData.call(@recordstream, frame, frame.bytesize)
 end
 end
 @fullsave_mutex.synchronize {
-  if @fullsave_myrec!=nil
-    if vorqueued.bytesize>=48000*2*2
-      fr = vorqueued.unpack("s*").map{|s|s/32768.0}.pack("f*")
-      $vorbisrecordproc.call(0, fr, fr.bytesize, @fullsave_myrec)
-      vorqueued="".b
-    end
-  else
-    vorqueued="".b
-  end
+  @fullsave_myrec.push(vorqueued) if @fullsave_myrec && !vorqueued.empty?
 }
+vorqueued = "".b
 reset if sz>96000
 end
 end
@@ -3187,7 +3471,7 @@ else
 Bass::BASS_StreamPutData.call(@output_stream, "\0"*part.bytesize, part.bytesize)
 end
 end
-if part.bytesize!=part.b.count("\0")
+if !@whisper_unavailable && (@whisper == 0 || @whisper_sender == @voip.uid) && part.bytesize!=part.b.count("\0")
 if @encoder!=nil
 frame=@encoder.encode(part, fs/2/@channels)
 end
@@ -3295,15 +3579,14 @@ until @closing
 sleep(1.2)
 break if @closing
 @saver_mutex.synchronize {
-if @saver!=nil && (sz=Bass::BASS_ChannelGetData.call(@saver, buf, bufsize))>0
+if !@saver.nil? && (sz = Bass::BASS_ChannelGetData.call(@saver, buf, saver_read_size(bufsize))) > 0
 if @saver_file!=nil
-if buf[0...sz].b.count("\0")!=sz
 case File.extname(@saver_filename).downcase
 when ".w64"
 @saver_file.write(buf.byteslice(0...sz))
 when ".ogg"
-$vorbisrecordproc.call(0, buf.byteslice(0...sz), sz, @saver_file)
-end
+@saver_file.push(buf.byteslice(0...sz))
+@saver_file = @saver_filename = nil unless flush_vorbis_save(@saver_file)
 end
 end
 if @shoutcast!=nil
@@ -3311,6 +3594,14 @@ Bass::BASS_Encode_Write.call(@shoutcast, buf, sz)
 end
 end
 }
+myrec = @fullsave_myrec
+unless flush_vorbis_save(myrec)
+  @fullsave_mutex.synchronize { @fullsave_myrec = nil if @fullsave_myrec.equal?(myrec) }
+end
+if @fullsave_dir
+  @transmitters.values.each(&:fill_save_silence)
+  @streams.values.each(&:fill_save_silence)
+end
 end
 rescue Exception
 if !@closing

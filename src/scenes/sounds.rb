@@ -83,6 +83,8 @@ class Scene_Sounds
 'notification_groupinvitation' => p_("Sounds", "Notification: new invitation to a group"),
 'notification_mention' => p_("Sounds", "Notification: new mention"),
 'notification_message' => p_("Sounds", "Notification: new message"),
+'notification_groupmessage' => p_("Sounds", "Notification: new group message"),
+'notification_call' => p_("Sounds", "Notification: a group voice call has started"),
 'notification_monitor' => p_("Sounds", "Notification: online monitor"),
 'notification_userjoin' => p_("Sounds", "Notification: a new user joined a conference channel you follow"),
 'conference_someoneonchannel' => p_("Sounds", "Someone on a conference channel"),

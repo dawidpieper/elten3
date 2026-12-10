@@ -10,7 +10,7 @@ module EltenAPI
             @@hotkey_actions=nil
         @@addprocs = []
     EMPTY_HOTKEY_ACTIONS = [].freeze
-    HOTKEY_KEYS = (1..11).flat_map { |key| [key, -key, key + 12, -(key + 12)] }.freeze
+    HOTKEY_KEYS = (1..12).flat_map { |key| [key, -key, key + 12, -(key + 12)] }.freeze
     class QuickAction
       attr_accessor :label, :key, :show
       attr_reader :action, :params
@@ -20,11 +20,7 @@ module EltenAPI
       def detail
         l=@label
         if @key!=0
-          l+=" ("
-          l+=KeyboardScheme.modifier_name+"+" if @key.abs>12
-          l+="SHIFT+" if @key<0
-          l+="F"+(@key.abs%12).to_s
-          l+=")"
+          l+=" ("+QuickActions.hotkey_label(@key)+")"
           end
         return l
         end
@@ -72,6 +68,18 @@ module EltenAPI
           if GlobalMenu.developer_mode? && restart_to_normal_mode == false
             alert(p_("MainMenu", "Cannot restart in normal mode."))
           end
+        when :restart
+          return if $resetting==true
+          begin
+            $resetting=true
+            if confirm(p_("EAPI_UI", "Do you want to restart Elten?"))
+              play_sound("logout")
+              $restart=true
+              $scene=Scene_Loading.new
+            end
+          ensure
+            $resetting=false
+          end
         when :context
                    $opencontextmenu=true if !GlobalMenu.opened?
         when :lastspeech
@@ -108,6 +116,15 @@ module EltenAPI
   when :alarm
     Scene_Clock.editalarm
     loop_update
+  when :tasktimer_status
+    alert(TaskTimer.status_text, false)
+  when :tasktimer_pause
+    if !TaskTimer.active? || TaskTimer.finished?
+      alert(TaskTimer.status_text, false)
+    else
+      TaskTimer.toggle_pause
+      alert(TaskTimer.status_text, false)
+    end
   when :tray
             $totray=true if tray_supported?
             when :srsapi
@@ -286,6 +303,18 @@ end
     rescue Exception => e
       Log.error("Quick actions legacy delete failed: #{e.class}: #{e.message}") if defined?(Log)
     end
+    def migrate_restart_action
+      load_actions if @@actions==nil
+      if !@@actions.any? { |action| action.action==:restart || action.key==12 }
+        action=register(:restart, p_("EAPI_QuickActions", "Restart Elten"), [], 12, false)
+        if !save_actions
+          @@actions.delete(action)
+          invalidate_hotkey_cache
+          return false
+        end
+      end
+      true
+    end
     def reset_defaults
       File.delete(data_path) if FileTest.exist?(data_path)
       delete_legacy_data_file
@@ -339,6 +368,7 @@ end
       [:volumeup, p_("EAPI_QuickActions", "Volume up"), [], 6, false],
       [:donotdisturb, p_("EAPI_QuickActions", "Switch \"Do not disturb\" mode"), [], -2, false],
       [:feed, p_("EAPI_QuickActions", "Publish to a feed"), [], 4, false],
+      [:restart, p_("EAPI_QuickActions", "Restart Elten"), [], 12, false],
       ]
       a.unshift(whatsnew_action) if defaults!=true
       a.delete_if{|action| action[0]==:tray} if !tray_supported?
@@ -354,6 +384,8 @@ end
 [:conference_dicerollcustom, p_("EAPI_QuickActions", "Conferences: roll a custom die"), [], 0, false],
 [:latest_notification, p_("EAPI_QuickActions", "Open the latest notification"), [], 0, false],
 [:alarm, p_("EAPI_QuickActions", "Add alarm"), [], 0, false],
+[:tasktimer_status, p_("EAPI_QuickActions", "Tasks: say focus timer status"), [], 0, false],
+[:tasktimer_pause, p_("EAPI_QuickActions", "Tasks: pause or resume focus timer"), [], 0, false],
         ]
         a << [:restart_developer_mode, p_("EAPI_QuickActions", "Restart in developer mode"), [], 0, false] unless GlobalMenu.developer_mode?
         a << [:restart_normal_mode, p_("EAPI_QuickActions", "Restart in normal mode"), [], 0, false] if GlobalMenu.developer_mode?

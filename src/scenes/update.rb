@@ -5,11 +5,12 @@
 # You should have received a copy of the GNU General Public License along with Elten. If not, see <https://www.gnu.org/licenses/>. 
 
 class Scene_Update_Confirmation
-  def initialize(toscene=nil, version_string=nil)
-    @toscene = toscene
-    @toscene=Scene_Loading.new if @toscene==nil
-    @version_string=version_string
-    end
+  def initialize(toscene=nil, version_string=nil, at_startup: false)
+    @toscene = toscene || Scene_Loading.new
+    @version_string = version_string
+    @at_startup = at_startup
+  end
+
   def main
     version=@version_string.to_s
     version=$update_version_string.to_s if version==""
@@ -18,19 +19,32 @@ class Scene_Update_Confirmation
     else
       p_("Update", "A new version of this program is available. Do you want to download and install it?")
     end
-                           if !confirm(msg)
-          if $preinitialized != true
-          $denyupdate = true
-          $scene                  =@toscene
-          else
-          $denyupdate = true
-                              $scene = Scene_Main.new
-          end
-          else
-                                $scene = Scene_Update.new
-        end
-      end
+    install = @at_startup ? confirm_startup_update(msg) : confirm(msg)
+    if install
+      $scene = Scene_Update.new
+    else
+      $denyupdate = true
+      $scene = $preinitialized == true ? Scene_Main.new : @toscene
+    end
   end
+
+  private
+
+  def confirm_startup_update(message)
+    options = [_("No"), _("Yes"), p_("Update", "Do not check for updates at startup")]
+    choice = selector(options, header: message, cancel_index: 0, flags: ListBox::Flags::AnyDir)
+    disable_startup_update_checks if choice == 2
+    choice == 1
+  end
+
+  def disable_startup_update_checks
+    writeconfig("Updates", "CheckAtStartup", false)
+    Configuration.checkupdates = false
+  rescue SystemCallError, IOError => error
+    Log.error("Cannot save startup update preference: #{error.class}: #{error.message}")
+    alert(p_("Update", "Could not save the startup update preference. The update is postponed until the next launch."))
+  end
+end
 
 class Scene_Update
   def main

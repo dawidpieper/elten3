@@ -11,7 +11,7 @@ require "monitor"
 module EltenAPI
   class Conference
 class Channel
-      attr_accessor :id, :name, :bitrate, :framesize, :vbr_type, :codec_application, :prediction_disabled, :fec, :public, :users, :passworded, :spatialization, :channels, :lang, :creator, :width, :height, :objects, :administrators, :key_len, :groupid, :waiting_type, :banned, :permanent, :password, :uuid, :motd, :allow_guests, :room_id, :followed, :join_url, :conference_mode, :blacklist_policy, :whitelist, :followers_count, :stream_bitrate, :stream_framesize, :p2p_enabled, :p2p_participants_limit
+      attr_accessor :id, :name, :bitrate, :framesize, :vbr_type, :codec_application, :prediction_disabled, :fec, :public, :users, :passworded, :spatialization, :channels, :lang, :creator, :width, :height, :objects, :administrators, :key_len, :groupid, :waiting_type, :banned, :permanent, :password, :uuid, :motd, :allow_guests, :room_id, :followed, :join_url, :conference_mode, :blacklist_policy, :whitelist, :followers_count, :stream_bitrate, :stream_framesize, :p2p_enabled, :p2p_participants_limit, :invitation_policy, :invitation_users, :message_group_id, :call_id
       def initialize
         @name=""
         @framesize=60
@@ -40,6 +40,8 @@ class Channel
         @p2p_enabled=false
         @p2p_participants_limit=2
         @whitelist=[]
+        @invitation_policy=:all
+        @invitation_users=[]
 @followers_count=0
         end
       end
@@ -50,7 +52,7 @@ class Channel
           end
         end
     class ChannelUser
-     attr_accessor :id, :name, :waiting, :supervisor, :speech_requested, :speech_allowed
+     attr_accessor :id, :name, :waiting, :supervisor, :speech_requested, :speech_allowed, :legacy_primary, :multi_session, :can_whisper
      def initialize(id, name, waiting=false, supervisor=nil, speech_requested=false, speech_allowed=false)
        @id=id
        @name=name
@@ -157,6 +159,7 @@ end
 
 def self.shutdown
   close
+  ConferenceCalls.shutdown
   SteamAudio.free if defined?(::SteamAudio)
 rescue Exception
   Log.error("Conference shutdown: #{$!.class}: #{$!.message}")end
@@ -211,7 +214,6 @@ end
 
   def self.setup_ogg_symbols
     return if $ogg_stream_init != nil
-    $vorbisrecordproc ||= EltenRubyFunction.new { |_handle, _buffer, _size, _user| 0 }
     begin
       ogg=EltenRuntimePaths.dlopen("ogg")
       $ogg_stream_init=Fiddle::Function.new(ogg["ogg_stream_init"], [Fiddle::TYPE_VOIDP, Fiddle::TYPE_INT], Fiddle::TYPE_INT)
@@ -282,6 +284,10 @@ def self.tick
   now=Time.now.to_f
   return if now-@@configuration_tick<0.5
   @@configuration_tick=now
+  if @@channel.message_group_id && !@@core.session?(Session.name, Session.token)
+    close
+    return
+  end
   signature=configuration_signature
   if @@configuration_signature==nil
     @@configuration_signature=signature
@@ -521,6 +527,9 @@ else
   return true if @@channel.id==id
   end
   safe(false) {@@core.join_channel(id, password) if @@core!=nil}
+end
+def self.message_group_call(group_id, call_id=nil)
+  safe(false) { @@core.message_group_call(group_id, call_id) if @@core }
 end
 def self.leave
   if @@opened==false
@@ -795,13 +804,14 @@ end
 def self.whisper(userid)
   safe {@@core.whisper=userid if @@core!=nil}
   end
-def self.create(name="", public=true, bitrate=64, framesize=60, vbr_type=1, codec_application=0, prediction_disabled=false, fec=false, password=nil, spatialization=0, channels=2, lang='', width=30, height=30, key_len=256, waiting_type=0, permanent=false, motd="", allow_guests=false, conference_mode=0, blacklist_policy=1, p2p_enabled=false, p2p_participants_limit=2)
+def self.create(name="", public=true, bitrate=64, framesize=60, vbr_type=1, codec_application=0, prediction_disabled=false, fec=false, password=nil, spatialization=0, channels=2, lang='', width=30, height=30, key_len=256, waiting_type=0, permanent=false, motd="", allow_guests=false, conference_mode=0, blacklist_policy=1, p2p_enabled=false, p2p_participants_limit=2, voice_call_grace: false)
   if @@opened==false
   self.open
   delay(1)
   end
   @@created=nil
   params={'name'=>name, 'public'=>public, 'bitrate'=>bitrate, 'framesize'=>framesize, 'vbr_type'=>vbr_type, 'codec_application'=>codec_application, 'prediction_disabled'=>prediction_disabled, 'fec'=>fec, 'password'=>password, 'spatialization'=>spatialization, 'channels'=>channels, 'lang'=>lang, 'width'=>width, 'height'=>height, 'key_len'=>key_len, 'waiting_type'=>waiting_type, 'permanent'=>permanent, 'motd'=>motd, 'allow_guests'=>allow_guests, 'conference_mode'=>conference_mode, 'blacklist_policy'=>blacklist_policy, 'p2p_enabled'=>p2p_enabled, 'p2p_participants_limit'=>p2p_participants_limit}
+  params["voice_call_grace"] = true if voice_call_grace
   @@created=safe(nil) {@@core.create_channel(params) if @@core!=nil}
   return @@created
 end
@@ -890,6 +900,10 @@ LocalConfig["ConferenceStreamVolume"]=vol
     @@stream_volume=vol
   end
 def self.volume(user)
+  if user.is_a?(Integer) && @@core
+    member = channel.users.find { |u| u.id == user }
+    return ChannelUserVolume.new(user, *@@core.effective_volume(user, member.name)) if member
+  end
   v=self.volumes[user]
   v||=ChannelUserVolume.new(user, 100, false, false, false)
   v
@@ -901,6 +915,9 @@ def self.volumes
     vls[u] = ChannelUserVolume.new(u, @@volumes[u][0], @@volumes[u][1], @@volumes[u][2], @@volumes[u][3])
     end
   return vls
+end
+def self.use_for_legacy_listeners
+  safe { @@core.use_for_legacy_listeners if @@core }
 end
 def self.streamid_mutes
   @@streamid_mutes
@@ -956,6 +973,8 @@ def self.waiting_channel_id
         ch.users.push(ChannelUser.new(u['id'], u['name']))
       end
       ch.administrators=cha['administrators']||[]
+      policy=cha.fetch('invitation_policy', 'all')
+      ch.invitation_policy=%w[all list none].include?(policy) ? policy.to_sym : :none
       ch.whitelist=cha['whitelist']||[]      
       ch.banned=cha['banned']||[]
       ch.key_len=cha['key_len']
@@ -985,7 +1004,7 @@ def self.waiting_channel_id
             return @@opened
           end
           def self.userid
-            return @@userid
+            return @@core ? @@core.userid : @@userid
             end
           def self.channel
             return @@channel
@@ -1007,8 +1026,8 @@ end
 }
 return [@@x, @@y, @@dir]
 end
-def self.calling_play
-safe {@@core.calling_play if @@core!=nil}
+def self.calling_play(peer=nil)
+safe {@@core.calling_play(peer) if @@core!=nil}
 end
 def self.calling_stop
 safe {@@core.calling_stop if @@core!=nil}
@@ -1055,6 +1074,8 @@ end
             if params.is_a?(Hash)
                           ch=Channel.new
             ch.id=(params['id']||0).to_i
+            ch.message_group_id=params['message_group_id']
+            ch.call_id=params['call_id']
             ch.name=params['name']
             ch.framesize=(params['framesize']||60).to_f
             ch.bitrate=(params['bitrate']||0).to_i
@@ -1071,7 +1092,13 @@ end
             ch.groupid=params['groupid'].to_i
             ch.users=[]
             if params['users'].is_a?(Array)
-                                          ch.users=params['users'].map{|u| ChannelUser.new(u['id'], u['name'], false, u['supervisor'], u['speech_requested'], params['speakers'].is_a?(Array) && params['speakers'].include?(u['id']))}
+                                          ch.users=params['users'].map do |u|
+                member = ChannelUser.new(u['id'], u['name'], false, u['supervisor'], u['speech_requested'], Array(params['speakers']).include?(u['id']))
+                member.legacy_primary = u['legacy_primary']
+                member.multi_session = u['multi_session']
+                member.can_whisper = u['can_whisper']
+                member
+              end
             end
                         if params['waiting_users'].is_a?(Array)
               ch.users+=params['waiting_users'].map{|u| ChannelUser.new(u['id'], u['name'], true)}
@@ -1080,6 +1107,11 @@ end
             ch.height=params['height']
             ch.objects=params['objects'].map{|o|ChannelObject.new(o['id'], o['resid'], o['name'], o['x'], o['y'])}
             ch.administrators=params['administrators']||[]
+            policy=params.fetch('invitation_policy', 'all')
+            ch.invitation_policy=%w[all list none].include?(policy) ? policy.to_sym : :none
+            if ch.invitation_policy==:list && params['invitation_users'].is_a?(Array)
+              ch.invitation_users=params['invitation_users'].grep(String).reject{|name|name.strip.empty?}.uniq(&:downcase)
+            end
             ch.whitelist=params['whitelist']||[]      
                   ch.banned=params['banned']||[]
             ch.key_len=params['key_len']

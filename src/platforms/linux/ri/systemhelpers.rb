@@ -408,6 +408,7 @@ module EltenSystemHelpers
         else
           "$installer" || exit 1
         fi
+        rm -f "$installer"
         [ -x /opt/elten/elten ] && exec /opt/elten/elten
       SH
       ["/bin/sh", "-c", script, "elten-update", installer.to_s, silent ? "1" : "0"]
