@@ -157,6 +157,7 @@ end
 
 def self.shutdown
   close
+  ConferenceCalls.shutdown
   SteamAudio.free if defined?(::SteamAudio)
 rescue Exception
   Log.error("Conference shutdown: #{$!.class}: #{$!.message}")end

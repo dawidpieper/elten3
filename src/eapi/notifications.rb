@@ -101,6 +101,28 @@ module EltenAPI
         Session.feeds_clear
       end
 
+      def check_missed_call(call, caller, time, replaced: false)
+        key = session_key
+        return unless key && call.current?
+        Thread.new do
+          client = EltenLink::Client.new
+          begin
+            data = call.status(absolute: true, client: client)
+          rescue EltenLink::Error => e
+            raise unless call.current? && %w[network_error timeout].include?(e.code)
+            data = call.status(absolute: true, client: client)
+          end
+          missed = if data.key?("state")
+            %w[cancelled expired].include?(data["state"])
+          else
+            !replaced
+          end
+          enqueue_event("func" => "missed_call", "call_session" => key, "caller" => caller, "time" => time) if missed && call.current?
+        rescue EltenLink::Error => e
+          Log.warning("Missed call status failed: #{e.message}")
+        end
+      end
+
       def drain_events(limit=50)
         ensure_state
         start if !running?
@@ -347,7 +369,6 @@ module EltenAPI
         clear_events
         clear_responses
         clear_background_responses
-        enqueue_event("func" => "call_stop", "call_id" => @call_id, "caller" => @call_caller) if @ringingplaying == true || @call_id != nil
         @session_key = key
         @wnlasttime = nil
         @next_notification_expiration_at = 0.0
@@ -387,8 +408,6 @@ module EltenAPI
         @premiumpackages = []
         @auctions = nil
         @call_id = nil
-        @call_caller = nil
-        @ringingplaying = false
         cancel_status_requests
         @inflight_requests.clear
         @feed_request_pending = false
@@ -1018,24 +1037,19 @@ module EltenAPI
         if call.is_a?(Hash)
           return if call["id"] == @call_id
           @call_id = call["id"]
-          @call_caller = call["caller"]
-          @ringingplaying = true
           enqueue_event(
-            "func" => "call_start",
+            "func" => "call_start", "call_session" => key,
             "call_id" => call["id"],
             "caller" => call["caller"],
-            "time" => call["time"],
+            "time" => call["time"], "expires_at" => call["expires_at"],
             "channel" => call["channel"].to_i,
             "password" => call["channel_password"],
             "ringtone" => ringtone_for(call["caller"])
           )
-        elsif @ringingplaying == true || @call_id != nil
+        elsif @call_id
           call_id = @call_id
-          caller = @call_caller
-          @ringingplaying = false
           @call_id = nil
-          @call_caller = nil
-          enqueue_event("func" => "call_stop", "call_id" => call_id, "caller" => caller)
+          enqueue_event("func" => "call_stop", "call_id" => call_id, "call_session" => key)
         end
       end
 
@@ -1267,19 +1281,6 @@ module EltenAPI
         true
       end
 
-      def request_missed_call_status(key, call_id, caller)
-        return if call_id == nil
-        Thread.new do
-          Thread.current.report_on_exception = false
-          begin
-            active = EltenLink::Calls.active?(elten_link, call_id, absolute: true)
-            @background_responses << ["missed_call", active, [key, caller]]
-          rescue Exception
-            Log.error("Missed call status request error: #{$!.class}: #{$!.message}")
-          end
-        end
-      end
-
       def drain_background_responses(limit=10)
         count = 0
         while count < limit
@@ -1295,8 +1296,6 @@ module EltenAPI
             ensure
               finish_feed_request(data)
             end
-          when "missed_call"
-            handle_missed_call_response(answer, data)
           when "server_data"
             handle_server_data_response(answer, data)
           when "virtual_updates"
@@ -1308,14 +1307,6 @@ module EltenAPI
           end
           count += 1
         end
-      end
-
-      def handle_missed_call_response(answer, data)
-        request_key, request_caller = data
-        return if request_key != @session_key
-        enqueue_event("func" => "missed_call", "caller" => request_caller) if answer == true
-      rescue Exception
-        Log.error("Missed call status error: #{$!.class}: #{$!.message}")
       end
 
       def remember_notification(id=nil)
