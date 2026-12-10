@@ -5,33 +5,22 @@
 # You should have received a copy of the GNU General Public License along with Elten. If not, see <https://www.gnu.org/licenses/>. 
 
 module FeedNavigation
-  def handle_feed_expansion(list, feed)
-    return false unless feed
-    expanded = @feed_conversations.expanded?(feed)
-    if (list.collapsed? && expanded) ||
-        (list.expanded? && !expanded && @feed_conversations.has_replies?(feed))
-      toggle_feed_conversation(feed)
-      return true
-    end
-    false
+  def open_feed_responses(feed)
+    $scene = Scene_FeedViewer.new(feed, feed_parent: self)
   end
 
   def feed_conversation_status(feed)
     return "" unless @feed_conversations.representative?(feed)
-    states = []
-    if @feed_conversations.has_replies?(feed)
-      states << (@feed_conversations.expanded?(feed) ? p_("FeedViewer", "Expanded conversation") : p_("FeedViewer", "Collapsed conversation"))
-    end
-    states << p_("FeedViewer", "Unfollowed") if EltenAPI::FeedConversations.muted?(feed.conversation_id)
-    states.empty? ? "" : states.join(", ") + ". "
+    return "" unless EltenAPI::FeedConversations.muted?(feed.conversation_id)
+    p_("FeedViewer", "Unfollowed") + ". "
   end
 
   def feed_conversation_menu(menu, feed)
-    expanded = @feed_conversations.expanded?(feed)
     has_replies = @feed_conversations.has_replies?(feed)
     if has_replies
+      expanded = @feed_conversations.fully_expanded?(feed)
       menu.option(expanded ? p_("FeedViewer", "Collapse conversation") : p_("FeedViewer", "Expand conversation"), nil, "d") {
-        toggle_feed_conversation(feed)
+        set_feed_conversation_expanded(feed, !expanded)
       }
     end
     if Session.logged?
@@ -47,28 +36,30 @@ module FeedNavigation
         EltenAPI::FeedConversations.set_muted(feed.conversation_id, !muted)
         @feed_conversations.collapse(feed) unless muted
         refresh_conversation_view(feed)
-        if has_replies
-          alert(muted ? p_("FeedViewer", "Conversation followed and expanded") : p_("FeedViewer", "Conversation unfollowed and collapsed"))
-        else
-          alert(muted ? p_("FeedViewer", "Conversation followed") : p_("FeedViewer", "Conversation unfollowed"))
-        end
+        alert(muted ? p_("FeedViewer", "Conversation followed") : p_("FeedViewer", "Conversation unfollowed"))
       }
     end
   end
 
-  def toggle_feed_conversation(feed)
-    return unless @feed_generation == Session.feed_generation
-    if @feed_conversations.expanded?(feed)
-      @feed_conversations.collapse(feed)
-    else
+  def set_feed_conversation_expanded(feed, expanded)
+    return unless @feed_generation == Session.feed_generation && @feed_conversations.has_replies?(feed)
+    if expanded
+      return if @feed_conversations.fully_expanded?(feed)
       return unless expand_feed_conversation(feed)
+    else
+      return unless @feed_conversations.expanded?(feed)
+      @feed_conversations.collapse(feed)
     end
     refresh_conversation_view(feed)
   end
 
   def expand_feed_conversation(feed)
     return false unless @feed_generation == Session.feed_generation
-    return true if @feed_conversations.expanded?(feed)
+    return true if @feed_conversations.fully_expanded?(feed)
+    if @feed_conversations.replies_available?(feed)
+      @feed_conversations.expand(feed)
+      return true
+    end
     generation = Session.feed_generation
     begin
       messages = EltenLink::Feeds.responses(elten_link, feed.conversation_id)
@@ -145,23 +136,19 @@ class Scene_FeedViewer
       @sel.update
       break if $scene != self
       feed = @feeds[@sel.index]
-      if key_pressed?(:key_escape) || key_pressed?(:key_tab) ||
-          (!@first && @sel.collapsed? && (!feed || !@feed_conversations.expanded?(feed)))
+      if key_pressed?(:key_escape) || key_pressed?(:key_tab) || (!@first && keyboard_binding_pressed?([:left]))
         $scene = @feed_parent&.return_from_feed || @scene || Scene_Main.new
         break
       end
-      if handle_feed_expansion(@sel, feed)
-        next
+      if feed && keyboard_binding_pressed?([:right]) && feed.responses > 0 && !responses_shown?(feed)
+        open_feed_responses(feed)
+        break
       elsif feed && @sel.selected?
         feedshow(feed)
         @sel.focus if $scene == self
         loop_update
       end
     end
-  end
-
-  def open_feed_responses(feed)
-    toggle_feed_conversation(feed)
   end
 
   def conversation_option(f)
