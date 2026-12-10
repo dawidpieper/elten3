@@ -158,8 +158,8 @@ end
     if name != nil
 begin
             category_id = EltenLink::Blog.create_category(elten_link, blog: @owner, name: name)
-rescue EltenLink::Error
-  alert(_("Error"))
+rescue EltenLink::Error => error
+  alert(error.wordpress_reason || error.code || _("Error"))
 else
   alert(p_("Blog", "The category has been created."))
   @sel.rows.push([name,"0"])
@@ -179,8 +179,8 @@ def categoryrename
     if name != nil
 begin
       EltenLink::Blog.rename_category(elten_link, blog: @owner, category_id: @categories[@sel.index-1].id, name: name)
-rescue EltenLink::Error
-  alert(_("Error"))
+rescue EltenLink::Error => error
+  alert(error.wordpress_reason || error.code || _("Error"))
 else
   alert(p_("Blog", "The category has been renamed."))
   @sel.rows[@sel.index][0]=name
@@ -195,8 +195,8 @@ def categorydelete
           confirm(p_("Blog", "Are you sure you want to delete category %{category}?")%{ :category => @categories[@sel.index-1].name}) {
             begin
               EltenLink::Blog.delete_category(elten_link, blog: @owner, category_id: @categories[@sel.index-1].id)
-            rescue EltenLink::Error
-        alert(_("Error"))
+            rescue EltenLink::Error => error
+        alert(error.wordpress_reason || error.code || _("Error"))
 else
       alert(p_("Blog", "Category deleted"))
       @categories.delete_at(@sel.index-1)
@@ -260,14 +260,35 @@ speech_wait
 $blogownerstime=0
 begin
 blog_id = EltenLink::Blog.create_blog(elten_link, name: name, shared: @shared)
-rescue EltenLink::Error
-  alert(_("Error"))
+rescue EltenLink::Error => error
+  alert(error.wordpress_reason || error.code || _("Error"))
   $scene = @scene
   return
 end
 alert(p_("Blog", "The blog has been created."))
 speech_wait
-$scene=Scene_Blog_Options.new(blog_id, @scene)
+if @shared || show_introduction
+  $scene = Scene_Blog_Options.new(blog_id, @scene)
+else
+  $scene = @scene
+end
+  end
+
+  def show_introduction
+    information = EditBox.new(p_("Blog", "Getting started with your blog"), type: EditBox::Flags::ReadOnly | EditBox::Flags::MultiLine, text: p_("Blog", "Your blog uses WordPress, the software that publishes your posts as a website. You can write posts and manage your blog in Elten. You do not need to configure WordPress to start blogging.\n\nA domain is your blog's web address. Your blog already has one; you can change it in the blog settings. The settings also contain My WordPress account, where you can find your WordPress username and set a separate password, and a link to the WordPress admin panel. That panel opens in your browser and offers additional website settings."))
+    configure = Button.new(p_("Blog", "Configure blog"))
+    back = Button.new(p_("Blog", "Go to blog list"))
+    form = Form.new([information, configure, back])
+    configure_blog = false
+    configure.on(:press) do
+      configure_blog = true
+      form.resume
+    end
+    back.on(:press) { form.resume }
+    form.accept_button = back
+    form.cancel_button = back
+    form.wait
+    configure_blog
   end
 end
 
@@ -479,8 +500,8 @@ end
     confirm(p_("Blog", "Are you sure you want to delete post %{post}?")%{ :post => @post[@sel.index].name}) {
     begin
     EltenLink::Blog.delete_post(elten_link, blog: @owner, post_id: @post[@sel.index].id)
-    rescue EltenLink::Error
-      alert(_("Error"))
+    rescue EltenLink::Error => error
+      alert(error.wordpress_reason || error.code || _("Error"))
     else
       alert(p_("Blog", "Post deleted"))
       @post.delete_at(@sel.index)
@@ -1106,8 +1127,8 @@ def blogdelete
     confirm(p_("Blog", "All posts written on this blog will be lost. Are you sure you want to continue?")) {
   begin
   EltenLink::Blog.delete_blog(elten_link, blog: @blogs[@sel.index].id)
-  rescue EltenLink::Error
-    alert(_("Error"))
+  rescue EltenLink::Error => error
+    alert(error.wordpress_reason || error.code || _("Error"))
     return
   end
   alert(p_("Blog", "Blog deleted"))
@@ -1289,8 +1310,8 @@ if b.include?(Session.name)
     confirm(p_("Blog", "Are you sure you want to stop contributing to this blog?")) {
     begin
       EltenLink::Blog.leave_coworkers(elten_link, blog: @blogs[@sel.index].id)
-    rescue EltenLink::Error
-      alert(_("Error"))
+    rescue EltenLink::Error => error
+      alert(error.wordpress_reason || error.code || _("Error"))
     else
     alert(p_("Blog", "Blog left"))
   end
@@ -1450,8 +1471,8 @@ class Scene_Blog_Profile
         if j['display_name']!=""
         begin
         EltenLink::Blog.profile_set(elten_link, profile: j)
-        rescue EltenLink::Error
-          alert(_("Error"))
+        rescue EltenLink::Error => error
+          alert(error.wordpress_reason || error.code || _("Error"))
         else
           alert(_("Saved"))
                             speech_wait
@@ -1485,8 +1506,8 @@ class Scene_Blog_Profile
         if nps!=nil and rps!=nil
 begin
 EltenLink::Blog.profile_change_password(elten_link, elten_password: ps, wordpress_password: rps)
-rescue EltenLink::Error
-  alert(_("Error"))
+rescue EltenLink::Error => error
+  alert(error.wordpress_reason || error.code || _("Error"))
 else
   alert(_("Saved"))
 end
@@ -1619,8 +1640,8 @@ class Scene_Blog_Post_Move
         if @form.fields[2].pressed?
 begin
 EltenLink::Blog.move_post(elten_link, blog: @owner, post_id: @post, destination: @blogids[@form.fields[0].index], move_type: @form.fields[1].index)
-rescue EltenLink::Error
-  alert(_("Error"))
+rescue EltenLink::Error => error
+  alert(error.wordpress_reason || error.code || _("Error"))
 else
   alert(p_("Blog", "The post has been moved."))
 end
@@ -1735,8 +1756,8 @@ def apply_settings
   begin
     EltenLink::Blog.options_set(elten_link, blog: @blog, options: j)
     @changed=false
-  rescue EltenLink::Error
-    alert(_("Error"))
+  rescue EltenLink::Error => error
+    alert(error.wordpress_reason || error.code || _("Error"))
   end
   end
 def make_window
@@ -1892,8 +1913,8 @@ def load_others
   make_setting(p_("Blog", "Open WordPress admin panel in my browser"), :custom, Proc.new{
 begin
 bt=EltenLink::Blog.domain_info(elten_link, blog: @blog)
-rescue EltenLink::Error
-      alert(_("Error"))
+rescue EltenLink::Error => error
+      alert(error.wordpress_reason || error.code || _("Error"))
       return $scene=Scene_Main.new
 else
   d="https://"+bt.domain+"/wp-admin"
@@ -2050,8 +2071,8 @@ class Scene_Blog_Tags
     if tagname!=nil
       begin
       tagid=EltenLink::Blog.tag_create(elten_link, blog: @owner, name: tagname)
-      rescue EltenLink::Error
-        alert(_("Error"))
+      rescue EltenLink::Error => error
+        alert(error.wordpress_reason || error.code || _("Error"))
       else
         @tags.push(Struct_Blog_Tag.new(tagid.to_i))
         @tags.last.name=tagname
@@ -2569,8 +2590,8 @@ if suc
     def assign(comment, status)
       begin
       EltenLink::Blog.comment_assign(elten_link, blog: @blog, comment_id: comment.id, status: status)
-      rescue EltenLink::Error
-        alert(_("Error"))
+      rescue EltenLink::Error => error
+        alert(error.wordpress_reason || error.code || _("Error"))
       end
     refresh
     @sel.say_option
@@ -2689,8 +2710,8 @@ class Scene_Blog_Domain
   def main
     begin
     bt=EltenLink::Blog.domain_info(elten_link, blog: @blog)
-    rescue EltenLink::Error
-      alert(_("Error"))
+    rescue EltenLink::Error => error
+      alert(error.wordpress_reason || error.code || _("Error"))
       return $scene=Scene_Main.new
     end
     @trname=bt.suggested
@@ -2796,8 +2817,8 @@ if externalchangecheck(dom)==false
 end
 begin
 EltenLink::Blog.domain_change(elten_link, blog: @blog, domain: dom)
-rescue EltenLink::Error
-  alert(_("Error"))
+rescue EltenLink::Error => error
+  alert(error.wordpress_reason || error.code || _("Error"))
   return false
 else
   alert(p_("Blog", "Blog domain changed"))

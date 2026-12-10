@@ -101,6 +101,28 @@ module EltenAPI
         Session.feeds_clear
       end
 
+      def check_missed_call(call, caller, time, replaced: false)
+        key = session_key
+        return unless key && call.current?
+        Thread.new do
+          client = EltenLink::Client.new
+          begin
+            data = call.status(absolute: true, client: client)
+          rescue EltenLink::Error => e
+            raise unless call.current? && %w[network_error timeout].include?(e.code)
+            data = call.status(absolute: true, client: client)
+          end
+          missed = if data.key?("state")
+            %w[cancelled expired].include?(data["state"])
+          else
+            !replaced
+          end
+          enqueue_event("func" => "missed_call", "call_session" => key, "caller" => caller, "time" => time) if missed && call.current?
+        rescue EltenLink::Error => e
+          Log.warning("Missed call status failed: #{e.message}")
+        end
+      end
+
       def drain_events(limit=50)
         ensure_state
         start if !running?
@@ -347,7 +369,6 @@ module EltenAPI
         clear_events
         clear_responses
         clear_background_responses
-        enqueue_event("func" => "call_stop", "call_id" => @call_id, "caller" => @call_caller) if @ringingplaying == true || @call_id != nil
         @session_key = key
         @wnlasttime = nil
         @next_notification_expiration_at = 0.0
@@ -387,8 +408,6 @@ module EltenAPI
         @premiumpackages = []
         @auctions = nil
         @call_id = nil
-        @call_caller = nil
-        @ringingplaying = false
         cancel_status_requests
         @inflight_requests.clear
         @feed_request_pending = false
@@ -1018,23 +1037,19 @@ module EltenAPI
         if call.is_a?(Hash)
           return if call["id"] == @call_id
           @call_id = call["id"]
-          @call_caller = call["caller"]
-          @ringingplaying = true
           enqueue_event(
-            "func" => "call_start",
+            "func" => "call_start", "call_session" => key,
             "call_id" => call["id"],
             "caller" => call["caller"],
+            "time" => call["time"], "expires_at" => call["expires_at"],
             "channel" => call["channel"].to_i,
             "password" => call["channel_password"],
             "ringtone" => ringtone_for(call["caller"])
           )
-        elsif @ringingplaying == true || @call_id != nil
+        elsif @call_id
           call_id = @call_id
-          caller = @call_caller
-          @ringingplaying = false
           @call_id = nil
-          @call_caller = nil
-          enqueue_event("func" => "call_stop", "call_id" => call_id, "caller" => caller)
+          enqueue_event("func" => "call_stop", "call_id" => call_id, "call_session" => key)
         end
       end
 
@@ -1050,6 +1065,9 @@ module EltenAPI
           if notification["cat"] == "grouprole"
             title = NotificationGroups.group_role_title(notification["payload"])
             notification = notification.merge("alert" => title) if title
+          elsif notification["cat"] == "message" && notification["sound"] == "notification_message" &&
+                NotificationGroups.group_message?(notification["payload"])
+            notification = notification.merge("sound" => "notification_groupmessage")
           end
           queued << notification
         end
@@ -1166,7 +1184,9 @@ module EltenAPI
         return unless payload.is_a?(Hash) && payload["success"] == true
 
         response_data = payload["data"].is_a?(Hash) ? payload["data"] : {}
-        NotificationGroups.refresh_virtual_notifications(system_updates_from_response(response_data))
+        updates = system_updates_from_response(response_data)
+        NotificationGroups.refresh_virtual_notifications(updates)
+        enqueue_event("func" => "program_updates", "session_key" => key) unless updates.apps.empty?
         @next_virtual_update_check_at = monotonic_time + VIRTUAL_UPDATE_CHECK_INTERVAL
       rescue JSON::ParserError
         Log.warning("Notification virtual update JSON parse error")
@@ -1218,24 +1238,22 @@ module EltenAPI
         reset = @lastfeeds.nil?
         changed = {}
         pending_likes = Session.pending_feed_likes
-        played = false
+        updated_conversations = []
         feeds.each do |id, current|
           previous = @lastfeeds && @lastfeeds[id]
           next if !pending_likes.key?(id) && EltenLink::Feeds.same_message?(previous, current)
-          if !previous && !reset && current.message != ""
+          if !previous && !reset && current.message != "" && !EltenAPI::FeedConversations.muted?(current.conversation_id, user: key[0])
             if mention?(current.message) && !EltenAPI::UI.notifications_muted?
-              enqueue_event("func" => "notif", "sound" => "feed_mention", "feed_generation" => generation)
+              enqueue_event("func" => "notif", "sound" => "feed_mention", "feed_generation" => generation, "feed_conversation" => current.conversation_id)
             end
-            unless played
-              played = true
-              if !EltenAPI::UI.notifications_muted? && Configuration.disablefeednotifications != true
-                enqueue_event("func" => "notif", "sound" => "feed_update", "feed_generation" => generation)
-              end
-            end
+            updated_conversations << current.conversation_id
           end
           changed[id] = current
         end
         return unless generation == Session.feed_generation_for(key)
+        if !updated_conversations.empty? && !EltenAPI::UI.notifications_muted? && Configuration.disablefeednotifications != true
+          enqueue_event("func" => "notif", "sound" => "feed_update", "feed_generation" => generation, "feed_conversations" => updated_conversations.uniq)
+        end
         @feedstime = [@feedstime.to_i, response_data["feedtime"].to_i, @ag_feedtime.to_i].max
         @ag_feed = request_data["feed"].to_i
         @ag_feedtime = [@ag_feedtime.to_i, request_data["feedtime"].to_i, @feedstime.to_i].max
@@ -1263,19 +1281,6 @@ module EltenAPI
         true
       end
 
-      def request_missed_call_status(key, call_id, caller)
-        return if call_id == nil
-        Thread.new do
-          Thread.current.report_on_exception = false
-          begin
-            active = EltenLink::Calls.active?(elten_link, call_id, absolute: true)
-            @background_responses << ["missed_call", active, [key, caller]]
-          rescue Exception
-            Log.error("Missed call status request error: #{$!.class}: #{$!.message}")
-          end
-        end
-      end
-
       def drain_background_responses(limit=10)
         count = 0
         while count < limit
@@ -1291,8 +1296,6 @@ module EltenAPI
             ensure
               finish_feed_request(data)
             end
-          when "missed_call"
-            handle_missed_call_response(answer, data)
           when "server_data"
             handle_server_data_response(answer, data)
           when "virtual_updates"
@@ -1304,14 +1307,6 @@ module EltenAPI
           end
           count += 1
         end
-      end
-
-      def handle_missed_call_response(answer, data)
-        request_key, request_caller = data
-        return if request_key != @session_key
-        enqueue_event("func" => "missed_call", "caller" => request_caller) if answer == true
-      rescue Exception
-        Log.error("Missed call status error: #{$!.class}: #{$!.message}")
       end
 
       def remember_notification(id=nil)

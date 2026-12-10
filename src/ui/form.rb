@@ -305,6 +305,10 @@ class FormTimer
   def stop
     @starttime=@monotonic_starttime=nil
   end
+  def remaining
+    return nil if @monotonic_starttime == nil || @completed
+    [@time - (Process.clock_gettime(Process::CLOCK_MONOTONIC) - @monotonic_starttime), 0].max
+  end
   def update
     starttime=@monotonic_starttime
     return if starttime==nil || @completed==true
