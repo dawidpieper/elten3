@@ -193,18 +193,28 @@ end
 end
     end
   end
-      menu.option(p_("Conference", "Invite"), nil, "n") {
+    ch=Conference.channel
+    core=Conference.core
+    menu.option(p_("Conference", "Invite"), nil, "n") {
+      current=Conference.channel
+      next if ch.uuid!=current.uuid
       timeout_break
-user=input_user(p_("Conference", "User to invite"))
-if user!=nil
-  if user_exists(user)
-    invite(user)
-  else
-    alert(p_("Conference", "User not found"))
-    end
-end
-@form.focus
-    }
+      prompt=p_("Conference", "User to invite")
+      case current.invitation_policy
+      when :all
+        user=input_user(prompt)
+      when :list
+        next if current.invitation_users.empty?
+        user=select_action(current.invitation_users, header: prompt)
+      else
+        next
+      end
+      current=Conference.channel
+      if user!=nil && ch.id==current.id && ch.uuid==current.uuid && core==Conference.core
+        invite(user)
+      end
+      @form.focus
+    } if ch.id>0 && (ch.invitation_policy==:all || (ch.invitation_policy==:list && !ch.invitation_users.empty?))
   menu.submenu(p_("Conference", "Conference")) {|menu|context(menu)}
     }
     @close_hook = Conference.on(:close) {@form.resume}
