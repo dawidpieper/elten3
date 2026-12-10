@@ -4,6 +4,8 @@
 # Elten is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
 # You should have received a copy of the GNU General Public License along with Elten. If not, see <https://www.gnu.org/licenses/>.
 
+require "tempfile"
+
 module EltenAPI
   module Controls
     private
@@ -40,6 +42,7 @@ super(label)
     @btn_tags = Button.new(p_("Conference", "Edit metadata and chapters")),
     @btn_play = Button.new(p_("EAPI_Form", "Play")),
     @btn_encodeplay = Button.new(p_("EAPI_Form", "Encode and play")),
+    @btn_adjust = Button.new(p_("EAPI_Form", "Adjust recording")),
     @btn_delete = Button.new(p_("EAPI_Form", "Delete recording")),
     @btn_select = Button.new(p_("EAPI_Form", "Ready"))
     ], index: 0, silent: false, quiet: true)
@@ -49,6 +52,15 @@ super(label)
     @form.hide(@btn_play)
     @form.hide(@btn_encodeplay)
     @form.hide(@btn_delete)
+    @form.hide(@btn_adjust)
+    @form.bind_context do |menu|
+      if @recorder != nil
+        menu.option(p_("EAPI_Form", "Remaining recording time"), nil, :t) { announce_remaining_time }
+      end
+    end
+    [@btn_pause, @btn_stop].each do |button|
+      button.add_tip(p_("EAPI_Form", "Use Ctrl+T to check the remaining recording time.").sub(/Ctrl/i, main_modifier_name))
+    end
     @btn_record.on(:press) {
         if @status==0 or confirm(p_("EAPI_Form", "Are you sure you want to delete the previous recording and create a new one?"))
           @current_filename = @filename
@@ -65,6 +77,7 @@ super(label)
     @form.hide(@btn_encoder)
     @form.hide(@btn_encodeplay)
     @form.hide(@btn_delete)
+    @form.hide(@btn_adjust)
     @form.show(@btn_pause)
     @form.show(@btn_stop)
     if @timelimit>5
@@ -93,6 +106,7 @@ end
     @form.show(@btn_encoder)
     @form.show(@btn_usefile)
     @form.show(@btn_delete)
+    @form.show(@btn_adjust)
     @btn_record.label = p_("EAPI_Form", "Record again")
     @btn_pause.label = p_("EAPI_Form", "Pause recording")
     @form.index=0
@@ -122,6 +136,10 @@ set_source(file)
       @btn_play.press
     end
     }
+    @btn_adjust.on(:press) do
+      adjust_recording
+      @form.focus
+    end
     @btn_pause.on(:press) {
     if @recorder.paused
       @btn_pause.label = p_("EAPI_Form", "Pause recording")
@@ -166,6 +184,7 @@ delete_audio
           end
         end
         @form.hide(@btn_delete)
+        @form.hide(@btn_adjust)
         @form.hide(@btn_tags)
         @form.hide(@btn_play)
         @status=0
@@ -451,6 +470,15 @@ form.resume
       def empty?
         @status==0
       end
+      def announce_remaining_time
+        return if @recorder == nil
+        if @timelimit <= 0
+          speak(p_("EAPI_Form", "No recording time limit."))
+        else
+          seconds = (@recstoptimer.remaining || 0).ceil
+          speak(np_("EAPI_Form", "%{count} second remaining", "%{count} seconds remaining", seconds) % {count: seconds})
+        end
+      end
       def source
         @status==2 ? @current_filename : nil
       end
@@ -495,6 +523,7 @@ form.resume
         @form.show(@btn_encodeplay)
         end
         @form.show(@btn_delete)
+        @form.show(@btn_adjust)
         end
       def get_recording_file(force=false)
         @last_tags||=nil
@@ -527,6 +556,62 @@ form.resume
           end
         return @filename
         end
+      def adjust_recording
+        return if @status != 2
+        volumes = (10..300).step(10).to_a
+        volume = ListBox.new(volumes.map { |value| "#{value}%" }, header: p_("EAPI_Form", "Recording volume"), index: volumes.index(100))
+        preview = Button.new(p_("EAPI_Form", "Preview"))
+        apply = Button.new(_("Apply"))
+        cancel = Button.new(_("Cancel"))
+        form = Form.new([volume, preview, apply, cancel])
+        form.accept_button = apply
+        form.cancel_button = cancel
+        preview.on(:press) do
+          with_adjusted_recording(volumes[volume.index]) do |file|
+            player(file, label: p_("EAPI_Form", "Recording preview"))
+          end
+          form.focus
+        end
+        apply.on(:press) do
+          if volumes[volume.index] == 100
+            form.resume
+          else
+            with_adjusted_recording(volumes[volume.index]) do |file|
+              FileUtils.mv(file, @filename)
+              set_source(@filename)
+              @last_tags = get_tags
+              @form.hide(@btn_encodeplay)
+              form.resume
+            end
+          end
+        end
+        cancel.on(:press) { form.resume }
+        form.wait
+      end
+
+      private def with_adjusted_recording(volume)
+        temporary = Tempfile.create(["elten-recording-", ".opus"], Dirs.temp)
+        path = temporary.path
+        temporary.close
+        tags = get_tags
+        Tasks.run(title: p_("EAPI_Form", "Adjusting recording. Press Escape to cancel.")) do
+          audio = Audio.open(@current_filename)
+          audio = audio.segment(from: 0, to: @timelimit) if @timelimit > 0
+          audio = audio.with_attribute(VolumeSoundAttribute, volume / 100.0)
+          encoder = OpusEncoder.new(bitrate: @bitrate, framesize: @framesize,
+            application: @application == 2048 ? :voip : :audio, vbr: @usevbr != 0)
+          audio.export(path, encoder: encoder, metadata: tags)
+        end
+        yield path
+      rescue Tasks::Cancelled
+        nil
+      rescue StandardError => error
+        Log.error("Recording volume adjustment failed: #{error.class}: #{error.message}")
+        alert(p_("EAPI_Form", "The recording could not be adjusted."))
+        nil
+      ensure
+        File.delete(path) if path != nil && File.file?(path)
+      end
 end
 
 

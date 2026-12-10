@@ -304,7 +304,7 @@ module TasksSceneHelpers
                elsif goal && parent.due?
                  parent.plantime
                else
-                 Time.now
+                 EltenLink::TimeZones.local_times(timezone, today, 23, 59, 59, resolve: true).last
                end
     due_time = EltenLink::TimeZones.local(timezone, due_time)
     min_year = [due_time.year, Time.now.year].min
@@ -365,6 +365,9 @@ module TasksSceneHelpers
         index: due_index
       ),
       btn_due = DateField.new(p_("Tasks", "Custom due date"), date: due_time, years: (min_year..max_year)),
+      chk_time = CheckBox.new(p_("Tasks", "Set a due time"), checked: task != nil && task.due? && [due_time.hour, due_time.min, due_time.sec] != [23, 59, 59]),
+      lst_hour = ListBox.new((0..23).map { |value| format("%02d", value) }, header: p_("Tasks", "Hour"), index: due_time.hour),
+      lst_minute = ListBox.new((0..59).map { |value| format("%02d", value) }, header: p_("Tasks", "Minute"), index: due_time.min),
       lst_repeat = ListBox.new(repeat_labels, header: p_("Tasks", "Repeat"), index: repeat_index),
       edt_repeat_days = EditBox.new(p_("Tasks", "Number of days"), type: EditBox::Flags::Numbers, text: custom_repeat, quiet: true),
       btn_save = Button.new(task == nil ? p_("Tasks", "Add task") : _("Save")),
@@ -380,9 +383,17 @@ module TasksSceneHelpers
     form.hide(lst_repeat) if goal
     selected_due = proc { due_entries[due_control.index.to_i][1] }
     manual_due_selected = proc { selected_due.call == :custom }
-    due_control.on(:move) do
+    update_due_fields = proc do
+      due = selected_due.call
       manual_due_selected.call ? form.show(btn_due) : form.hide(btn_due)
+      has_date = due == :custom || due.is_a?(Date)
+      has_date ? form.show(chk_time) : form.hide(chk_time)
+      [lst_hour, lst_minute].each do |field|
+        has_date && chk_time.checked ? form.show(field) : form.hide(field)
+      end
     end
+    chk_time.on(:change) { update_due_fields.call }
+    due_control.on(:move) { update_due_fields.call }
     due_control.trigger(:move)
     lst_project.on(:move) do
       selected_user = lst_performer.index.to_i.zero? ? nil : performer_users[lst_performer.index - 1]
@@ -395,23 +406,25 @@ module TasksSceneHelpers
     accepted = false
     plantime = nil
     frequency = 0
-    init_name = edt_name.text.to_s
-    init_desc = edt_description.text.to_s
-    init_repeat_index = lst_repeat.index.to_i
-    init_repeat_days = edt_repeat_days.text.to_s
-    unchanged = proc do
-      edt_name.text.to_s == init_name &&
-        edt_description.text.to_s == init_desc &&
-        lst_repeat.index.to_i == init_repeat_index &&
-        (!custom_repeat_selected.call || edt_repeat_days.text.to_s == init_repeat_days)
+    current_state = proc do
+      due = selected_due.call
+      due = btn_due.date if due == :custom
+      deadline = if due.is_a?(Date)
+                   chk_time.checked ? [due, lst_hour.index, lst_minute.index, true] : [due, 23, 59, false]
+                 else
+                   due
+                 end
+      [edt_name.text.to_s, edt_description.text.to_s, lst_project.index, lst_performer.index,
+       deadline, lst_repeat.index, custom_repeat_selected.call ? edt_repeat_days.text.to_s : nil]
     end
+    initial_state = current_state.call
     dialog_open
     loop do
       loop_update
       form.update
       if key_pressed?(:key_escape) ||
           ((key_pressed?(:key_enter) || key_pressed?(:key_space)) && fields[form.index] == btn_cancel)
-        break if unchanged.call || confirm(p_("Tasks", "Are you sure you want to close without saving?"))
+        break if current_state.call == initial_state || confirm(p_("Tasks", "Are you sure you want to close without saving?"))
       end
       if (key_pressed?(:key_enter) || key_pressed?(:key_space)) && fields[form.index] == btn_save
         if edt_name.text.to_s.strip.empty?
@@ -421,11 +434,12 @@ module TasksSceneHelpers
           due = selected_due.call
           due = btn_due.date if due == :custom
           if due.is_a?(Date)
-            plantime = if task&.due? && due == due_time.to_date
-                         task.plantime
-                       else
-                         EltenLink::TimeZones.local_times(timezone, due, 23, 59, 59, resolve: true).last
-                       end
+            if chk_time.checked
+              plantime = task_due_time(timezone, due, lst_hour.index, lst_minute.index, due_time)
+              next if plantime == nil
+            else
+              plantime = EltenLink::TimeZones.local_times(timezone, due, 23, 59, 59, resolve: true).last
+            end
           else
             plantime = nil
           end
@@ -471,7 +485,32 @@ module TasksSceneHelpers
   end
 
   def task_date_label(time)
-    format_localized_date(task_date(time))
+    return format_localized_date(task_date(time)) if [time.hour, time.min, time.sec] == [23, 59, 59]
+    "#{format_localized_date(task_date(time))}, #{time.strftime("%H:%M")}"
+  end
+
+  def task_due_time(timezone, date, hour, minute, previous=nil)
+    if previous != nil && [previous.hour, previous.min, previous.sec] != [23, 59, 59] &&
+        [previous.to_date, previous.hour, previous.min] == [date, hour, minute]
+      return previous
+    end
+
+    times = EltenLink::TimeZones.local_times(timezone, date, hour, minute, 0)
+    return times.first if times.size == 1
+
+    labels = times.map { |time| "#{time.strftime("%H:%M %Z")} (#{EltenLink::TimeZones.offset_label(time.utc_offset)})" }
+    selected = selector(
+      labels,
+      header: p_("Tasks", "%{time} occurs twice in this time zone. Choose which occurrence to use.") % {
+        time: "#{date} #{format("%02d:%02d", hour, minute)}"
+      },
+      cancel_index: -1,
+      start_index: 0
+    )
+    selected >= 0 ? times[selected] : nil
+  rescue TZInfo::PeriodNotFound
+    alert(p_("Tasks", "This time does not exist in the selected time zone because the clocks move forwards. Choose another time."))
+    nil
   end
 
   def task_repeat_label(task)

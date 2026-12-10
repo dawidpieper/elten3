@@ -154,6 +154,7 @@ def apply_settings
   stop_speaker_preview
   save_category
   begin
+    automatic_program_updates = load_configuration_boolean("Updates", "AutoUpdatePrograms", false)
     for k in @values.keys
       v=@values[k]
       if k[0]==:extension_setting
@@ -162,6 +163,9 @@ def apply_settings
       else
         writeconfig(k[0], k[1], v)
       end
+    end
+    if automatic_program_updates != load_configuration_boolean("Updates", "AutoUpdatePrograms", false)
+      Scene_Programs.request_automatic_update_check
     end
     if load_configuration(apply: true).any?
       @values.clear
@@ -252,7 +256,7 @@ def make_window
           ["disabled", "hidden", "visible"]
         ) if tray_supported?
         make_setting(p_("Settings", "Check for updates at startup"), :bool, "Updates", "CheckAtStartup")
-        make_setting(p_("Settings", "Automatically update programs installed from the program centre when I log in"), :bool, "Updates", "AutoUpdatePrograms")
+        make_setting(p_("Settings", "Automatically update programs installed from the program centre"), :bool, "Updates", "AutoUpdatePrograms")
         make_setting(p_("Settings", "Updates branch"), [p_("Settings", "Auto"),p_("Settings", "Stable"), p_("Settings", "RC"), p_("Settings", "Beta")], "Updates", "Branch", ["auto","stable","rc","beta"])
         make_setting(p_("Settings", "Send Elten usage reports"), :bool, "Privacy", "RegisterActivity")
       end
