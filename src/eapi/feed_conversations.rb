@@ -22,12 +22,12 @@ module EltenAPI
     class View
       attr_reader :rows
 
-      def initialize(show_replies: false)
-        @expanded = Hash.new(show_replies)
-        @loaded = {}
+      def initialize(user:)
+        @user = user
+        @expanded = Hash.new(true)
         @rows = []
         @representatives = {}
-        @conversation_sizes = {}
+        @expandable = {}
       end
 
       def expanded?(feed)
@@ -38,26 +38,12 @@ module EltenAPI
         @representatives[feed.conversation_id]&.id == feed.id
       end
 
-      def has_replies?(feed)
-        feed.responses > 0 || feed.response > 0 || @conversation_sizes.fetch(feed.conversation_id, 0) > 1
+      def expandable?(feed)
+        @expandable.key?(feed.conversation_id)
       end
 
-      def replies_available?(feed)
-        id = feed.conversation_id
-        root = @representatives[id]
-        root && root.id == id && @conversation_sizes[id] > root.responses
-      end
-
-      def fully_expanded?(feed)
-        expanded?(feed) && (@loaded.key?(feed.conversation_id) || replies_available?(feed))
-      end
-
-      def expand(feed, messages = nil)
-        id = feed.conversation_id
-        if messages
-          @loaded[id] = messages.select { |message| message.conversation_id == id }.to_h { |message| [message.id, message] }
-        end
-        @expanded[id] = true
+      def expand(feed)
+        @expanded.delete(feed.conversation_id)
       end
 
       def collapse(feed)
@@ -65,16 +51,18 @@ module EltenAPI
       end
 
       def rebuild(messages)
-        records = @loaded.values.reduce({}) { |all, group| all.merge(group) }
-        messages.each { |message| records[message.id] = message }
-        groups = records.values.select { |feed| feed.message != "" || feed.audio_url != "" }.group_by(&:conversation_id)
-        @conversation_sizes = groups.transform_values(&:size)
+        groups = messages.select { |feed| feed.message != "" || feed.audio_url != "" }.group_by(&:conversation_id)
+        @expandable.clear
         @representatives = {}
         @rows = groups.keys.sort.reverse.flat_map do |id|
           group = groups[id].sort_by(&:id).reverse
           representative = group.find { |feed| feed.id == id } || group.last
           @representatives[id] = representative
-          @expanded[id] ? group : [representative]
+          group.select do |feed|
+            next true if feed.equal?(representative) || !Common::FeedMessage.mentions_user?(feed.message, @user)
+            @expandable[id] = true
+            @expanded[id]
+          end
         end
       end
 

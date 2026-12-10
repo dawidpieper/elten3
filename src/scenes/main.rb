@@ -269,7 +269,7 @@ def focus_current_control
   when :actions
     @acsel.focus if @acsel!=nil
   when :feed
-    refresh_feed_list
+    refresh_feed_list(force: @from_feed)
     if @from_feed
       @feedsel&.focus(announce_header: false)
     else
@@ -516,13 +516,17 @@ def feed_update
     end
     loop_update
   elsif keyboard_binding_pressed?([:right]) && feed.responses > 0
-    @notification_focus = :keep_current
     open_feed_responses(feed)
   elsif keyboard_binding_pressed?([:right, :shift])
     set_feed_conversation_expanded(feed, true)
   elsif keyboard_binding_pressed?([:left, :shift])
     set_feed_conversation_expanded(feed, false)
   end
+end
+
+def open_feed_responses(feed)
+  @notification_focus = :keep_current
+  super
 end
 
 def qacindex
@@ -718,7 +722,7 @@ def feeds_load(fc=false)
 end
 
 def refresh_feed_list(force: false)
-  @feed_conversations = EltenAPI::FeedConversations::View.new(show_replies: true) if @feed_generation != Session.feed_generation || !@feed_conversations
+  @feed_conversations = EltenAPI::FeedConversations::View.new(user: Session.name) if @feed_generation != Session.feed_generation || !@feed_conversations
   batch = Session.take_feed_changes(@feed_revision)
   generation = Session.feed_generation
   request = pending_feed_selection
@@ -786,8 +790,9 @@ def set_feed_rows(rows, options, records, selected_id)
     @feedsel.index = index
   else
     @feedsel = ListBox.new(options, header: p_("Main", "Feed"), keys: ids, index: index)
-    @feedsel.add_tip(p_("FeedViewer", "Press Right Arrow to open a conversation. Use Shift+Right Arrow to show its replies here and Shift+Left Arrow to hide them."))
-    @feedsel.add_tip(p_("FeedViewer", "Use Control+D to expand or collapse a conversation. Use Control+L to follow or unfollow it on this device. Following also expands the conversation; unfollowing collapses it."))
+    @feedsel.add_tip(p_("FeedViewer", "Press Right Arrow to show replies. Press Control+D to open the conversation from a post or a reply."))
+    @feedsel.add_tip(p_("FeedViewer", "Use Shift+Right Arrow to show messages that mention you in this conversation and Shift+Left Arrow to hide them."))
+    @feedsel.add_tip(p_("FeedViewer", "Use Control+L to follow or unfollow the conversation on this device."))
     @feedsel.bind_context { |menu| feeds_context(menu) }
     @feedsel.on(:move) do
       feed = @feeds[@feedsel.index]
