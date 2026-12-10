@@ -6,19 +6,23 @@
 
 module FeedNavigation
   def open_feed_responses(feed)
-    $scene = Scene_FeedViewer.new(feed, feed_parent: self)
+    set_feed_conversation_expanded(feed, true)
   end
 
   def feed_conversation_status(feed)
     return "" unless @feed_conversations.representative?(feed)
-    return "" unless EltenAPI::FeedConversations.muted?(feed.conversation_id)
-    p_("FeedViewer", "Unfollowed") + ". "
+    parts = []
+    if @feed_conversations.has_replies?(feed) && !@feed_conversations.expanded?(feed)
+      parts << EltenAPI::SpeechCommands::SoundCommand.new("listbox_itemcontaining", p_("FeedViewer", "Collapsed conversation") + ". ", "->", immediate: true)
+    end
+    parts << p_("FeedViewer", "Unfollowed") + ". " if EltenAPI::FeedConversations.muted?(feed.conversation_id)
+    EltenAPI::SpeechSequence.new(parts)
   end
 
   def feed_conversation_menu(menu, feed)
     has_replies = @feed_conversations.has_replies?(feed)
     if has_replies
-      expanded = @feed_conversations.fully_expanded?(feed)
+      expanded = @feed_conversations.focused?(feed)
       menu.option(expanded ? p_("FeedViewer", "Collapse conversation") : p_("FeedViewer", "Expand conversation"), nil, "d") {
         set_feed_conversation_expanded(feed, !expanded)
       }
@@ -44,7 +48,7 @@ module FeedNavigation
   def set_feed_conversation_expanded(feed, expanded)
     return unless @feed_generation == Session.feed_generation && @feed_conversations.has_replies?(feed)
     if expanded
-      return if @feed_conversations.fully_expanded?(feed)
+      return if @feed_conversations.focused?(feed)
       return unless expand_feed_conversation(feed)
     else
       return unless @feed_conversations.expanded?(feed)
@@ -55,8 +59,7 @@ module FeedNavigation
 
   def expand_feed_conversation(feed)
     return false unless @feed_generation == Session.feed_generation
-    return true if @feed_conversations.fully_expanded?(feed)
-    if @feed_conversations.replies_available?(feed)
+    if @feed_conversations.fully_expanded?(feed) || @feed_conversations.replies_available?(feed)
       @feed_conversations.expand(feed)
       return true
     end
@@ -100,11 +103,7 @@ class Scene_FeedViewer
       if @n.is_a?(String)
         @feeds = EltenLink::Feeds.show(elten_link, @n)
       elsif @n.is_a?(FeedMessage)
-        if @n.responses>0
-          @feeds = EltenLink::Feeds.responses(elten_link, @n.id)
-        elsif @n.response>0
-          @feeds = EltenLink::Feeds.responses(elten_link, @n.response)
-        end
+        @feeds = EltenLink::Feeds.responses(elten_link, @n.conversation_id)
       end
     rescue EltenLink::Error => e
       Log.warning("Feed viewer load failed: #{e.message}")
@@ -140,9 +139,10 @@ class Scene_FeedViewer
         $scene = @feed_parent&.return_from_feed || @scene || Scene_Main.new
         break
       end
-      if feed && keyboard_binding_pressed?([:right]) && feed.responses > 0 && !responses_shown?(feed)
+      if feed && keyboard_binding_pressed?([:right]) && @feed_conversations.has_replies?(feed) && !@feed_conversations.focused?(feed)
         open_feed_responses(feed)
-        break
+      elsif feed && keyboard_binding_pressed?([:left])
+        set_feed_conversation_expanded(feed, false)
       elsif feed && @sel.selected?
         feedshow(feed)
         @sel.focus if $scene == self
@@ -160,7 +160,6 @@ begin
 parts << format_date(Time.at(f.time))
 rescue Exception
   end
-parts << EltenAPI::SpeechCommands::SoundCommand.new("listbox_itemcontaining", " "+p_("EAPI_Speech", "Containing")+": ", "->", immediate: true) if f.responses>0
 EltenAPI::SpeechSequence.new(parts)
   end
 

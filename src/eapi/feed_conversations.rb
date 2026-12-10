@@ -34,6 +34,10 @@ module EltenAPI
         @expanded[feed.conversation_id]
       end
 
+      def focused?(feed)
+        @focused_conversation == feed.conversation_id
+      end
+
       def representative?(feed)
         @representatives[feed.conversation_id]&.id == feed.id
       end
@@ -58,10 +62,12 @@ module EltenAPI
           @loaded[id] = messages.select { |message| message.conversation_id == id }.to_h { |message| [message.id, message] }
         end
         @expanded[id] = true
+        @focused_conversation = id
       end
 
       def collapse(feed)
         @expanded[feed.conversation_id] = false
+        @focused_conversation = nil if focused?(feed)
       end
 
       def rebuild(messages)
@@ -70,7 +76,9 @@ module EltenAPI
         groups = records.values.select { |feed| feed.message != "" || feed.audio_url != "" }.group_by(&:conversation_id)
         @conversation_sizes = groups.transform_values(&:size)
         @representatives = {}
-        @rows = groups.keys.sort.reverse.flat_map do |id|
+        @focused_conversation = nil unless groups.key?(@focused_conversation)
+        ids = @focused_conversation ? [@focused_conversation] : groups.keys.sort.reverse
+        @rows = ids.flat_map do |id|
           group = groups[id].sort_by(&:id).reverse
           representative = group.find { |feed| feed.id == id } || group.last
           @representatives[id] = representative
