@@ -4,6 +4,7 @@
 module NotificationGroups
   NOTIFICATION_TYPE_ORDER = %w[
     message
+    messagegroupcall
     followedthread
     followedforum
     mention
@@ -49,6 +50,19 @@ module NotificationGroups
 
   def self.default_notification_type_order
     NOTIFICATION_TYPE_ORDER.dup
+  end
+
+  def self.group_message?(payload)
+    payload.is_a?(Hash) && payload["receiver"].to_s.start_with?("[")
+  end
+
+  def self.group_call_title(payload)
+    return unless payload.is_a?(Hash)
+    group = payload["groupname"].to_s.gsub(/[\r\n\t]+/, " ").strip
+    caller = payload["caller"].to_s
+    return if group.empty? || caller.empty?
+
+    p_("Notifications", "%{user} started a voice call in %{group}.") % { user: caller, group: group }
   end
 
   def self.group_role_title(payload)
@@ -551,6 +565,8 @@ module NotificationGroups
       else
         ["message", message_participant(payload)].join(":")
       end
+    when "messagegroupcall"
+      [cat, payload["groupid"], payload["call_id"]].join(":")
     when "followedthread", "followedforum", "followedforumpost"
       ["forum", payload["threadid"].to_i].join(":")
     when "calendar"
@@ -597,6 +613,8 @@ module NotificationGroups
     case cat.to_s
     when "message"
       p_("Notifications", "Messages")
+    when "messagegroupcall"
+      p_("Notifications", "Group voice calls")
     when "followedthread"
       p_("Notifications", "Followed threads")
     when "followedforum"
@@ -652,6 +670,8 @@ module NotificationGroups
     case cat.to_s
     when "message"
       message_title(payload, count: count, payloads: payloads)
+    when "messagegroupcall"
+      NotificationGroups.group_call_title(payload)
     when "followedthread"
       followed_thread_title(payload, count: count, payloads: payloads)
     when "followedforum"
@@ -1030,6 +1050,14 @@ module NotificationGroups
     case cat.to_s
     when "message"
       Proc.new { open_message(payload) }
+    when "messagegroupcall"
+      id = payload["groupid"].to_s
+      if id.start_with?("[")
+        Proc.new do
+          scene = messages_grouped_by_subject? ? Scene_Messages.new(id, close_to_main: true) : Scene_Messages.new(user: id, close_to_main: true)
+          insert_scene(scene, true, return_to_main: true)
+        end
+      end
     when "followedthread", "followedforum", "followedforumpost", "mention"
       Proc.new { open_forum_thread(payload, cat.to_s) }
     when "forumthreadoffer"
@@ -1110,8 +1138,7 @@ module NotificationGroups
   end
 
   def message_participant(payload)
-    receiver = payload["receiver"].to_s
-    return receiver if receiver.start_with?("[")
+    return payload["receiver"].to_s if NotificationGroups.group_message?(payload)
 
     payload["sender"].to_s
   end

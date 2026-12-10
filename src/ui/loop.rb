@@ -149,14 +149,25 @@ end
        begin
          NotificationService.start
          events = NotificationService.drain_events
+         if @@call && (!@@call.current? || @@call.expired?)
+           @@call.stop(check_missed: @@call.current?)
+           @@call = nil
+         end
          # A notification callback can re-enter the loop and drain a newer batch.
          # Apply the data from this batch before running those callbacks.
          events.delete_if do |event|
-           next false unless event["func"] == "feeds"
-           Session.apply_feed_event(event)
+           case event["func"]
+           when "feeds"
+             Session.apply_feed_event(event)
+           when "call_start", "call_stop"
+             update_call_prompt(event) if event["call_session"] == [Session.name, Session.token]
+           else
+             next false
+           end
            true
          end
          events.each do |d|
+           next if d["call_session"] && d["call_session"] != [Session.name, Session.token]
            next if d.key?("feed_generation") && d["feed_generation"] != Session.feed_generation
            next if d.key?("feed_conversation") && EltenAPI::FeedConversations.muted?(d["feed_conversation"])
            next if d.key?("feed_conversations") && d["feed_conversations"].all? { |id| EltenAPI::FeedConversations.muted?(id) }
@@ -197,18 +208,6 @@ end
                   Log.warning("Invalid app signal packet for #{d['appid']} from #{d['sender']}")
                 end
               end
-            elsif d['func']=='call_start'
-              if @@call == nil || @@call.id != d['call_id']
-                @@call = CallWindow.new(d['call_id'], d['caller'], d['channel'], d['password'], d['ringtone'], started_at: d['time'])
-              end
-           elsif d['func']=='call_stop'
-              call_sound_stop
-              missed_call = @@call if @@call != nil && @@call.id == d['call_id'] && !@@call.handled?
-              @@call=nil
-              if missed_call != nil && missed_call.caller != nil
-                show_missed_call(missed_call.caller, missed_call.started_at)
-              end
-              $focus=true unless EltenAPI::UI.calls_muted?
            elsif d['func']=='missed_call'
              show_missed_call(d['caller'], d['time'])
            elsif d['func']=='premiumpackages'
@@ -244,6 +243,7 @@ end
          EltenAPI::TaskTimerPrompt.update
        end
        EltenAPI::Conference.tick
+       EltenAPI::ConferenceCalls.tick(loop_now) if loop_update_due?(:conference_calls, PERIODIC_FAST_SECONDS, loop_now)
        EltenAPI::InvisibleInterface.tick
        if $scene != nil && loop_update_due?(:activity_reports, PERIODIC_SLOW_SECONDS, loop_now)
          $loop_update_activity_last ||= loop_now
