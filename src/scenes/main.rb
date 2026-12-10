@@ -823,7 +823,6 @@ def feed_option(feed)
   rescue StandardError
     # Keep entries with timestamps outside the supported range.
   end
-  parts << EltenAPI::SpeechCommands::SoundCommand.new("listbox_itemcontaining", " " + p_("EAPI_Speech", "Containing") + ": ", "->", immediate: true) if feed.responses > 0
   EltenAPI::SpeechSequence.new(parts)
 end
 
