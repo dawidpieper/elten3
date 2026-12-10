@@ -97,9 +97,13 @@ module EltenLink
         content = [Client.session_auth_params["name"], path, params, questions, audio && Digest::SHA256.hexdigest(audio)]
         fingerprint = Digest::SHA256.hexdigest(JSON.generate(content))
         if @state.nil? || @state["fingerprint"] != fingerprint
+          append_to = yield if block_given?
+          return nil if append_to == :cancel
           @state = { "fingerprint" => fingerprint, "operation_id" => SecureRandom.alphanumeric(Client::REQUEST_ID_LENGTH),
                      "request_id" => SecureRandom.alphanumeric(Client::REQUEST_ID_LENGTH) }
+          @state["append_to"] = append_to if append_to
         end
+        params = params.merge("append_to" => @state["append_to"]) if @state["append_to"]
         headers = { Client::OPERATION_ID_HEADER => @state["operation_id"] }
         headers[Client::REQUEST_ID_HEADER] = @state["request_id"] if Client.cache_response_for_method?("POST")
         begin
@@ -484,9 +488,13 @@ module EltenLink
         submission.post(client, "/api/v1/forum", params, audio: audio, questions: questions)["thread"].to_i
       end
 
-      def create_post(client, thread_id:, text:, attachments: nil, format: 0, questions: nil, submission: Submission.new)
+      def create_post(client, **options)
+        submit_reply(client, **options)["id"].to_i
+      end
+
+      def submit_reply(client, thread_id:, text:, attachments: nil, format: 0, questions: nil, submission: Submission.new, &choose_append_target)
         params = clean_hash("text" => text, "questions" => questions, "attachments" => csv_value(attachments), "format" => format)
-        submission.post(client, "/api/v1/forum/#{thread_id.to_i}", params)["id"].to_i
+        submission.post(client, "/api/v1/forum/#{thread_id.to_i}", params, &choose_append_target)
       end
 
       def create_audio_post(client, thread_id:, audio:, questions: nil, submission: Submission.new)
@@ -1049,6 +1057,7 @@ module EltenLink
         post.signature = row["signature"].to_s
         post.audio_url = content_audio_url(row) if post.respond_to?(:audio_url=)
         post.date = forum_post_date(row["date"])
+        post.append_until = row["append_until"].to_i
         post.polls = csv_list(row["polls"]).map(&:to_i)
         post.questions_count = row["questions_count"].to_i
         post.attachments = csv_list(row["attachments"])

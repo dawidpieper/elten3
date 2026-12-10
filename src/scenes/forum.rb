@@ -4434,6 +4434,22 @@ loop do
     text.to_s.gsub(/\r\n?/, "\n").rstrip.gsub("\n", "\r\n")
   end
 
+  def choose_reply_append_target(markdown)
+    post = @posts.last
+    return unless post && post.append_until.to_i.positive? && post.author == Session.name
+    return if post.locked || !post.audio_url.to_s.empty?
+    return unless post.format == (markdown ? 1 : 0) && post.attachments.size + @attachments.size <= 3
+    return if post.questions_count + @reply_questions.size > 1
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - @thread_loaded_at
+    return unless post.append_until.to_i >= @cache.time + elapsed.to_i
+
+    choice = selector([p_("Forum", "Append to my previous post"), p_("Forum", "Publish as a separate post"), _("Cancel")],
+      header: p_("Forum", "Your post is the last in this thread. How would you like to publish your reply?"),
+      cancel_index: 2, flags: ListBox::Flags::AnyDir)
+    return :cancel if choice == 2
+    post.id if choice == 0
+  end
+
   def textsendupdate
     reply_index = @postscount * POST_FIELDS + 1
     send_index = @postscount * POST_FIELDS + 3
@@ -4445,19 +4461,23 @@ loop do
     if @form.fields[send_index]&.pressed? || (key_pressed?(:key_enter) && key_held?(0x11) && @form.index == reply_index)
       return if ![1,2].include?(@threadclass.forum.group.role) and !canjoin
       text=@form.fields[@postscount * POST_FIELDS + 1].text
-      format = 0
-      if @form.fields[@postscount * POST_FIELDS + 4]!=nil
-        format = @form.fields[@postscount * POST_FIELDS + 4].checked
-        end
+      markdown = @form.fields[@postscount * POST_FIELDS + 4]&.checked
+      result = nil
       if forum_attempt(nil, on_already_seen: -> { refresh(after_unconfirmed_reply: true) }) {
         attachments = @reply_submission.attachment_ids(elten_link, @attachments)
-        EltenLink::Forum.create_post(elten_link, thread_id: @thread, text: text, attachments: attachments,
-                                    format: format, questions: @reply_questions, submission: @reply_submission)
-      }
+        result = EltenLink::Forum.submit_reply(elten_link, thread_id: @thread, text: text, attachments: attachments,
+          format: markdown, questions: @reply_questions, submission: @reply_submission) { choose_reply_append_target(markdown) }
+      } && result
         @form.fields[@postscount * POST_FIELDS + 1].set_text("")
         @reply_questions.clear
         @reply_draft&.sent
-        alert(p_("Forum", "The post was created."))
+        if result["appended"]
+          alert(p_("Forum", "Your reply was appended to your previous post."))
+        elsif result.key?("appended")
+          alert(p_("Forum", "Your reply was published as a separate post."))
+        else
+          alert(p_("Forum", "The post was created."))
+        end
         return main
       end
     end
@@ -5523,7 +5543,7 @@ form.wait
     page = forum_fetch(nil, nil) { EltenLink::Forum.thread(elten_link, thread_id: @thread) }
     return false if page == nil
     @cache = page
-    @cachetime = page.time
+    @thread_loaded_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     @postscount = page.count
     @readposts = page.read_posts
     @followed = page.followed
@@ -6277,7 +6297,7 @@ class Struct_Forum_Post
   attr_accessor :date
   attr_accessor :attachments
   attr_accessor :polls
-  attr_accessor :questions_count
+  attr_accessor :questions_count, :append_until
   attr_accessor :liked
 attr_accessor :edited
 attr_accessor :locked
