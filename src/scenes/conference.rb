@@ -11,7 +11,8 @@ class Scene_Conference
   def self.channel_target(id)
     { "type" => "channel", "id" => id.to_i }
   end
-  def initialize(timeout=nil, prefocus=0, target=nil)
+  def initialize(timeout=nil, prefocus=0, target=nil, expected_peer: nil)
+    @expected_peer=expected_peer
     @timeout=timeout
     @prefocus=prefocus
     @target=target
@@ -55,7 +56,7 @@ class Scene_Conference
     st_conference.add_tip(p_("Conference", "Use Shift+Left/Right Arrow to rotate"))
                         lst_users.bind_context{|menu|
     if lst_users.options.size>0
-      user=Conference.channel.users[lst_users.index]
+      user=Conference.channel.users.find { |entry| entry.id == Array(@lastusers)[lst_users.index] }
       if user!=nil
         if user.waiting==false
       menu.useroption(user.name)
@@ -89,11 +90,12 @@ class Scene_Conference
             end
         end
         end
-      vol=Conference.volume(user.name)
+      volume_target = user.legacy_primary.nil? ? user.name : user.id
+      vol=Conference.volume(volume_target)
       s=p_("Conference", "Mute user")
       s=p_("Conference", "Unmute user") if vol.muted==true
       menu.option(s, nil, "m") {
-            Conference.setvolume(user.name, vol.volume, !vol.muted, vol.chat_muted, vol.streams_muted)
+            Conference.setvolume(volume_target, vol.volume, !vol.muted, vol.chat_muted, vol.streams_muted)
             if !vol.muted
               speak(p_("Conference", "User muted"))
             else
@@ -103,7 +105,7 @@ class Scene_Conference
       s=p_("Conference", "Mute user's chat messages and dice rolls")
       s=p_("Conference", "Unmute user's chat messages and dice rolls") if vol.chat_muted==true
       menu.option(s, nil, "e") {
-            Conference.setvolume(user.name, vol.volume, vol.muted, !vol.chat_muted, vol.streams_muted)
+            Conference.setvolume(volume_target, vol.volume, vol.muted, !vol.chat_muted, vol.streams_muted)
             if !vol.chat_muted
               speak(p_("Conference", "User's chat muted"))
             else
@@ -113,7 +115,7 @@ class Scene_Conference
       s=p_("Conference", "Mute user's streams")
       s=p_("Conference", "Unmute user's streams") if vol.streams_muted==true
       menu.option(s, nil, "w") {
-            Conference.setvolume(user.name, vol.volume, vol.muted, vol.chat_muted, !vol.streams_muted)
+            Conference.setvolume(volume_target, vol.volume, vol.muted, vol.chat_muted, !vol.streams_muted)
             if !vol.streams_muted
               speak(p_("Conference", "User's streams muted"))
             else
@@ -123,14 +125,14 @@ class Scene_Conference
       menu.option(p_("Conference", "Change user volume")) {
       lst_volume = ListBox.new((0..300).to_a.reverse.map{|v|v.to_s+"%"}, header: p_("Conference", "User volume"), index: 300-vol.volume, flags: 0, quiet: false)
       lst_volume.on(:move) {
-      Conference.setvolume(user.name, 300-lst_volume.index, vol.muted, vol.chat_muted, vol.streams_muted)
+      Conference.setvolume(volume_target, 300-lst_volume.index, vol.muted, vol.chat_muted, vol.streams_muted)
       }
       loop {
       loop_update
       lst_volume.update
       break if key_pressed?(:key_enter)
       if key_pressed?(:key_escape)
-        Conference.setvolume(user.name, vol.volume, vol.muted, vol.chat_muted, vol.streams_muted)
+        Conference.setvolume(volume_target, vol.volume, vol.muted, vol.chat_muted, vol.streams_muted)
         break
         end
       }
@@ -150,7 +152,7 @@ end
       loop_update while key_held?(0x20)
       Conference.whisper(0)
       speak(p_("Conference", "Hold the Space bar to whisper to the user")) if Time.now.to_f-t<0.25
-      }
+      } unless user.can_whisper == false
     else
             if Conference.channel.administrators.include?(Session.name)
         menu.option(p_("Conference", "Accept")) {
@@ -181,7 +183,7 @@ end
       if Conference.channel.administrators.include?(Session.name)
         if user.supervisor==nil || user.supervisor==0
                 menu.option(p_("Conference", "Take over this user's stream")) {
-                if requires_premiumpackage("director") && user.name!=Session.name
+                if requires_premiumpackage("director") && user.id!=Conference.userid
       Conference.supervise(user.id)
     end
     }
@@ -247,11 +249,13 @@ end
     @users_hook = Conference.on(:update) {
     lastuser=nil
     lastuser=@lastusers[lst_users.index] if @lastusers.is_a?(Array)
-    timeout_break if Conference.channel.users.size>1
+    timeout_break if call_peer_present?
             lst_users.clear_options
         ind=nil
             for u in Conference.channel.users
-          parts=[u.name]
+          duplicate = Conference.channel.users.count { |other| other.name.casecmp?(u.name) } > 1
+          label = duplicate ? p_("Conference", "%{user}, session %{id}") % {user: u.name, id: u.id} : u.name
+          parts=[label]
           if u.supervisor!=nil && u.supervisor!=""
           su=Conference.channel.users.find{|us|us.id==u.supervisor}
           supervisor=""
@@ -262,10 +266,10 @@ end
       parts << EltenAPI::SpeechCommands::SoundCommand.new("listbox_itemfuture", " "+p_("EAPI_Speech", "Future")+" ", "", immediate: true) if u.speech_requested
       s=parts.size==1 ? parts[0] : EltenAPI::SpeechSequence.new(parts)
       lst_users.options.push(s)
-    ind=lst_users.options.size-1 if u.name==lastuser
+    ind=lst_users.options.size-1 if u.id==lastuser
       end
     lst_users.index=ind if ind!=nil
-      @lastusers = Conference.channel.users.map{|u|u.name}
+      @lastusers = Conference.channel.users.map(&:id)
     motd=Conference.channel.motd||""
     if motd!=""
       motdh=Digest::SHA1.hexdigest(motd.to_s)
@@ -340,6 +344,9 @@ if c[2].is_a?(String)
           end
         }
     st_conference.bind_context{|menu|
+    if Conference.channel.id != 0 && Conference.channel.spatialization != 2
+      menu.option(p_("Conference", "Look around"), nil, :l) { look_around }
+    end
     menu.option(p_("Conference", "Read current position"), nil, :q) {speak(Conference.get_coordinates.map{|c|c.to_s}.join(", "))}
     menu.option(p_("Conference", "Read channel size"), nil, :e) {speak([Conference.channel.width, Conference.channel.height].map{|c|c.to_s}.join(", "))}
     menu.submenu(p_("Conference", "Conference")) {|menu|context(menu)}
@@ -367,6 +374,7 @@ if Conference.channel.id==0
 elsif channel_target?(@target)
   speak(p_("Conference", "You are already connected to another channel."))
     end
+    st_conference.add_tip(p_("Conference", "Press L to look around and Ctrl to stop the announcements")) if Conference.channel.spatialization != 2
     @form.wait if Conference.channel.id!=0
     timeout_expired=conference_timeout_expired?
     timeout_break
@@ -377,6 +385,7 @@ elsif channel_target?(@target)
       end
   $scene=Scene_Main.new
 ensure
+  speech_stop if @look_around_sequence && current_speechsequence.equal?(@look_around_sequence)
   Conference.remove_hook(@waitingchannel_hook)
   Conference.remove_hook(@users_hook)
   Conference.remove_hook(@status_hook)
@@ -873,6 +882,50 @@ end
     end
     delay(1)
   end
+  def look_around
+    channel = Conference.channel
+    x, y, direction = Conference.get_coordinates
+    angle = direction * Math::PI / 180
+    nearby = channel.users.filter_map do |user|
+      next if user.waiting || user.id == Conference.userid
+      tx, ty = Conference.get_coordinates(user.id)
+      next unless x > 0 && y > 0 && tx > 0 && ty > 0
+      dx, dy = tx - x, ty - y
+      distance = Math.hypot(dx, dy)
+      next if distance > 20
+      lateral = dx * Math.cos(angle) + dy * Math.sin(angle)
+      pan = 50 + 50 * (lateral / 8.0).clamp(-1, 1)
+      [distance, user.name, pan]
+    end
+    if nearby.empty?
+      alert(p_("Conference", "No participants nearby"))
+      return
+    end
+    nearby.sort_by!{|distance, name, _pan| [distance, name]}
+    indexed = Configuration.soundthemeactivation && speech_indexes_supported?
+    parts = nearby.flat_map do |distance, name, pan|
+      steps = distance.round
+      label = np_("Conference", "%{name}, %{count} step", "%{name}, %{count} steps", steps) % {name: name, count: steps}
+      if indexed
+        cue = EltenAPI::SpeechCommands::CustomCommand.new do
+          play_sound("listbox_focus", pan: pan, pitch: distance > 15 ? 75 : 100)
+        end
+        [cue, label + "\r\n"]
+      else
+        direction = if pan < 50
+          p_("Conference", "left")
+        elsif pan > 50
+          p_("Conference", "right")
+        else
+          p_("Conference", "centre")
+        end
+        [p_("Conference", "%{participant}, %{direction}") % {participant: label, direction: direction} + "\r\n"]
+      end
+    end
+    @look_around_sequence = EltenAPI::SpeechSequence.new(parts)
+    speak(@look_around_sequence, limit: 0)
+  end
+
   def get_channelslist
     Conference.update_channels
 if Conference.channels==[]
@@ -1031,60 +1084,57 @@ sel.focus
     nil
   end
   def save
-if !Conference.saving?
-tm=Time.now
-nm=sprintf("Conference_%04d%02d%02d%02d%02d.ogg", tm.year, tm.month, tm.day, tm.hour, tm.min)
-            dialog_open
-        form=Form.new([
-        tr_path = FilesTree.new(p_("Conference", "Destination"), path: EltenPath.join(Dirs.user, "Music"), hide_files: true, quiet: true),
-        edt_filename = EditBox.new(p_("Conference", "File name"),type: 0,text: nm,quiet: true),
-        btn_save = Button.new(_("Save")),
-        btn_cancel = Button.new(_("Cancel"))
-        ],index: 0,silent: false,quiet: true)
-        form.cancel_button=btn_cancel
-        btn_cancel.on(:press) {form.resume}
-        btn_save.on(:press) {
-fl=EltenPath.join(tr_path.selected, edt_filename.text)
-fl+=".ogg" if File.extname(fl).downcase!=".ogg"
+    return start_conference_recording(separate: false) unless Conference.saving?
+
+    Conference.end_save
+    delay(2)
+    alert(p_("Conference", "Save completed"))
+  end
+
+  def fullsave
+    return save if Conference.saving?
+
+    start_conference_recording(separate: true)
+  end
+
+  def start_conference_recording(separate:)
+    dialog_open
+    default_directory = EltenPath.join(Dirs.user, "Music")
+    default_directory = Dirs.user unless File.directory?(default_directory)
+    destination = FilesTree.new(p_("Conference", "Destination"), path: default_directory,
+      hide_files: true, remember_directory_as: "ConferenceRecording")
+    name = Time.now.strftime("Conference_%Y%m%d%H%M")
+    name += ".ogg" unless separate
+    name_label = separate ? p_("Conference", "Directory name") : p_("Conference", "File name")
+    filename = EditBox.new(name_label, type: 0, text: name, quiet: true)
+    save_button = Button.new(_("Save"))
+    cancel = Button.new(_("Cancel"))
+    form = Form.new([destination, filename, save_button, cancel], index: 0, silent: false, quiet: true)
+    form.cancel_button = cancel
+    cancel.on(:press) { form.resume }
+    save_button.on(:press) do
+      folder = destination.selected
+      unless File.directory?(folder.to_s)
+        alert(p_("Conference", "The recording destination is unavailable. Choose another folder."))
+        next
+      end
+
+      path = EltenPath.join(folder, filename.text)
+      path += ".ogg" if !separate && File.extname(path).downcase != ".ogg"
+      started = separate ? Conference.begin_fullsave(path) : Conference.begin_save(path)
+      if started
+        destination.remember_directory(folder)
         alert(p_("Conference", "Saving started"))
-Conference.begin_save(fl)
         form.resume
-        }
-form.wait
-          dialog_close
-else
-Conference.end_save
-delay(2)
-alert(p_("Conference", "Save completed"))
-end
-end
-def fullsave
-if !Conference.saving?
-tm=Time.now
-nm=sprintf("Conference_%04d%02d%02d%02d%02d", tm.year, tm.month, tm.day, tm.hour, tm.min)
-            dialog_open
-        form=Form.new([
-        tr_path = FilesTree.new(p_("Conference", "Destination"), path: EltenPath.join(Dirs.user, "Music"), hide_files: true, quiet: true),
-        edt_dirname = EditBox.new(p_("Conference", "Directory name"),type: 0,text: nm,quiet: true),
-        btn_save = Button.new(_("Save")),
-        btn_cancel = Button.new(_("Cancel"))
-        ],index: 0,silent: false,quiet: true)
-        form.cancel_button=btn_cancel
-        btn_cancel.on(:press) {form.resume}
-        btn_save.on(:press) {
-fl=EltenPath.join(tr_path.selected, edt_dirname.text)
-        alert(p_("Conference", "Saving started"))
-Conference.begin_fullsave(fl)
-        form.resume
-        }
-form.wait
-          dialog_close
-else
-Conference.end_save
-delay(2)
-alert(p_("Conference", "Save completed"))
-end
-end
+      else
+        alert(p_("Conference", "Could not start saving the conference. Check the destination folder and file name."))
+      end
+    end
+    form.wait
+  ensure
+    dialog_close
+  end
+
 def generate_pushtotalkkeyslabel
   kb=[]
   ks=Conference.pushtotalk_keys
@@ -1691,6 +1741,12 @@ def schedule_outgoing_call_cancel(call_id)
     end
   end
 end
+def call_peer_present?
+  Conference.channel.users.any? do |u|
+    next false if u.waiting || u.id == Conference.userid
+    @expected_peer ? u.name.casecmp?(@expected_peer) : !u.name.casecmp?(Session.name.to_s)
+  end
+end
 def start_timeout(seconds)
   return if seconds==nil
   @timeout_mutex=Mutex.new
@@ -1708,7 +1764,7 @@ def start_timeout(seconds)
       end
       !@timeout_cancelled && Process.clock_gettime(Process::CLOCK_MONOTONIC)>=deadline
     end
-    if elapsed && Conference.opened? && Conference.channel.users.size<=1
+    if elapsed && Conference.opened? && !call_peer_present?
       resume_form=@timeout_mutex.synchronize do
         if !@timeout_cancelled
           @timeout_expired=true
@@ -1717,7 +1773,7 @@ def start_timeout(seconds)
           false
         end
       end
-      @form.resume if resume_form
+      @form.resume_for_refresh if resume_form
     end
   rescue Exception
     Log.error("Conference timeout: #{$!.class}: #{$!.message}")

@@ -20,6 +20,7 @@ module NotificationGroups
     blogfollower
     blogmention
     groupinvitation
+    grouprole
     mtr
     app
     program_updates
@@ -42,11 +43,29 @@ module NotificationGroups
 
   @@virtual_notification_revoked = {}
   @@virtual_notification_groups = []
+  @@missed_call_groups = {}
   @@virtual_notification_seen_at = {}
   @@virtual_notification_mutex = Mutex.new
 
   def self.default_notification_type_order
     NOTIFICATION_TYPE_ORDER.dup
+  end
+
+  def self.group_message?(payload)
+    payload.is_a?(Hash) && payload["receiver"].to_s.start_with?("[")
+  end
+
+  def self.group_role_title(payload)
+    return unless payload.is_a?(Hash)
+    group = payload["groupname"].to_s.gsub(/[\r\n\t]+/, " ").strip
+    return if group.empty?
+
+    case payload["role"]
+    when "moderator"
+      p_("Notifications", "You now have moderator privileges in the group %{group}.") % { group: group }
+    when "administrator"
+      p_("Notifications", "You now have administrator privileges in the group %{group}.") % { group: group }
+    end
   end
 
   def self.notification_type_key(cat)
@@ -67,8 +86,42 @@ module NotificationGroups
 
   def self.virtual_notification_groups
     @@virtual_notification_mutex.synchronize do
-      @@virtual_notification_groups.map(&:dup)
+      (@@virtual_notification_groups + @@missed_call_groups.values).map(&:dup)
     end
+  end
+
+  def self.add_missed_call(caller)
+    return if caller.to_s.empty?
+    helper = Object.new.extend(NotificationGroups)
+    key = "virtual:missed_call:#{caller.to_s.downcase}"
+    @@virtual_notification_mutex.synchronize do
+      previous = @@missed_call_groups.delete(key)
+      count = if previous && !@@virtual_notification_revoked[key]
+        previous.payload["count"].to_i + 1
+      else
+        1
+      end
+      @@virtual_notification_revoked.delete(key)
+      @@missed_call_groups[key] = NotificationGroup.new(
+        key: key,
+        cat: "calls",
+        category: helper.send(:p_, "EAPI_UI", "Unanswered calls"),
+        date: Time.now.to_i,
+        revoked: false,
+        ids: [],
+        payload: { "count" => count },
+        payloads: [],
+        fallback_text: helper.send(:p_, "Notifications", "Missed call from %{user}") % { user: caller },
+        virtual: true,
+        action: Proc.new { helper.send(:insert_scene, Scene_CallHistory.new, true) }
+      )
+      while @@missed_call_groups.size > NOTIFICATION_HISTORY_LIMIT
+        oldest_key, = @@missed_call_groups.shift
+        @@virtual_notification_revoked.delete(oldest_key)
+      end
+    end
+    $main_notifications_changed = true
+    Session.notifications_update
   end
 
   def self.refresh_virtual_notifications(updates)
@@ -82,7 +135,17 @@ module NotificationGroups
   end
 
   def self.clear_virtual_notifications
-    store_virtual_notification_groups([])
+    had_calls = @@virtual_notification_mutex.synchronize do
+      present = !@@missed_call_groups.empty?
+      @@missed_call_groups.each_key { |key| @@virtual_notification_revoked.delete(key) }
+      @@missed_call_groups.clear
+      present
+    end
+    changed = store_virtual_notification_groups([])
+    if had_calls && !changed
+      $main_notifications_changed = true
+      Session.notifications_update
+    end
   end
 
   def self.store_virtual_notification_groups(groups)
@@ -572,6 +635,8 @@ module NotificationGroups
       p_("Notifications", "Blog mentions")
     when "groupinvitation"
       p_("Notifications", "Group invitations")
+    when "grouprole"
+      p_("Notifications", "Group roles")
     when "mtr"
       p_("Notifications", "Online monitors")
     when "app"
@@ -631,6 +696,8 @@ module NotificationGroups
       }
     when "groupinvitation"
       group_invitation_title(payload, payloads: payloads)
+    when "grouprole"
+      NotificationGroups.group_role_title(payload)
     when "mtr"
       monitor_title(payload, count: count, payloads: payloads)
     when "program_updates"
@@ -1000,6 +1067,8 @@ module NotificationGroups
       end
     when "groupinvitation"
       Proc.new { insert_scene(Scene_Forum.new(nil, nil, 4), true) }
+    when "grouprole"
+      Proc.new { insert_scene(Scene_Forum.new(nil, nil, 5), true, return_to_main: true) }
     when "app"
       return nil if group == nil || group.program_class == nil || group.app_notification == nil
       return nil if group.presentation == nil || group.presentation.action == nil
@@ -1045,8 +1114,7 @@ module NotificationGroups
   end
 
   def message_participant(payload)
-    receiver = payload["receiver"].to_s
-    return receiver if receiver.start_with?("[")
+    return payload["receiver"].to_s if NotificationGroups.group_message?(payload)
 
     payload["sender"].to_s
   end
@@ -1065,7 +1133,8 @@ module NotificationGroups
       post_id = payload["postid"].to_i
       query = ["followedthread", "followedforumpost"].include?(cat.to_s) ? :first_unread : (post_id > 0 ? post_id : "")
       mention = forum_mention_from_payload(payload) if cat.to_s == "mention" && post_id > 0
-      insert_scene(Scene_Forum_Thread.new(thread_id, -13, 0, query, mention, Scene_Main.new), true, return_to_main: true)
+      scene = Scene_Forum_Thread.new(thread_id, -13, 0, query, mention, Scene_Main.new, show_mention_on_open: !mention.nil?)
+      insert_scene(scene, true, return_to_main: true)
     else
       insert_scene(Scene_Forum.new, true, return_to_main: true)
     end

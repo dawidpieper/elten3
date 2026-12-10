@@ -31,7 +31,7 @@ module EltenAPI
   end
 
   module ConfigurationMigrations
-    CURRENT_VERSION = 4
+    CURRENT_VERSION = 5
     REMOVED_SESSION_REFRESH_KEYS = %w[AgentSessionTime RefreshTime SessionRefreshInterval].freeze
     LEGACY_SESSION_REFRESH_KEYS = %w[AgentSessionTime RefreshTime].freeze
 
@@ -129,6 +129,7 @@ module EltenAPI
       migrate_configuration_to_version_2(path) if version < 2
       migrate_configuration_to_version_3(path) if version < 3
       migrate_configuration_to_version_4(path) if version < 4
+      return false if version < 5 && !migrate_configuration_to_version_5(path)
       writeini(path, "Elten", "ConfigurationVersion", CURRENT_VERSION)
       true
     end
@@ -157,6 +158,26 @@ module EltenAPI
 
     def migrate_configuration_to_version_4(path)
       remove_session_refresh_configuration(path)
+    end
+
+    def migrate_configuration_to_version_5(path)
+      legacy_path = EltenPath.join(Dirs.eltendata, "license_agreed.dat")
+      return true unless File.file?(legacy_path)
+
+      if readini(path, "Elten", "AcceptedTermsVersion") == "\0"
+        version = File.binread(legacy_path, 1) == "\x01" ? 1 : 2
+        writeini(path, "Elten", "AcceptedTermsVersion", version)
+      end
+
+      begin
+        File.delete(legacy_path)
+      rescue Errno::ENOENT
+        return true
+      rescue SystemCallError => error
+        Log.warning("Could not remove legacy terms file: #{error.message}")
+        return false
+      end
+      true
     end
 
     def remove_session_refresh_configuration(path)

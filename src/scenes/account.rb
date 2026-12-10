@@ -121,8 +121,10 @@ def apply_settings
     Session.languages=v if k=="languages"
   end
   EltenLink::Accounts.update_config(elten_link, j)
-rescue EltenLink::Error
-  end
+rescue EltenLink::Error => error
+  alert(error.message)
+  false
+end
 def make_window
   @form=Form.new
   @form.fields[0] = ListBox.new([], header: p_("Account", "Category"))
@@ -297,6 +299,10 @@ def load_privacy
   setting_category(p_("Account", "Privacy"))
   make_setting(p_("Account", "Hide my profile for strangers"), :bool, "publicprofile")
   make_setting(p_("Account", "Prevent banned users from sending me private messages"), :bool, "preventbanned")
+  if currentconfig("messages_group_invitation_policy") != nil
+    make_setting(p_("Account", "Allow these users to add me to group conversations"),
+      [p_("Account", "Users who are not banned"), p_("Account", "Everyone"), p_("Account", "Only my contacts")], "messages_group_invitation_policy")
+  end
   make_setting(p_("Account", "Accept incoming voice calls"), [p_("Account", "Never"), p_("Account", "Only from my friends"), p_("Account", "From all users")], "calls")
   make_setting(p_("Account", "Black list"), :custom, Proc.new{insert_scene(Scene_Account_BlackList.new)})
   end
@@ -308,8 +314,8 @@ def load_signs
 end
 def load_notifications_settings
   setting_category(p_("Account", "Notifications"))
-  cats=[p_("Account", "Messages"),p_("Account", "Posts in followed threads"),p_("Account", "Posts on the followed blogs"),p_("Account", "Comments on your blog"),p_("Account", "Threads on followed forums"),p_("Account", "Posts on followed forums"),p_("Account", "New friends"),p_("Account", "Friends' birthdays"),p_("Account", "Mentions"),p_("Account", "Followed blog posts"), p_("Account", "Blog followers"), p_("Account", "Blog mentions"), p_("Account", "Awaiting group invitations"), p_("Account", "Calendar reminders"), p_("Account", "Task reminders")]
-  sets = ["wn_messages", "wn_followedthreads", "wn_followedblogs", "wn_blogcomments", "wn_followedforums", "wn_followedforumsthreads", "wn_friends", "wn_birthday", "wn_mentions", "wn_followedblogposts", "wn_blogfollowers","wn_blogmentions", "wn_groupinvitations", "wn_calendar", "wn_tasks"]
+  cats=[p_("Account", "Messages"),p_("Account", "Posts in followed threads"),p_("Account", "Posts on the followed blogs"),p_("Account", "Comments on your blog"),p_("Account", "Threads on followed forums"),p_("Account", "Posts on followed forums"),p_("Account", "New friends"),p_("Account", "Friends' birthdays"),p_("Account", "Mentions"),p_("Account", "Followed blog posts"), p_("Account", "Blog followers"), p_("Account", "Blog mentions"), p_("Account", "Awaiting group invitations"), p_("Account", "Forum group role grants"), p_("Account", "Calendar reminders"), p_("Account", "Task reminders")]
+  sets = ["wn_messages", "wn_followedthreads", "wn_followedblogs", "wn_blogcomments", "wn_followedforums", "wn_followedforumsthreads", "wn_friends", "wn_birthday", "wn_mentions", "wn_followedblogposts", "wn_blogfollowers","wn_blogmentions", "wn_groupinvitations", "wn_grouproles", "wn_calendar", "wn_tasks"]
   for i in 0...sets.size
     make_setting(cats[i], :whatsnew_delivery, sets[i])
     end
@@ -359,11 +365,10 @@ def load_notifications_settings
           @form.update
           show_category(@form.fields[0].index) if @category!=@form.fields[0].index
           if @form.fields[-3].pressed?
-            apply_settings
-            speak(_("Saved"))
+            speak(_("Saved")) if apply_settings
           end
                     if @form.fields[-2].pressed? or (key_pressed?(:key_enter) and !@form.fields[@form.index].is_a?(Button) and !(@form.fields[@form.index].is_a?(EditBox) && (@form.fields[@form.index].flags&EditBox::Flags::MultiLine)>0))
-            apply_settings
+            next unless apply_settings
             alert(_("Saved"))
             $scene=Scene_Main.new
           end

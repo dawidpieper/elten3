@@ -247,7 +247,7 @@ else
   speak(Session.greeting) if $silentstart != true
   end
 EltenAPI::NotificationService.synchronize_runtime_state
-Scene_Programs.start_login_update_check
+Scene_Programs.request_automatic_update_check
 else
   case login_error&.code.to_s
   when "network_error", "timeout", "cancelled"
@@ -255,6 +255,7 @@ else
     Session.token = nil
     speech_wait
   when "session.invalid_credentials", "auth.invalid_password", "unauthorized"
+    delete_logindata if autologin.to_i==3 && @skipauto!=true
     alert(p_("Login", "Invalid login or password.")) if autologin.to_i==0
     Session.token = nil
     speech_wait
