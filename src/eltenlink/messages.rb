@@ -100,6 +100,76 @@ module EltenLink
     end
   end
 
+  module GroupCalls
+    @mutex = Mutex.new
+    @revision = 0
+
+    class << self
+      def active(group_id)
+        @mutex.synchronize do
+          session
+          @calls[group_id] if @calls
+        end
+      end
+
+      def revision
+        @mutex.synchronize do
+          session
+          @revision
+        end
+      end
+
+      def refresh(client)
+        key = @mutex.synchronize do
+          current = session
+          return unless current && !@calls && !@requested
+          @requested = true
+          current
+        end
+        headers = { "X-Elten-Name" => key.first, "X-Elten-Token" => key.last }
+        client.e_json_request("GET", "/api/v1/messages/group-calls", {}, headers: headers) do |answer, _|
+          begin
+            payload = JSON.parse(answer) if answer.is_a?(String)
+            if payload.is_a?(Hash) && payload["success"] == true && payload["data"].is_a?(Hash)
+              receive(key, payload["data"]["group_calls"], -1)
+            end
+          rescue JSON::ParserError
+          ensure
+            @mutex.synchronize { @requested = false if @session.equal?(key) }
+          end
+        end
+      rescue StandardError => error
+        @mutex.synchronize { @requested = false if @session.equal?(key) }
+        Log.warning("Group call status request failed: #{error.message}")
+      end
+
+      def receive(key, calls, request_id)
+        return unless calls.is_a?(Hash)
+        @mutex.synchronize do
+          return unless key && key == session && request_id >= @request_id
+          return if request_id == -1 && !@session.equal?(key)
+          @request_id = request_id
+          @revision += 1 if @calls != calls
+          @calls = calls
+        end
+      end
+
+      private
+
+      def session
+        key = [Session.name, Session.token] if Session.logged?
+        if @session != key
+          @session = key
+          @calls = nil
+          @requested = false
+          @request_id = -1
+          @revision += 1
+        end
+        @session
+      end
+    end
+  end
+
   module Messages
     @conversation_names = nil
     @conversation_names_time = 0
