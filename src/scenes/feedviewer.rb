@@ -268,6 +268,7 @@ dialog_close
         alert(_("Error"))
       else
         play_sound("editbox_delete")
+        alert(p_("FeedViewer", "Feed entry deleted."))
         @sel.disable_item(@sel.index)
       end
     end

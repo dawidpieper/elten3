@@ -904,6 +904,7 @@ dialog_close
         alert(_("Error"))
       else
         play_sound("editbox_delete")
+        alert(p_("FeedViewer", "Feed entry deleted."))
       end
     end
     }
