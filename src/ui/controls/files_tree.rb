@@ -64,7 +64,7 @@ module EltenAPI
                               file=""
                               base_path=path
                             end
-                            @id=base_path+"/"+file+":"+((extensions||[]).join(""))+":::"+header
+                            @id=path+":"+((extensions||[]).join(""))+":::"+header
                 @hidefiles=hide_files
         @header=header
         @specialvoices=use_sounds
@@ -98,15 +98,16 @@ module EltenAPI
         # Updates a files tree
       def update(init=false)
 super
-        if @path!="" && !current_directory_available?
-          close_preview
-          @path=""
-          @file=""
-          @sel=nil
-          @refresh=false
-        end
-        if @sel == nil or @refresh == true
-              if @path == ""
+        previous_path = @path
+        if @sel.nil? || @refresh || (!@path.empty? && !current_directory_available?)
+          entries = readable_directory_entries
+          if @path != previous_path
+            close_preview
+            @lastfile = nil
+            @go = false
+            @refresh = false
+          end
+          if @path == ""
           @disks=EltenSystemHelpers.logical_drives
 drive_files=@disks.map{|drive|tree_root_path(drive)}
 @adds=[p_("EAPI_Form", "Desktop"),p_("EAPI_Form", "Documents"),p_("EAPI_Form", "Music")]
@@ -124,7 +125,7 @@ else
   fls=[]
   allowed_exts=nil
   allowed_exts=@exts.map{|e|e.to_s.downcase} if @exts!=nil
-  Dir.each_child(@path) do |entry|
+  entries.each do |entry|
     full=EltenPath.join(@path, entry)
     begin
       if File.directory?(full)
@@ -147,8 +148,8 @@ h=@header if init==true
 @sel.silent=true if @specialvoices
 @sel.focus if @refresh != true
 @files=fls
-@refresh=false
 end
+@refresh=false
 end
 @sel.update
 @file=@files[@sel.index]
@@ -170,40 +171,47 @@ elsif filetype==4
 end
   end
   handle_preview_keys
-  if !raw_key_held?(:key_shift)
-if (key_pressed?(:key_right) or @go == true) and File.directory?(cfile(true))
-  @lastfile=nil
-  @go = false
-    s=true
-        begin
-    Dir.entries(cfile(true)) if s == true
-  rescue Exception
-    s=false
-    retry
-      end
-  if s == true
-        @path=tree_path_with_separator(cfile(true))
-  @file=""
-        @sel=nil
-  end
+  if @path == previous_path && !raw_key_held?(:key_shift)
+    if key_pressed?(:key_right) || @go
+      @go = false
+      enter_directory unless @file.to_s.empty?
     end
-if key_pressed?(:key_left) and @path.size>0
-  p=tree_path_with_separator(@path)
-  if tree_root_path?(p)
-    @file=tree_root_path(p)
-    @path=""
-  else
-    p=EltenPath.normalize(p)
-    p=p[0...-1] if p.end_with?("/")
-    @file=EltenPath.basename(p)
-    parent=EltenPath.dirname(p)
-    @path=parent=="." ? "" : tree_path_with_separator(parent)
+    move_to_parent if key_pressed?(:key_left) && !@path.empty?
   end
-@sel=nil
-end
-end
 $filestrees[@id]=[@path,@file]
 end
+
+def readable_directory_entries
+  Dir.children(@path) unless @path.empty?
+rescue SystemCallError, IOError
+  move_to_parent
+  retry
+end
+private :readable_directory_entries
+
+def move_to_parent
+  parent = tree_path_with_separator(EltenPath.dirname(@path))
+  if parent == @path || tree_root_path?(@path)
+    @file = @path
+    @path = ""
+  else
+    @file = EltenPath.basename(@path)
+    @path = parent == "./" ? "" : parent
+  end
+  @sel = nil
+end
+private :move_to_parent
+
+def enter_directory
+  target = cfile(true)
+  Dir.open(target).close
+  self.path = target
+  @file = ""
+  @lastfile = nil
+rescue SystemCallError, IOError
+  nil
+end
+private :enter_directory
 
 def current_directory_available?
   File.directory?(@path)
