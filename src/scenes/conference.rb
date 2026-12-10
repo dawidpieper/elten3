@@ -1035,60 +1035,57 @@ sel.focus
     nil
   end
   def save
-if !Conference.saving?
-tm=Time.now
-nm=sprintf("Conference_%04d%02d%02d%02d%02d.ogg", tm.year, tm.month, tm.day, tm.hour, tm.min)
-            dialog_open
-        form=Form.new([
-        tr_path = FilesTree.new(p_("Conference", "Destination"), path: EltenPath.join(Dirs.user, "Music"), hide_files: true, quiet: true),
-        edt_filename = EditBox.new(p_("Conference", "File name"),type: 0,text: nm,quiet: true),
-        btn_save = Button.new(_("Save")),
-        btn_cancel = Button.new(_("Cancel"))
-        ],index: 0,silent: false,quiet: true)
-        form.cancel_button=btn_cancel
-        btn_cancel.on(:press) {form.resume}
-        btn_save.on(:press) {
-fl=EltenPath.join(tr_path.selected, edt_filename.text)
-fl+=".ogg" if File.extname(fl).downcase!=".ogg"
+    return start_conference_recording(separate: false) unless Conference.saving?
+
+    Conference.end_save
+    delay(2)
+    alert(p_("Conference", "Save completed"))
+  end
+
+  def fullsave
+    return save if Conference.saving?
+
+    start_conference_recording(separate: true)
+  end
+
+  def start_conference_recording(separate:)
+    dialog_open
+    default_directory = EltenPath.join(Dirs.user, "Music")
+    default_directory = Dirs.user unless File.directory?(default_directory)
+    destination = FilesTree.new(p_("Conference", "Destination"), path: default_directory,
+      hide_files: true, remember_directory_as: "ConferenceRecording")
+    name = Time.now.strftime("Conference_%Y%m%d%H%M")
+    name += ".ogg" unless separate
+    name_label = separate ? p_("Conference", "Directory name") : p_("Conference", "File name")
+    filename = EditBox.new(name_label, type: 0, text: name, quiet: true)
+    save_button = Button.new(_("Save"))
+    cancel = Button.new(_("Cancel"))
+    form = Form.new([destination, filename, save_button, cancel], index: 0, silent: false, quiet: true)
+    form.cancel_button = cancel
+    cancel.on(:press) { form.resume }
+    save_button.on(:press) do
+      folder = destination.selected
+      unless File.directory?(folder.to_s)
+        alert(p_("Conference", "The recording destination is unavailable. Choose another folder."))
+        next
+      end
+
+      path = EltenPath.join(folder, filename.text)
+      path += ".ogg" if !separate && File.extname(path).downcase != ".ogg"
+      started = separate ? Conference.begin_fullsave(path) : Conference.begin_save(path)
+      if started
+        destination.remember_directory(folder)
         alert(p_("Conference", "Saving started"))
-Conference.begin_save(fl)
         form.resume
-        }
-form.wait
-          dialog_close
-else
-Conference.end_save
-delay(2)
-alert(p_("Conference", "Save completed"))
-end
-end
-def fullsave
-if !Conference.saving?
-tm=Time.now
-nm=sprintf("Conference_%04d%02d%02d%02d%02d", tm.year, tm.month, tm.day, tm.hour, tm.min)
-            dialog_open
-        form=Form.new([
-        tr_path = FilesTree.new(p_("Conference", "Destination"), path: EltenPath.join(Dirs.user, "Music"), hide_files: true, quiet: true),
-        edt_dirname = EditBox.new(p_("Conference", "Directory name"),type: 0,text: nm,quiet: true),
-        btn_save = Button.new(_("Save")),
-        btn_cancel = Button.new(_("Cancel"))
-        ],index: 0,silent: false,quiet: true)
-        form.cancel_button=btn_cancel
-        btn_cancel.on(:press) {form.resume}
-        btn_save.on(:press) {
-fl=EltenPath.join(tr_path.selected, edt_dirname.text)
-        alert(p_("Conference", "Saving started"))
-Conference.begin_fullsave(fl)
-        form.resume
-        }
-form.wait
-          dialog_close
-else
-Conference.end_save
-delay(2)
-alert(p_("Conference", "Save completed"))
-end
-end
+      else
+        alert(p_("Conference", "Could not start saving the conference. Check the destination folder and file name."))
+      end
+    end
+    form.wait
+  ensure
+    dialog_close
+  end
+
 def generate_pushtotalkkeyslabel
   kb=[]
   ks=Conference.pushtotalk_keys

@@ -53,7 +53,8 @@ module EltenAPI
         # @param extensions [Array] an array of file extensions to show
         # @param use_sounds [Boolean] play file type sounds while navigating
         # @param handle_file_previews [Boolean] handle file preview keyboard shortcuts
-                def initialize(header="", path: "", hide_files: false, quiet: true, extensions: nil, use_sounds: true, handle_file_previews: true)
+        # @param remember_directory_as [String, nil] stable ID for an explicitly saved directory
+                def initialize(header="", path: "", hide_files: false, quiet: true, extensions: nil, use_sounds: true, handle_file_previews: true, remember_directory_as: nil)
                             $filestrees||={}
                             original_path=EltenPath.normalize(path)
                             path=tree_path_with_separator(path) if path!=""
@@ -76,7 +77,19 @@ module EltenAPI
         @menus=[]
         @preview_sound=nil
         @preview_file=nil
-          if $filestrees[@id]!=nil
+        if remember_directory_as.is_a?(String) && !remember_directory_as.empty?
+          @directory_history_key = "FilesTreeDirectory:#{remember_directory_as}"
+        end
+        if (directory = remembered_directory)
+          parent = EltenPath.dirname(directory)
+          if tree_root_path?(directory)
+            @path, @file = "", directory
+          elsif File.directory?(parent) && File.readable?(parent)
+            @path, @file = tree_path_with_separator(parent), EltenPath.basename(directory)
+          else
+            @path, @file = tree_path_with_separator(directory), ""
+          end
+        elsif @directory_history_key.nil? && $filestrees[@id]!=nil
             f=$filestrees[@id]
             @file=f[1]
             @path=tree_path_with_separator(f[0])
@@ -94,6 +107,24 @@ module EltenAPI
         def handles_file_preview_keys?
           @handle_file_previews
         end
+
+        # Call after the operation using this directory has been accepted.
+        def remember_directory(directory = selected)
+          return false unless @directory_history_key && File.directory?(directory.to_s)
+
+          LocalConfig[@directory_history_key] = File.expand_path(directory)
+          true
+        end
+
+        def remembered_directory
+          return unless @directory_history_key
+
+          directory = LocalConfig[@directory_history_key, "", type: :string]
+          tree_root_path(directory) if File.directory?(directory) && File.readable?(directory)
+        rescue ArgumentError, SystemCallError
+          nil
+        end
+        private :remembered_directory
 
         # Updates a files tree
       def update(init=false)
@@ -178,7 +209,7 @@ end
     end
     move_to_parent if key_pressed?(:key_left) && !@path.empty?
   end
-$filestrees[@id]=[@path,@file]
+  $filestrees[@id] = [@path, @file] unless @directory_history_key
 end
 
 def readable_directory_entries
