@@ -188,6 +188,7 @@ module EltenLink
         {
           "users" => data.fetch("users").map(&:to_s),
           "admins" => data.fetch("admins", []).map(&:to_s),
+          "activity" => parse_member_activity(data["activity"]),
           "settings" => {
             "members_can_invite" => truthy?(settings.fetch("members_can_invite", true)),
             "members_can_rename" => truthy?(settings.fetch("members_can_rename", true))
@@ -418,6 +419,18 @@ module EltenLink
         params = params.merge("admin" => "1") if admin
         client.api_data("POST", "/api/v1/messages", params)
         true
+      end
+
+      def parse_member_activity(data)
+        return {} unless data.is_a?(Hash)
+        data.each_with_object({}) do |(user, activity), result|
+          next unless activity.is_a?(Hash)
+          timestamp = activity["last_seen"].to_i
+          result[user.to_s.downcase] = {
+            "online" => activity["online"] == true,
+            "last_seen" => timestamp.positive? ? Time.at(timestamp) : nil
+          }
+        end
       end
 
       def truthy?(value)

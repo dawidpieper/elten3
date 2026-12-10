@@ -248,7 +248,7 @@ def update_users
 end
 def context_users(menu)
   if @users.size >0 and @sel_users.index<@users.size
-menu.useroption(@users[@sel_users.index].user) if @users[@sel_users.index].is_user
+message_user_option(menu, @users[@sel_users.index].user) if @users[@sel_users.index].is_user
 menu.option(p_("Messages", "Reply"), nil, "o") {
   open_composer(@users[@sel_users.index].user, draft_subjectless: LocalConfig["MessagesDefaultToAllMessages", type: :bool])
 }
@@ -415,11 +415,59 @@ end
     load_users
   end
 
+  def message_user_option(menu, user)
+    menu.useroption(user) do |actions|
+      actions << user_menu_action(p_("Messages", "Last activity"), close_all: false) do
+        show_message_user_activity(user)
+      end
+    end
+  end
+
+  def show_message_user_activity(user)
+    client = elten_link
+    online, last_seen = Tasks.run(title: p_("Messages", "Loading last activity")) do
+      online = EltenLink::Users.status_info(client, user).online
+      last_seen = EltenLink::Users.info(client, user).last_seen unless online
+      [online, last_seen]
+    end
+    alert(message_activity_label(online, last_seen) || p_("Messages", "Last activity is unavailable"))
+  rescue Tasks::Cancelled
+    nil
+  rescue EltenLink::Error => error
+    Log.warning("Message user activity lookup failed: #{error.message}")
+    alert(_("Error"))
+  end
+
+  def message_activity_label(online, last_seen, now = Time.now)
+    return p_("EAPI_Speech", "Online") if online
+    return nil unless last_seen.is_a?(Time)
+    last_seen = last_seen.getlocal
+    age = now - last_seen
+    if age >= 0 && age < 60
+      p_("Messages", "Just now")
+    elsif age >= 60 && age < 3600
+      minutes = (age / 60).to_i
+      np_("Messages", "%{count} minute ago", "%{count} minutes ago", minutes) % {count: minutes}
+    elsif last_seen.to_date == now.to_date && age >= 3600
+      hours = (age / 3600).to_i
+      np_("Messages", "%{count} hour ago", "%{count} hours ago", hours) % {count: hours}
+    elsif last_seen.to_date == now.to_date - 1
+      p_("Messages", "Yesterday at %{time}") % {time: last_seen.strftime("%H:%M")}
+    else
+      format_date(last_seen, false, false)
+    end
+  end
+
   def group_member_action(details, selected)
     users = details["users"].polsort
     admins = details["admins"].to_h { |user| [user.downcase, true] }
     administrator = admins[Session.name.downcase]
-    labels = users.map { |user| admins[user.downcase] ? p_("Messages", "%{user}, administrator") % {user: user} : user }
+    labels = users.map do |user|
+      label = admins[user.downcase] ? p_("Messages", "%{user}, administrator") % {user: user} : user
+      activity = details.fetch("activity", {})[user.downcase]
+      status = activity && message_activity_label(activity["online"], activity["last_seen"])
+      status ? p_("Messages", "%{user}, %{activity}") % {user: label, activity: status} : label
+    end
     members = ListBox.new(labels, header: p_("Messages", "Conversation members"), index: users.index(selected) || 0, quiet: true)
     settings = Button.new(p_("Messages", "Group settings")) if administrator
     close = Button.new(_("Close"))
@@ -433,13 +481,14 @@ end
     close.on(:press) { form.resume }
     settings.on(:press) { choose.call(:settings) } if settings
     members.bind_context do |menu|
+      member = users[members.index]
+      message_user_option(menu, member) if member
       if administrator || details["settings"]["members_can_invite"]
         menu.option(p_("Messages", "Add user"), nil, "n") { choose.call(:invite) }
       end
       if administrator || details["settings"]["members_can_rename"]
         menu.option(p_("Messages", "Rename conversation")) { choose.call(:rename) }
       end
-      member = users[members.index]
       next unless administrator && member && !member.casecmp?(Session.name)
       if admins[member.downcase]
         menu.option(p_("Messages", "Revoke administrator privileges")) { choose.call(:revoke) }
@@ -647,6 +696,8 @@ if result.conversations.empty? and sp=='new'
     end
     end
 def context_conversations(menu)
+  participant = @users&.find { |user| user.user == @conversations_user && user.is_user }
+  message_user_option(menu, participant.user) if participant
   menu.option(p_("Messages", "Search"), nil, "f") {
     conversation = @conversations[@sel_conversations.index]
     open_message_search(@sel_conversations, @conversations_user || conversation&.lastuser, conversation&.subject,
@@ -1007,7 +1058,7 @@ def deleteconversation(c)
       }
     end
     if @sel_messages.index<@messages.size and @messages[@sel_messages.index].sender_is_user
-      menu.useroption(@messages[@sel_messages.index].sender)
+      message_user_option(menu, @messages[@sel_messages.index].sender)
     end
     unread_index=@messages.find_index{|message| @search_filters ? unread_search_result?(message) : (message.receiver==Session.name && message.mread==0) }
     if unread_index!=nil
