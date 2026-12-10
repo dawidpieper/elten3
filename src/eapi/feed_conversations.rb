@@ -22,33 +22,46 @@ module EltenAPI
     class View
       attr_reader :rows
 
-      def initialize
-        @expanded = {}
+      def initialize(show_replies: false)
+        @expanded = Hash.new(show_replies)
         @loaded = {}
         @rows = []
         @representatives = {}
+        @conversation_sizes = {}
       end
 
       def expanded?(feed)
-        @expanded.key?(feed.conversation_id)
+        @expanded[feed.conversation_id]
       end
 
       def representative?(feed)
-        @representatives[feed.conversation_id] == feed.id
+        @representatives[feed.conversation_id]&.id == feed.id
       end
 
       def has_replies?(feed)
-        feed.responses > 0 || feed.response > 0 || @conversation_sizes.to_h.fetch(feed.conversation_id, 0) > 1
+        feed.responses > 0 || feed.response > 0 || @conversation_sizes.fetch(feed.conversation_id, 0) > 1
       end
 
-      def expand(feed, messages)
+      def replies_available?(feed)
         id = feed.conversation_id
-        @loaded[id] = messages.select { |message| message.conversation_id == id }.to_h { |message| [message.id, message] }
+        root = @representatives[id]
+        root && root.id == id && @conversation_sizes[id] > root.responses
+      end
+
+      def fully_expanded?(feed)
+        expanded?(feed) && (@loaded.key?(feed.conversation_id) || replies_available?(feed))
+      end
+
+      def expand(feed, messages = nil)
+        id = feed.conversation_id
+        if messages
+          @loaded[id] = messages.select { |message| message.conversation_id == id }.to_h { |message| [message.id, message] }
+        end
         @expanded[id] = true
       end
 
       def collapse(feed)
-        @expanded.delete(feed.conversation_id)
+        @expanded[feed.conversation_id] = false
       end
 
       def rebuild(messages)
@@ -60,7 +73,7 @@ module EltenAPI
         @rows = groups.keys.sort.reverse.flat_map do |id|
           group = groups[id].sort_by(&:id).reverse
           representative = group.find { |feed| feed.id == id } || group.last
-          @representatives[id] = representative.id
+          @representatives[id] = representative
           @expanded[id] ? group : [representative]
         end
       end
@@ -68,7 +81,7 @@ module EltenAPI
       def index_for(feed)
         return nil unless feed
         @rows.index { |row| row.id == feed.id } ||
-          @rows.index { |row| row.id == @representatives[feed.conversation_id] }
+          @rows.index { |row| row.id == @representatives[feed.conversation_id]&.id }
       end
     end
   end
