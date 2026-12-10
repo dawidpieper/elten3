@@ -110,6 +110,7 @@ Configuration.typingecho = load_configuration_choice("Interface", "TypingEcho", 
 Configuration.bgsounds = load_configuration_boolean("Interface", "BGSounds", true)
 Configuration.linewrapping = load_configuration_boolean("Interface", "LineWrapping", true)
 Configuration.hidewindow = load_configuration_boolean("Interface", "HideWindow", false)
+Configuration.forumallthreads = load_configuration_boolean("Interface", "ForumAllThreads", false)
 Configuration.showwindowonincomingcall = load_configuration_boolean("Interface", "ShowWindowOnIncomingCall", false)
 Configuration.synctime = load_configuration_boolean("Advanced", "SyncTime", true)
 Configuration.saytimeperiod = load_configuration_choice("Clock", "SayTimePeriod", [:hourly, :half_hourly, :quarter_hourly], :hourly)

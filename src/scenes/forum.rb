@@ -609,7 +609,11 @@ class Scene_Forum
       elsif group_reports_target?(@preparam)
         return open_group_reports_target(@preparam)
       elsif @preparam.is_a?(Integer)
-return forumsmain(@preparam)
+        if @preparam.positive? && Configuration.forumallthreads && (@query = @groups.find { |group| group.id == @preparam })
+          usequery
+          return threadsmain(-3)
+        end
+        return forumsmain(@preparam)
       else
       groupsmain(@cat)
       end
@@ -1035,7 +1039,7 @@ result*=-1 if sort.end_with?("_descending")
 return result
     end
 
-  def groupopen(index, type, allThreads=false, announce_header: true)
+  def groupopen(index, type, allThreads=nil, announce_header: true)
     @grpindex[type] = index
     @group=nil
     if type == 9
@@ -1067,6 +1071,7 @@ return result
         return threadsmain(-3)
       end
     else
+      allThreads = Configuration.forumallthreads if allThreads.nil?
       g = @sgroups[index - @grpheadindex]
       group_table = @grpsel
       group_row = group_table.rows[index]
@@ -1165,8 +1170,9 @@ return result
     if @grpsel.index >= @grpheadindex and @grpsel.index < @grpheadindex + @sgroups.size
       g = @sgroups[@grpsel.index - @grpheadindex]
       copy_forum_url_option(menu, "group", g.id)
-      menu.option(p_("Forum", "Show all threads"), nil, :shift_enter) {
-        groupopen(@grpsel.index, type, true, announce_header: false)
+      label = Configuration.forumallthreads ? p_("Forum", "Show forums") : p_("Forum", "Show all threads")
+      menu.option(label, nil, :shift_enter) {
+        groupopen(@grpsel.index, type, !Configuration.forumallthreads, announce_header: false)
       }
       featured_threads = featured_threads_for(g, @threads)
       if featured_threads.any?
@@ -2983,7 +2989,7 @@ break
       LocalConfig["ForumColumnThread"] = @thrsel.column if LocalConfig["ForumColumnThread", type: :numeric] != @thrsel.column
       if (key_pressed?(:key_left) and !key_held?(0x10)) or key_pressed?(:key_escape)
         return $scene=@return_scene if @return_scene!=nil
-        return $scene=Scene_Main.new if @pre==nil && forum_target?(@preparam)
+        return $scene=Scene_Main.new if @pre==nil && (forum_target?(@preparam) || @preparam.is_a?(Integer))
         if id == -12 && @cat == 9
           @grpsetindex = @query.id if @query.is_a?(Struct_Forum_Group)
           return groupsmain(9, announce_header: false)
@@ -3049,6 +3055,9 @@ break
   end
 
   def context_threads(menu)
+    if @forum == -3 && @query.is_a?(Struct_Forum_Group)
+      menu.option(p_("Forum", "Show forums")) { forumsmain(@query.id) }
+    end
     group = Struct_Forum_Group.new
     for f in @forums
       group = f.group if f.id == @forum
