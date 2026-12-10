@@ -161,6 +161,10 @@ class SpeechOutput
       false
     end
 
+    def sequence_completion_supported?
+      false
+    end
+
     def spelling_supported?
       false
     end

@@ -1140,6 +1140,15 @@ end
       addon_speech? || controller_v3?
     end
 
+    def sequence_completion_supported?
+      !addon_speech? && controller_v3?
+    end
+
+    def sequence_completion(id)
+      state = @controller_index
+      state[:completion] if state && state[:id] == id
+    end
+
     def spelling_supported?
       indexed_supported?
     end
@@ -1188,9 +1197,15 @@ end
       speak_indexed(seq.texts, seq.indexes, seq.id)
     end
 
-    def speak_indexed(texts, indexes, id=nil)
+    def queue_sequence(seq)
+      speak_indexed(seq.texts, seq.indexes, seq.id, interrupt: false)
+    end
+
+    def speak_indexed(texts, indexes, id=nil, interrupt: true)
       @speech_probe = nil
       if addon_speech?
+        return 1 unless interrupt
+
         addon_speakindexed(texts, indexes, id)
         return 0
       end
@@ -1213,22 +1228,28 @@ end
       end
 
       @controller_mutex.synchronize do
-        prepare_controller_speech(true)
+        prepare_controller_speech(interrupt)
         return 0 if ssml.empty?
 
-        state = { value: [nil, nil], pending: true, deadline: speech_start_deadline }
+        state = { value: [nil, nil], pending: true, deadline: speech_start_deadline, id: id, completion: :pending }
         @controller_index = state
-        done = lambda do |_status|
+        finish_indexes = lambda do
           next unless state[:pending]
           state[:deadline] = state[:followed] ? speech_start_deadline : nil
           state[:pending] = false
+        end
+        # A mark can arrive before the utterance finishes. A pause can make
+        # isSpeaking false. Only the synchronous RPC result can advance a batch.
+        done = lambda do |status|
+          finish_indexes.call
+          state[:completion] = status.zero? ? :completed : :interrupted
         end
         status = RPC.speak_ssml("<speak>#{ssml}</speak>", on_done: done) do |name|
           position = Integer(name, 10, exception: false)
           if position&.between?(0, marks.size - 1) && !marks[position].nil?
             state[:value] = [marks[position], id]
           end
-          done.call(0) if name == terminal
+          finish_indexes.call if name == terminal
         end
         done.call(status) unless status.zero?
         status
