@@ -5,6 +5,8 @@
 # You should have received a copy of the GNU General Public License along with Elten. If not, see <https://www.gnu.org/licenses/>. 
 
 class Scene_Loading
+  TERMS_VERSION = 2
+
   def initialize(skiplogin=false)
     @skiplogin=skiplogin
   end
@@ -21,6 +23,18 @@ class Scene_Loading
   rescue Exception
     Log.warning("Cannot load #{name}: #{$!.class}: #{$!.message}") if defined?(Log)
     default
+  end
+
+  private def accept_current_terms
+    path = EltenPath.join(Dirs.eltendata, "elten.ini")
+    accepted = readini(path, "Elten", "AcceptedTermsVersion", "0").to_i
+    return if accepted >= TERMS_VERSION
+
+    $exit = true
+    license
+    $exit = nil
+    insert_scene(Scene_Documentation.new("migration24")) if accepted == 1
+    writeini(path, "Elten", "AcceptedTermsVersion", TERMS_VERSION)
   end
 
   @@firstinit=true
@@ -273,18 +287,7 @@ if $portable != 1
         speech_wait
                       end
                     end
-      if !FileTest.exists?(EltenPath.join(Dirs.eltendata, "license_agreed.dat"))
-                $exit = true
-license
-                $exit = nil
-                File.binwrite(EltenPath.join(Dirs.eltendata, "license_agreed.dat"),"\001")
-              elsif File.open(EltenPath.join(Dirs.eltendata, "license_agreed.dat"), "rb") { |io| io.read(1) }=="\001"
-                $exit = true
-license
-                $exit = nil
-                insert_scene(Scene_Documentation.new("migration24"))
-                File.binwrite(EltenPath.join(Dirs.eltendata, "license_agreed.dat"),"\002")
-              end
+      accept_current_terms
               File.delete(EltenPath.join(Dirs.eltendata, "update.last")) if FileTest.exists?(EltenPath.join(Dirs.eltendata, "update.last"))
       Programs.load_all
       QuickActions.load_actions
