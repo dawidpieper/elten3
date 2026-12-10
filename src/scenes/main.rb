@@ -80,7 +80,6 @@ class Scene_Main
 
     loop do
       loop_update
-      Scene_Programs.finish_login_update_check if $scene == self
       refresh_program_ui_if_needed
       notifications_changed = Session.notifications_updated?
       if $main_notifications_changed == true || notifications_changed
@@ -270,7 +269,7 @@ def focus_current_control
   when :actions
     @acsel.focus if @acsel!=nil
   when :feed
-    refresh_feed_list
+    refresh_feed_list(force: @from_feed)
     if @from_feed
       @feedsel&.focus(announce_header: false)
     else
@@ -506,26 +505,28 @@ def quick_actions_update
 end
 
 def feed_update
-  if @feeds.size>0
-    if @feedsel.selected?
-      feedshow(@feeds[@feedsel.index])
-      if $scene == self
-        refresh_feed_list
-        @feedsel.focus
-      end
-      loop_update
+  feed = @feeds[@feedsel.index]
+  return unless feed
+
+  if @feedsel.selected?
+    feedshow(feed)
+    if $scene == self
+      refresh_feed_list
+      @feedsel.focus
     end
-    if @feedsel.expanded?
-      feed=@feeds[@feedsel.index]
-      if feed && feed.responses>0
-        open_feed_responses(feed)
-      end
-    end
+    loop_update
+  elsif keyboard_binding_pressed?([:right]) && feed.responses > 0
+    open_feed_responses(feed)
+  elsif keyboard_binding_pressed?([:right, :shift])
+    set_feed_conversation_expanded(feed, true)
+  elsif keyboard_binding_pressed?([:left, :shift])
+    set_feed_conversation_expanded(feed, false)
   end
 end
+
 def open_feed_responses(feed)
   @notification_focus = :keep_current
-  $scene = Scene_FeedViewer.new(feed, feed_parent: self)
+  super
 end
 
 def qacindex
@@ -607,7 +608,7 @@ def accontext(menu)
   menu.option(p_("Main", "Change keyboard shortcut"), nil, "k") {
   s=[p_("Main", "None")]
   k=[0]
-  for i in 1..11
+  for i in 1..12
     s.push("F"+i.to_s)
     k.push(i)
     s.push("SHIFT+F"+i.to_s)
@@ -721,6 +722,7 @@ def feeds_load(fc=false)
 end
 
 def refresh_feed_list(force: false)
+  @feed_conversations = EltenAPI::FeedConversations::View.new(user: Session.name) if @feed_generation != Session.feed_generation || !@feed_conversations
   batch = Session.take_feed_changes(@feed_revision)
   generation = Session.feed_generation
   request = pending_feed_selection
@@ -752,63 +754,28 @@ def refresh_feed_list(force: false)
     end
     @@feed_id = selected_id if selected_id
     selected_id ||= @@feed_id
-    if refresh_all || changes == :reset
-      rows = records.values.select { |feed| feed && feed.message != "" }.sort_by!(&:id).reverse!
-      set_feed_rows(rows, rows.map { |feed| feed_option(feed) }, records, selected_id)
-      @feed_audio_status = configure_feed_list_audio(@feedsel, @feeds, previous_status: @feed_audio_status)
-      @feed_language = language.dup
-      @feed_soundtheme = soundtheme
-    else
-      update_feed_rows(changes, records, selected_id)
-    end
+    rows = @feed_conversations.rebuild(records.values)
+    set_feed_rows(rows, rows.map { |feed| feed_option(feed) }, records, selected_id)
+    @feed_audio_status = configure_feed_list_audio(@feedsel, @feeds, previous_status: @feed_audio_status)
+    @feed_language = language.dup
+    @feed_soundtheme = soundtheme
     @feed_generation = generation
     @feed_revision = revision if batch
   end
 
   if request && !@feeds.empty?
-    # The invisible interface picks the lowest visible ID at or above its target.
-    newer_count = @feeds.bsearch_index { |feed| feed.id < request.id } || @feeds.size
-    @feedsel.index = newer_count - 1 if newer_count > 0
+    index = @feed_conversations.index_for(Session.feeds[request.id])
+    candidate = @feeds.select { |feed| feed.id >= request.id }.min_by(&:id)
+    index ||= @feed_positions[candidate.id] if candidate
+    @feedsel.index = index if index
     @applied_feed_selection = request
   end
 end
 
-def update_feed_rows(changes, records, selected_id)
-  additions = []
-  removals = {}
-  changes.each do |id|
-    index = @feed_positions[id]
-    feed = records[id]
-    if feed && feed.message != ""
-      if index
-        @feeds[index] = feed
-        @feedsel.replace_option(index, feed_option(feed))
-      else
-        additions << feed
-      end
-    elsif index
-      removals[id] = true
-    end
-  end
-
-  unless additions.empty? && removals.empty?
-    additions.sort_by!(&:id)
-    rows = []
-    @feeds.each do |feed|
-      rows << additions.pop while !additions.empty? && additions.last.id > feed.id
-      rows << feed unless removals.key?(feed.id)
-    end
-    rows.concat(additions.reverse)
-    options = rows.map do |feed|
-      previous = @feed_positions[feed.id]
-      previous ? @feedsel.options[previous] : feed_option(feed)
-    end
-    set_feed_rows(rows, options, records, selected_id)
-  end
-  changes.each do |id|
-    index = @feed_positions[id]
-    configure_feed_item_audio(@feedsel, index, @feeds[index], status: @feed_audio_status) if index
-  end
+def refresh_conversation_view(selected)
+  refresh_feed_list(force: true)
+  @feedsel.index = @feed_conversations.index_for(selected) || 0
+  @feedsel.focus(announce_header: false)
 end
 
 def set_feed_rows(rows, options, records, selected_id)
@@ -823,6 +790,9 @@ def set_feed_rows(rows, options, records, selected_id)
     @feedsel.index = index
   else
     @feedsel = ListBox.new(options, header: p_("Main", "Feed"), keys: ids, index: index)
+    @feedsel.add_tip(p_("FeedViewer", "Press Right Arrow to show replies. Press Control+D to open the conversation from a post or a reply."))
+    @feedsel.add_tip(p_("FeedViewer", "Use Shift+Right Arrow to show messages that mention you in this conversation and Shift+Left Arrow to hide them."))
+    @feedsel.add_tip(p_("FeedViewer", "Use Control+L to follow or unfollow the conversation on this device."))
     @feedsel.bind_context { |menu| feeds_context(menu) }
     @feedsel.on(:move) do
       feed = @feeds[@feedsel.index]
@@ -834,6 +804,8 @@ end
 def feed_restore_index(id, records)
   return 0 unless id && id > 0
   return @feed_positions[id] if @feed_positions.key?(id)
+  grouped_index = @feed_conversations.index_for(records[id])
+  return grouped_index if grouped_index
 
   # The old list visits empty messages when restoring focus. A deleted entry
   # therefore selects the visible entry just above it, if one exists.
@@ -842,12 +814,12 @@ def feed_restore_index(id, records)
   return 0 unless target
   return @feed_positions[target] if @feed_positions.key?(target)
 
-  older = @feeds.bsearch_index { |feed| feed.id < target } || @feeds.size
-  [older - 1, 0].max
+  candidate = @feeds.select { |feed| feed.id >= target }.min_by(&:id)
+  candidate ? @feed_positions[candidate.id] : 0
 end
 
 def feed_option(feed)
-  parts = [utf8(feed.user)]
+  parts = [feed_conversation_status(feed), utf8(feed.user)]
   parts << EltenAPI::SpeechCommands::SoundCommand.new("listbox_itemliked", " " + p_("EAPI_Speech", "Liked") + ": ", "(like)", immediate: true) if feed.liked
   parts << ": " + utf8(feed.message) + " "
   parts << "(" + utf8(np_("Main", "%{count} user likes it", "%{count} users like it", feed.likes) % { count: feed.likes }) + ") " if feed.likes > 0
@@ -856,7 +828,6 @@ def feed_option(feed)
   rescue StandardError
     # Keep entries with timestamps outside the supported range.
   end
-  parts << EltenAPI::SpeechCommands::SoundCommand.new("listbox_itemcontaining", " " + p_("EAPI_Speech", "Containing") + ": ", "->", immediate: true) if feed.responses > 0
   EltenAPI::SpeechSequence.new(parts)
 end
 
@@ -869,15 +840,7 @@ def feeds_context(menu)
   if @feeds.size>0
     feed=@feeds[@feedsel.index]
     menu.useroption(feed.user)
-    if feed.responses>0
-      menu.option(p_("Main", "Show responses"), nil, "d") {
-      open_feed_responses(feed)
-      }
-      elsif feed.response>0
-      menu.option(p_("Main", "Show conversation"), nil, "d") {
-      open_feed_responses(feed)
-      }
-    end
+    feed_conversation_menu(menu, feed)
     if feed.likes>0
     menu.option(p_("Main", "Show likes"), nil, "K") {
   likes=[]

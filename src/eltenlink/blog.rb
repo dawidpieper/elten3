@@ -1,3 +1,5 @@
+require "securerandom"
+
 # A part of Elten - EltenLink / Elten Network desktop client.
 # Copyright (C) 2014-2026 Dawid Pieper
 
@@ -60,6 +62,7 @@ module EltenLink
       def create_blog(client, name:, shared: false, description: nil)
         data = client.api_data("POST", "/api/v1/blogs", clean_hash(
           "blogname" => name,
+          "operation" => SecureRandom.uuid,
           "shared" => truth_param(shared),
           "description" => description
         ))
@@ -269,7 +272,7 @@ module EltenLink
       end
 
       def move_post(client, blog:, post_id:, destination:, move_type:)
-        client.api_data("POST", "/api/v1/blogs/#{blog.to_s.urlenc}/posts/#{post_id.to_i}/move", { "destination" => destination, "movetype" => move_type })
+        client.api_data("POST", "/api/v1/blogs/#{blog.to_s.urlenc}/posts/#{post_id.to_i}/move", { "destination" => destination, "movetype" => move_type, "operation" => SecureRandom.uuid })
         true
       end
 

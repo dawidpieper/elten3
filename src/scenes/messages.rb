@@ -5,6 +5,82 @@
 # You should have received a copy of the GNU General Public License along with Elten. If not, see <https://www.gnu.org/licenses/>. 
 
 class Scene_Messages
+  module GroupCallList
+    attr_reader :group_call
+
+    def track_group_call(group_id, row_keys, focus_call:)
+      @call_group = group_id if group_id.to_s.start_with?("[")
+      @row_keys = row_keys
+      refresh_group_call
+      self.index = 0 if focus_call && @group_call
+      self
+    end
+
+    def call_row?
+      @group_call && index.zero?
+    end
+
+    def data_offset
+      @group_call ? 1 : 0
+    end
+
+    def data_index
+      index - data_offset
+    end
+
+    def selected_record(records)
+      records[data_index] if data_index >= 0
+    end
+
+    def refresh_group_call
+      return unless @call_group
+      revision = EltenLink::GroupCalls.revision
+      return if @call_revision == revision
+      @call_revision = revision
+      call = EltenLink::GroupCalls.active(@call_group)
+      return if @group_call == call
+
+      selected_call = @group_call["call_id"] if call_row?
+      if call
+        people = call["participants"].to_a.join(", ")
+        label = if people.empty?
+          p_("Messages", "Voice call in progress")
+        else
+          p_("Messages", "Voice call in progress. Participants: %{users}") % {users: people}
+        end
+        if @group_call
+          replace_option(0, label)
+        else
+          update_options([label] + options, keys: [:group_call] + @row_keys)
+        end
+      else
+        update_options(options.drop(1), keys: @row_keys)
+      end
+      @group_call = call
+      selected_call && selected_call != call&.[]("call_id")
+    end
+
+    def prepend_messages(labels, ids)
+      @row_keys = ids + @row_keys
+      keys = @group_call ? [:group_call] + @row_keys : @row_keys
+      update_options(options.dup.insert(data_offset, *labels), keys: keys)
+    end
+  end
+
+  def add_group_call_action(menu, group_id)
+    return unless group_id.to_s.start_with?("[")
+
+    call_id = EltenLink::GroupCalls.active(group_id)&.[]("call_id")
+    label = if !call_id
+      p_("Messages", "Start a voice call")
+    elsif message_group_call_connected?(group_id, call_id)
+      p_("Messages", "Return to the voice call")
+    else
+      p_("Messages", "Join the voice call")
+    end
+    menu.option(label) { message_group_call(group_id, call_id) }
+  end
+
   def self.draft_key(recipient, subject)
     parts = [recipient.to_s.downcase, subject == nil ? nil : subject.to_s.sub("RE: ", "")]
     Digest::SHA256.hexdigest(JSON.generate(parts))
@@ -16,7 +92,7 @@ class Scene_Messages
       str.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
     end
 
-    def initialize(wn=2000, user: nil, subject: nil, close_to_main: false)
+    def initialize(wn=2000, user: nil, subject: nil, close_to_main: false, search: nil, origin: nil)
       $notifications_callback = Proc.new {|notif|
 if notif['cat']==1
   play_sound(notif['sound']) if notif['sound']!=nil
@@ -25,6 +101,8 @@ else
   play_sound(notif['sound']) if notif['sound']!=nil
   end
       }
+      @search_filters = search
+      @search_origin = origin
       @close_to_main = close_to_main
           if user != nil
       @wn = { user: user.to_s, subject: subject }
@@ -41,8 +119,12 @@ else
       $scene=Scene_Main.new
       return
       end
-   if @resume_view!=true
-    if @wn!=true && !@wn.is_a?(String) && !@wn.is_a?(Hash)
+   EltenLink::GroupCalls.refresh(elten_link)
+   if !@resume_view
+    if @search_filters
+      @cat = 2
+      return $scene = @search_origin unless load_messages("", nil, "search")
+    elsif @wn!=true && !@wn.is_a?(String) && !@wn.is_a?(Hash)
     @cat=0
     load_users
   elsif @wn==true
@@ -70,9 +152,9 @@ when 0
   when 1
     @sel_conversations.focus
     when 2
-      bind_message_draft
+      bind_message_draft unless @resume_view == :search
       @form_messages.focus
-      load_messages(@messages_user, @messages_subject, @messages_sp, @messages_limit, true)
+      load_messages(@messages_user, @messages_subject, @messages_sp, @messages_limit, true) unless @resume_view == :search
 end
   @resume_view=false
   end
@@ -101,10 +183,11 @@ end
   end
 
 def export
-  return [@wn,@cat,@users,@sel_users,@conversations,@conversations_user,@conversations_sp,@sel_conversations,@messages,@messages_subject,@messages_user,@messages_sp,@messages_limit,@sel_messages,@form_messages,@users_limit,@conversations_limit,@lastsearch]
+  return [@wn,@cat,@users,@sel_users,@conversations,@conversations_user,@conversations_sp,@sel_conversations,@messages,@messages_subject,@messages_user,@messages_sp,@messages_limit,@sel_messages,@form_messages,@users_limit,@conversations_limit,@lastsearch,@search_filters,@search_origin,@messages_more]
 end
 def import(arr)
-    @wn,@cat,@users,@sel_users,@conversations,@conversations_user,@conversations_sp,@sel_conversations,@messages,@messages_subject,@messages_user,@messages_sp,@messages_limit,@sel_messages,@form_messages,@users_limit,@conversations_limit,@lastsearch=arr
+    @wn,@cat,@users,@sel_users,@conversations,@conversations_user,@conversations_sp,@sel_conversations,@messages,@messages_subject,@messages_user,@messages_sp,@messages_limit,@sel_messages,@form_messages,@users_limit,@conversations_limit,@lastsearch,@search_filters,@search_origin,@messages_more=arr
+    @search_filters ||= { "query" => @lastsearch.to_s } if @messages_sp == "search"
   end
   def unread_message_status
     ListBox.item_status("listbox_itemnew", p_("Messages", "New")+":", p_("Messages", "New"))
@@ -142,9 +225,14 @@ def import(arr)
   def message_display_text(message, date)
     [forwarded_message_label(message), message.text, message.transcription, date].map(&:to_s).reject { |part| part.strip == "" }.join("\r\n")
   end
+  def unread_search_result?(message)
+    message.mread == 0 && (message.receiver == Session.name || message.sender != Session.name)
+  end
+
   def message_item_statuses(message)
     states=[]
-    states << unread_message_status if message.mread==0
+    unread = @search_filters ? unread_search_result?(message) : message.mread == 0
+    states << unread_message_status if unread
     states << audio_message_status if audio_message?(message)
     states
   end
@@ -183,10 +271,11 @@ def import(arr)
   def restored_list_index(previous, list, items)
     return 0 if list.nil? || previous.nil? || previous.empty? || items.empty?
 
-    old_index = list.index.clamp(0, previous.size - 1)
+    row = list.respond_to?(:data_index) ? list.data_index : list.index
+    old_index = row.clamp(0, previous.size - 1)
     selected = yield(previous[old_index])
     index = items.index { |item| yield(item) == selected } || old_index
-    index += 1 if list.index == previous.size # The user selected "Show older".
+    index += 1 if row == previous.size # The user selected "Show older".
     [index, items.size - 1].min
   end
 
@@ -299,6 +388,7 @@ else
   }
   end
 if @users[@sel_users.index].user[0..0]=="["
+  add_group_call_action(menu, @users[@sel_users.index].user)
   menu.option(p_("Messages", "Edit conversation"), nil, "e") {
   edit_conversation(@users[@sel_users.index])
   }
@@ -349,14 +439,7 @@ end
 }
 }
 menu.option(p_("Messages", "Search"), nil, "f") {
-  term = input_text(p_("Messages", "Enter a phrase to look for"), flags: 0, text: @lastsearch || "", escapable: true)
-  if term.nil?
-    @sel_users.focus
-  else
-    @lastsearch = term
-    load_messages("", "", "search")
-    @cat = 2
-  end
+  open_message_search(@sel_users, @users[@sel_users.index]&.user)
 }
 menu.option(p_("Messages", "Show flagged messages"), nil, "g") {
 load_messages("","","flagged")
@@ -366,85 +449,184 @@ menu.option(_("Refresh"), nil, "r") {
 load_users
 }
 end
-def edit_conversation(c=nil)
-  banned=isbanned(Session.name)
-  cname=""
-    cusers=[Session.name]
-  if c!=nil
-    cname=name_conversation(c.user)
-    begin
-      cusers=EltenLink::Messages.group_users(elten_link, c.user)
-    rescue EltenLink::Error
-      alert(_("Error"))
-      return @sel_users.focus
-    end
-  end
-  cusers.polsort!
-  form=Form.new([
-  EditBox.new(p_("Messages", "Conversation name"),type: 0,text: cname,quiet: true),
-  ListBox.new(cusers,header: p_("Messages", "Conversation members")),
-  Button.new(p_("Messages", "Create")),
-  Button.new(_("Cancel"))
-  ])
-  users=cusers.deep_dup
-  form.fields[2] = Button.new(p_("messages", "Modify")) if c!=nil
-  cre=form.fields[2]
-  form.fields[2]=nil
-  form.fields[1].bind_context{|menu|
-  if !banned
-  menu.option(p_("Messages", "Add user"), nil, "n") {
-        user=input_user(p_("Messages", "User to add"))
-      if user!=nil and !users.include?(user)
-          users.push(user)
-         form.fields[1].options.push(user)
-              form.focus
-            end
-            }
-            end
-            if users.size>0 and users[form.fields[1].index]!=Session.name and !cusers.include?(users[form.fields[1].index])
-                  menu.option(p_("Messages", "Delete user from conversation"), nil, :del) {
-      play_sound("editbox_delete")
-      users.delete_at(form.fields[1].index)
-      form.fields[1].options.delete_at(form.fields[1].index)
-      form.fields[1].say_option
-    }
-              end
-  }
-  loop do
-    loop_update
-    form.update
-    break if form.fields[3].pressed? or key_pressed?(:key_escape)
-    if users.size>1 and form.fields[0].text.size>0
-      form.fields[2]=cre
-    else
-      form.fields[2]=nil
-    end
-if form.fields[2]!=nil and form.fields[2].pressed?
-  addusers=[]
-  if c!=nil
-    for u in users
-      addusers.push(u) if !cusers.include?(u)
+  def edit_conversation(conversation=nil)
+    return create_conversation unless conversation
+
+    group_id = conversation.user
+    selected = nil
+    loop do
+      begin
+        details = EltenLink::Messages.group_details(elten_link, group_id)
+      rescue EltenLink::Error => error
+        group_error(error)
+        break
       end
+      action, selected = group_member_action(details, selected)
+      break unless action
+
+      begin
+        case action
+        when :invite
+          invited = group_invitations(group_id, details["users"])
+          next unless invited
+          selected = invited.first
+        when :rename
+          current = name_conversation(group_id)
+          name = input_text(p_("Messages", "Conversation name"), text: current, escapable: true)
+          next if name.to_s.empty? || name == current
+          EltenLink::Messages.save_group(elten_link, group_id: group_id, name: name)
+        when :settings
+          changes = group_settings(details["settings"])
+          next if changes.empty?
+          EltenLink::Messages.update_group_settings(elten_link, group_id, changes)
+        when :grant, :revoke
+          EltenLink::Messages.set_group_administrator(elten_link, group_id, selected, action == :grant)
+        when :remove
+          next unless confirm(p_("Messages", "Remove %{user} from this conversation?") % {user: selected})
+          EltenLink::Messages.remove_group_member(elten_link, group_id, selected)
+        end
+        alert(_("Saved"))
+      rescue EltenLink::Error => error
+        group_error(error)
+        break if error.code == "message_groups.not_member"
+      end
+    end
+    load_users
   end
-  begin
-    EltenLink::Messages.save_group(elten_link, name: form.fields[0].text, users: users, group_id: (c == nil ? nil : c.user), addusers: addusers)
-  rescue EltenLink::Error
-    alert(_("Error"))
-  else
-    if c==nil
+
+  def group_member_action(details, selected)
+    users = details["users"].polsort
+    admins = details["admins"].to_h { |user| [user.downcase, true] }
+    administrator = admins[Session.name.downcase]
+    labels = users.map { |user| admins[user.downcase] ? p_("Messages", "%{user}, administrator") % {user: user} : user }
+    members = ListBox.new(labels, header: p_("Messages", "Conversation members"), index: users.index(selected) || 0, quiet: true)
+    settings = Button.new(p_("Messages", "Group settings")) if administrator
+    close = Button.new(_("Close"))
+    form = Form.new([members, settings, close].compact, quiet: true)
+    form.cancel_button = close
+    action = nil
+    choose = lambda do |value|
+      action = value
+      form.resume
+    end
+    close.on(:press) { form.resume }
+    settings.on(:press) { choose.call(:settings) } if settings
+    members.bind_context do |menu|
+      if administrator || details["settings"]["members_can_invite"]
+        menu.option(p_("Messages", "Add user"), nil, "n") { choose.call(:invite) }
+      end
+      if administrator || details["settings"]["members_can_rename"]
+        menu.option(p_("Messages", "Rename conversation")) { choose.call(:rename) }
+      end
+      member = users[members.index]
+      next unless administrator && member && !member.casecmp?(Session.name)
+      if admins[member.downcase]
+        menu.option(p_("Messages", "Revoke administrator privileges")) { choose.call(:revoke) }
+      else
+        menu.option(p_("Messages", "Grant administrator privileges")) { choose.call(:grant) }
+      end
+      menu.option(p_("Messages", "Remove from conversation"), nil, :del) { choose.call(:remove) }
+    end
+    form.wait
+    [action, users[members.index]]
+  end
+
+  def group_settings(settings)
+    invite = CheckBox.new(p_("Messages", "Members can invite people"), checked: settings["members_can_invite"])
+    rename = CheckBox.new(p_("Messages", "Members can change the conversation name"), checked: settings["members_can_rename"])
+    save = Button.new(_("Save"))
+    cancel = Button.new(_("Cancel"))
+    form = Form.new([invite, rename, save, cancel], quiet: true)
+    form.accept_button = save
+    form.cancel_button = cancel
+    changes = {}
+    cancel.on(:press) { form.resume }
+    save.on(:press) do
+      changes["members_can_invite"] = invite.checked if invite.checked != settings["members_can_invite"]
+      changes["members_can_rename"] = rename.checked if rename.checked != settings["members_can_rename"]
+      form.resume
+    end
+    form.wait
+    changes
+  end
+
+  def group_error(error)
+    message = case error.code
+              when "message_groups.cannot_add"
+                p_("Messages", "One or more users cannot be added to this group conversation.")
+              when "message_groups.admin_required", "message_groups.invite_forbidden", "message_groups.rename_forbidden"
+                p_("Messages", "Your permissions in this conversation have changed.")
+              when "message_groups.member_not_found"
+                p_("Messages", "This user is no longer a member of this conversation.")
+              when "message_groups.not_member"
+                p_("Messages", "You are no longer a member of this conversation.")
+              else
+                _("Error")
+              end
+    alert(message)
+  end
+
+  def create_conversation
+    return @sel_users.focus unless group_invitations
     alert(p_("Messages", "Conversation has been created"))
-  else
-    alert(p_("Messages", "Conversation has been modified"))
+    speech_wait
+    load_users
+  end
+
+  def group_invitations(group_id=nil, current_members=[Session.name])
+    users = group_id ? [] : [Session.name]
+    add_user = lambda do
+      user = input_user(p_("Messages", "User to add"))
+      users << user if user && (current_members + users).none? { |member| member.casecmp?(user) }
+    end
+    if group_id
+      add_user.call
+      return if users.empty?
+    end
+    name = EditBox.new(p_("Messages", "Conversation name"), quiet: true) unless group_id
+    header = group_id ? p_("Messages", "People to invite") : p_("Messages", "Conversation members")
+    members = ListBox.new(users, header: header, quiet: true)
+    save = Button.new(group_id ? _("Save") : p_("Messages", "Create"))
+    cancel = Button.new(_("Cancel"))
+    form = Form.new([name, members, save, cancel].compact)
+    members.bind_context do |menu|
+      menu.option(p_("Messages", "Add user"), nil, "n") do
+        add_user.call
+        members.options = users
+        form.focus
+      end
+      if users[members.index] && (group_id || members.index > 0)
+        menu.option(p_("Messages", "Remove from invitation list"), nil, :del) do
+          users.delete_at(members.index)
+          members.options = users
+          members.index = members.index.clamp(0, [users.size - 1, 0].max)
+          members.say_option
+        end
+      end
+    end
+    loop do
+      ready = group_id ? !users.empty? : users.size > 1 && !name.text.empty?
+      ready ? form.show(save) : form.hide(save)
+      loop_update
+      form.update
+      return if cancel.pressed? || key_pressed?(:key_escape)
+      next unless save.pressed?
+      begin
+        if group_id
+          EltenLink::Messages.save_group(elten_link, group_id: group_id, addusers: users)
+        else
+          EltenLink::Messages.save_group(elten_link, name: name.text, users: users)
+        end
+      rescue EltenLink::Error => error
+        raise if group_id && error.code != "message_groups.cannot_add"
+        form.index = members
+        group_error(error)
+        next
+      end
+      return users
     end
   end
-  speech_wait
-  loop_update
-  return load_users
-  end
-    end
-    loop_update
-    @sel_users.focus
-  end
+
   def mute_conversation(u, time=false)
     begin
       if time.is_a?(Integer)
@@ -516,21 +698,27 @@ if result.conversations.empty? and sp=='new'
     selt.push(p_("Messages", "Show older")) if @conversations_more
     name = @conversation_name.empty? ? user : @conversation_name
     header = sp.nil? ? p_("Messages", "Conversations with %{user}") % {user: name} : ""
-    @sel_conversations=ListBox.new(selt, header: header, index: ind, quiet: true)
-    states.each_with_index{|st,i|@sel_conversations.set_item_states(i, st) if st!=nil}
+    keys = (0...selt.size).to_a
+    focus_call = previous.nil? || @sel_conversations&.call_row?
+    @sel_conversations = ListBox.new(selt, header: header, index: ind, keys: keys)
+    @sel_conversations.extend(GroupCallList).track_group_call(participant, keys, focus_call: focus_call)
+    states.each_with_index{|st,i|@sel_conversations.set_item_states(i + @sel_conversations.data_offset, st) if st!=nil}
     @sel_conversations.bind_context{|menu|context_conversations(menu)}
     @sel_conversations.focus(announce_header: announce_header)
   end
   def update_conversations
+    selected_call_ended = @sel_conversations.refresh_group_call
     @sel_conversations.update
-    if key_pressed?(:key_enter) or key_pressed?(:key_right)
-      if @sel_conversations.index<@conversations.size
-        load_messages(@conversations_user||@conversations[@sel_conversations.index].lastuser,@conversations[@sel_conversations.index].subject,@conversations_sp, announce_header: false)
-      @cat=2
-    elsif @sel_conversations.index < @sel_conversations.options.size
-      load_conversations(@conversations_user, @conversations_sp, (@conversations_limit || @conversations.size) + 20, announce_header: false)
+    if !selected_call_ended && (key_pressed?(:key_enter) || key_pressed?(:key_right))
+      if @sel_conversations.call_row?
+        message_group_call(@conversations_user, @sel_conversations.group_call["call_id"])
+      elsif (conversation = @sel_conversations.selected_record(@conversations))
+        load_messages(@conversations_user || conversation.lastuser, conversation.subject, @conversations_sp, announce_header: false)
+        @cat = 2
+      elsif @conversations_more
+        load_conversations(@conversations_user, @conversations_sp, (@conversations_limit || @conversations.size) + 20, announce_header: false)
       end
-      end
+    end
     if key_pressed?(:key_escape) or key_pressed?(:key_left)
       return $scene=Scene_Main.new if @wn.is_a?(String) || @wn.is_a?(Hash) || @close_to_main
       if @conversations_sp!="new"
@@ -544,13 +732,18 @@ if result.conversations.empty? and sp=='new'
     end
     end
 def context_conversations(menu)
-  if @conversations.size >0 and @sel_conversations.index<@conversations.size
+  add_group_call_action(menu, @conversations_user)
+  conversation = @sel_conversations.selected_record(@conversations)
+  menu.option(p_("Messages", "Search"), nil, "f") {
+    open_message_search(@sel_conversations, @conversations_user || conversation&.lastuser, conversation&.subject,
+      initial: @conversations_user ? :participant : :all)
+  }
+  if conversation
 menu.option(p_("Messages", "Reply in thread"), nil, "o") {
-  conversation = @conversations[@sel_conversations.index]
   open_composer(@conversations_user || conversation.lastuser, "RE: " + conversation.subject)
 }
 menu.option(p_("Messages", "Delete conversation"), nil, :del) {
-  deleteconversation(@conversations[@sel_conversations.index])
+  deleteconversation(conversation)
 }
 end
 if @conversations_sp!="new"
@@ -577,6 +770,91 @@ def deleteconversation(c)
                         @sel_conversations.focus
       end
     end
+  def open_message_search(control, participant=nil, subject=nil, initial: :all)
+    scopes = { all: p_("Messages", "All messages") }
+    if participant && !participant.empty?
+      name = participant.start_with?("[") ? name_conversation(participant) : participant
+      scopes[:participant] = p_("Messages", "Conversation with %{user}") % {user: name}
+      unless subject.nil?
+        title = subject.empty? ? p_("Messages", "No subject") : subject
+        scopes[:topic] = p_("Messages", "Subject: %{subject}") % {subject: title}
+      end
+    end
+    scopes[:other] = p_("Messages", "Other user")
+    query = EditBox.new(p_("Forum", "Search query"), text: @lastsearch.to_s, max_length: 512)
+    scope = ListBox.new(scopes.values, header: p_("Messages", "Search scope"), index: scopes.keys.index(initial) || 0)
+    other = EditBox.new(p_("Messages", "Username or email address"), max_length: 64)
+    fields = ListBox.new([p_("Messages", "Subject"), p_("Forum", "Content")], header: p_("Forum", "Search in"), flags: ListBox::Flags::MultiSelection)
+    fields.selected[0] = scopes.keys[scope.index] != :topic
+    fields.selected[1] = true
+    direction = ListBox.new([_("All"), p_("Messages", "Sent"), p_("Messages", "Received")], header: p_("Messages", "Direction"))
+    kind = ListBox.new([_("All"), p_("Messages", "Text messages"), p_("Messages", "Audio messages")], header: p_("Messages", "Message type"))
+    channel = ListBox.new([_("All"), p_("Messages", "Internal messages"), p_("Messages", "Email messages")], header: p_("Messages", "Channel"))
+    search = Button.new(p_("Messages", "Search"))
+    cancel = Button.new(_("Cancel"))
+    form = Form.new([query, scope, other, fields, direction, kind, channel, search, cancel], index: 0, quiet: true)
+    form.accept_button = search
+    form.cancel_button = cancel
+    update_scope = proc {
+      selected = scopes.keys[scope.index]
+      selected == :other ? form.show(other) : form.hide(other)
+      group = [:participant, :topic].include?(selected) && participant.start_with?("[")
+      group ? form.hide(channel) : form.show(channel)
+    }
+    update_scope.call
+    scope.on(:move, &update_scope)
+    cancel.on(:press) { form.resume }
+    filters = nil
+    search.on(:press) {
+      selected = scopes.keys[scope.index]
+      user = case selected
+             when :other then other.text.strip
+             when :participant, :topic then participant
+             end
+      if selected == :other && user.empty?
+        form.index = other
+        alert(p_("Messages", "Enter a username or email address"))
+        next
+      end
+      places = fields.multiselections
+      if places.empty?
+        form.index = fields
+        alert(p_("Forum", "Select at least one place to search"))
+        next
+      end
+      phrase = query.text.strip
+      source = user.to_s.start_with?("[") ? "all" : %w[all internal email][channel.index]
+      if phrase.empty? && user.nil? && direction.index.zero? && kind.index.zero? && source == "all"
+        form.index = 0
+        alert(p_("Messages", "Enter a phrase or select a filter"))
+        next
+      end
+      filters = {
+        "query" => phrase, "fields" => places.size == 2 ? "both" : %w[subject body][places.first],
+        "direction" => %w[all sent received][direction.index], "kind" => %w[all text audio][kind.index], "channel" => source
+      }
+      filters["participant"] = user if user
+      filters["subject"] = subject if selected == :topic
+      form.resume
+    }
+    form.wait
+    return control.focus unless filters
+    @lastsearch = filters["query"]
+    @resume_view = :search
+    $scene = Scene_Messages.new(search: filters, origin: self)
+  end
+
+  def search_message_parties(message)
+    if message.receiver.start_with?("[")
+      group = message.group_name.to_s.empty? ? message.receiver : message.group_name
+      p_("Messages", "From %{sender} to %{recipient}") % {sender: message.sender, recipient: group}
+    elsif message.sender == Session.name
+      p_("Messages", "To %{recipient}") % {recipient: message.receiver}
+    else
+      p_("Messages", "From %{sender}") % {sender: message.sender}
+    end
+  end
+
   def message_list_header(user, subject, sp)
     return p_("Messages", "Flagged messages") if sp == "flagged"
     return p_("Messages", "Found items") if sp == "search"
@@ -584,55 +862,43 @@ def deleteconversation(c)
     p_("Messages", "Messages in conversation %{subject} with %{user}") % {subject: utf8(subject), user: user}
   end
 
-  def load_messages(user,subject,sp=nil,limit=@messages_limit||50,complete=false, announce_header: true)
+  def load_messages(user,subject,sp=nil,limit=@messages_limit||50,complete=false, announce_header: true, older: false)
+    return true if complete && @search_filters
     if @cat == 2 && @form_messages && user == @messages_user && subject == @messages_subject && sp == @messages_sp
       previous = @messages
       previous_reply = @form_messages.fields[3]
     end
-    @messages=[] if !complete
-   @messages_user=user
-   @messages_subject=subject
-   @messages_sp=sp
-   @messages_limit=limit if !complete
-   result=nil
-   if sp=="flagged"
-     begin
-       result=EltenLink::Messages.flagged_messages(elten_link)
-     rescue EltenLink::Error
-       alert(_("Error"))
-      return $scene=Scene_Main.new
-     end
-   elsif sp=="search"
-     begin
-       result=EltenLink::Messages.search_messages(elten_link, @lastsearch)
-     rescue EltenLink::Error
-       alert(_("Error"))
-      return $scene=Scene_Main.new
-     end
-     else
-   begin
-     result=EltenLink::Messages.messages(elten_link, user: user, subject: subject, limit: @messages_limit)
-   rescue EltenLink::Error
-     alert(_("Error"))
-      return $scene=Scene_Main.new
-   end
-   end
-@messages_wn=0
-   if $notification_msg_count!=nil
-     @messages_wn=$notification_msg_count
-       end
-@messages_more=result.more if !complete
+    messages_wn = $notification_msg_count || 0
+    begin
+      result = case sp
+               when "flagged"
+                 EltenLink::Messages.flagged_messages(elten_link)
+               when "search"
+                 EltenLink::Messages.filtered_search(elten_link, @search_filters, before: older ? @messages.last.id : nil, limit: limit)
+               else
+                 EltenLink::Messages.messages(elten_link, user: user, subject: subject, limit: limit)
+               end
+    rescue EltenLink::Error
+      alert(_("Error"))
+      $scene = Scene_Main.new unless sp == "search"
+      return false
+    end
+    @messages_user, @messages_subject, @messages_sp = user, subject, sp
+    @messages_limit = limit unless complete || older
+    @messages_wn = messages_wn
+    @messages_more = result.more unless complete
+    @messages = [] unless complete || older
     known_ids = @messages.to_h { |message| [message.id, true] }
     new_messages = result.messages.uniq(&:id).reject { |message| known_ids[message.id] }
-    @messages = new_messages + @messages
+    @messages = older ? @messages + new_messages : new_messages + @messages
          selt=[]
          states=[]
          audio_urls=[]
          audio_autoplay=[]
          audio_completion_labels=[]
-    new_messages.each do |m|
+    (older ? @messages : new_messages).each do |m|
         m.date=Time.now if m.date==0
-            sender=EltenAPI::SpeechSequence.new(utf8(m.sender))
+            sender=EltenAPI::SpeechSequence.new(@search_filters ? search_message_parties(m) : utf8(m.sender))
             sender << attachment_message_command if m.attachments.size>0
             selt.push(sender)
             states[selt.size-1]=message_item_statuses(m)
@@ -643,6 +909,7 @@ def deleteconversation(c)
             audio_completion_labels[selt.size-1]=format_date(m.date) if autoplay_audio
             forwarded=forwarded_message_label(m)
             if autoplay_audio
+              selt[-1]+=":\r\n"+utf8(m.subject) if @search_filters && !m.subject.to_s.empty?
               selt[-1]+=":\r\n"+forwarded if !forwarded.empty?
             else
               text=message_list_content(m)
@@ -655,24 +922,38 @@ def deleteconversation(c)
     end
     selt.push(p_("Messages", "Show older")) if @messages_more and !complete
     if !complete
-    name = utf8(result.name)
-    head = message_list_header(name.empty? ? user : name, subject, sp)
-    index = restored_list_index(previous, @sel_messages, @messages, &:id)
-    @sel_messages=ListBox.new(selt, header: head, index: index, quiet: true)
-    states.each_with_index{|st,i|@sel_messages.set_item_states(i, st) if st!=nil}
-    audio_urls.each_with_index{|url,i|@sel_messages.set_item_audio(i, url, autoplay: audio_autoplay[i]!=false, completion_label: audio_completion_labels[i]) if url!=nil && url.to_s!=""}
-    @sel_messages.bind_context{|menu|context_messages(menu)}
-        @form_messages=Form.new([@sel_messages,nil,nil,previous_reply || EditBox.new(p_("Messages", "Your reply"),type: EditBox::Flags::MultiLine,text: "",quiet: true),nil,Button.new(p_("Messages", "Compose"))],index: 0,silent: true,quiet: true)
-  @form_messages.fields[3..5]=[nil,nil,nil] if !result.can_reply or @messages_sp=='flagged' or @messages_sp=='search'
-    bind_message_draft
-    @form_messages.focus(announce_header: announce_header)
-  elsif !new_messages.empty?
-    index = @sel_messages.options.empty? ? 0 : @sel_messages.index + selt.size
-    @sel_messages.prepend_options(selt, states, audio_urls, audio_autoplay, audio_completion_labels)
-    @sel_messages.index = index
-    play_sound("messages_update")
-  end
+      name = utf8(result.name)
+      head = message_list_header(name.empty? ? user : name, subject, sp)
+      index = restored_list_index(previous, @sel_messages, @messages, &:id)
+      keys = @messages.map(&:id)
+      keys << :older if @messages_more
+      focus_call = previous.nil? || @sel_messages&.call_row?
+      @sel_messages = ListBox.new(selt, header: head, index: index, keys: keys)
+      @sel_messages.extend(GroupCallList).track_group_call(user, keys, focus_call: focus_call)
+    elsif new_messages.empty?
+      return true
+    else
+      @sel_messages.prepend_messages(selt, new_messages.map(&:id))
+    end
+    offset = @sel_messages.data_offset
+    states.each_with_index { |st, i| @sel_messages.set_item_states(i + offset, st) if st }
+    audio_urls.each_with_index do |url, i|
+      @sel_messages.set_item_audio(i + offset, url, autoplay: audio_autoplay[i] != false, completion_label: audio_completion_labels[i]) unless url.to_s.empty?
+    end
+    if complete
+      play_sound("messages_update")
+    else
+      @sel_messages.bind_context { |menu| context_messages(menu) }
+      if result.can_reply && !%w[flagged search].include?(sp)
+        reply = previous_reply || EditBox.new(p_("Messages", "Your reply"), type: EditBox::Flags::MultiLine, quiet: true)
+        compose = Button.new(p_("Messages", "Compose"))
       end
+      @form_messages = Form.new([@sel_messages, nil, nil, reply, nil, compose], index: 0, silent: true, quiet: true)
+      bind_message_draft
+      @form_messages.focus(announce_header: announce_header)
+    end
+    true
+  end
   def bind_message_draft
     field = @form_messages.fields[3]
     return unless field.is_a?(EditBox)
@@ -689,17 +970,21 @@ def deleteconversation(c)
   end
 
   def update_messages
-   if $notification_msg_count != nil and @form_messages!=nil and @form_messages.index!=3 and @form_messages.index!=4
-     mwn=$notification_msg_count
-          load_messages(@messages_user, @messages_subject, @messages_sp, @messages_limit, true) if mwn>@messages_wn
-     @messages_wn=mwn
-   end
+    selected_call_ended = @sel_messages.refresh_group_call
+    if !@search_filters && $notification_msg_count && @form_messages && ![3, 4].include?(@form_messages.index)
+      if $notification_msg_count > @messages_wn
+        load_messages(@messages_user, @messages_subject, @messages_sp, @messages_limit, true)
+      else
+        @messages_wn = $notification_msg_count
+      end
+    end
     @form_messages.update
     on_list = @form_messages.index == 0 && @form_messages.fields[0] == @sel_messages
     if key_pressed?(:key_escape) || (on_list && key_pressed?(:key_left))
       return hide_message if @form_messages.fields[0] != @sel_messages
       draft = message_draft
       return if draft && !draft.close
+      return $scene = @search_origin if @search_origin
       return $scene=Scene_Main.new if @wn.is_a?(String) || @wn.is_a?(Hash) || @close_to_main
 
       if @messages_subject && !["flagged", "search"].include?(@messages_sp)
@@ -713,9 +998,12 @@ def deleteconversation(c)
       loop_update
       return
     end
-                      process_attachment(@messages[@sel_messages.index].attachments[@form_messages.fields[1].index]) if key_pressed?(:key_enter) and @form_messages.index==1 and @form_messages.fields[1]!=nil
-                      if key_pressed?(:key_enter) and @form_messages.index==2 and @form_messages.fields[2]!=nil
-                                pl = @messages[@sel_messages.index].polls[@form_messages.fields[2].index]
+    message = @sel_messages.selected_record(@messages)
+    if message && key_pressed?(:key_enter) && @form_messages.index == 1 && @form_messages.fields[1]
+      process_attachment(message.attachments[@form_messages.fields[1].index])
+    end
+    if message && key_pressed?(:key_enter) && @form_messages.index == 2 && @form_messages.fields[2]
+      pl = message.polls[@form_messages.fields[2].index]
         voted = false
         begin
           voted = EltenLink::Polls.voted?(elten_link, pl)
@@ -735,17 +1023,24 @@ def deleteconversation(c)
         loop_update
         @form_messages.focus
                         end
-    open_item = on_list && (key_pressed?(:key_enter) || key_pressed?(:key_right))
-    if open_item && @sel_messages.index == @messages.size && @sel_messages.options.size > @messages.size
-      additional = key_held?(0x10) ? 500 : 50
-      load_messages(@messages_user, @messages_subject, @messages_sp, @messages_limit + additional, announce_header: false)
+    open_item = on_list && !selected_call_ended && (key_pressed?(:key_enter) || key_pressed?(:key_right))
+    if open_item && @sel_messages.call_row?
+      message_group_call(@messages_user, @sel_messages.group_call["call_id"])
       return
     end
-    message = @messages[@sel_messages.index]
+    if open_item && @sel_messages.data_index == @messages.size && @messages_more
+      additional = key_held?(0x10) ? 500 : 50
+      if @search_filters
+        load_messages(@messages_user, @messages_subject, @messages_sp, additional, announce_header: false, older: true)
+      else
+        load_messages(@messages_user, @messages_subject, @messages_sp, @messages_limit + additional, announce_header: false)
+      end
+      return
+    end
     if message
       if @message_display.nil? || @message_display[0] != message.id
         @message_display = [message.id, Time.now]
-      elsif Time.now - @message_display[1] > 3 && message.receiver == Session.name && message.mread == 0
+      elsif !@search_filters && Time.now - @message_display[1] > 3 && message.receiver == Session.name && message.mread == 0
         message.mread = 1
         @sel_messages.clear_item_state(@sel_messages.index, unread_message_status)
       end
@@ -769,12 +1064,12 @@ def deleteconversation(c)
       @form_messages.index = 0 if @form_messages.index == 2
     end
 
-    deletemessage if message && on_list && key_pressed?(0x2e)
+    deletemessage(message) if message && on_list && key_pressed?(0x2e)
     if message && open_item
       show_message(message)
       loop_update
       return if $scene != self
-      @sel_messages.clear_item_state(@sel_messages.index, unread_message_status) if message.receiver == Session.name
+      @sel_messages.clear_item_state(@sel_messages.index, unread_message_status) if !@search_filters && message.receiver == Session.name
     end
     reply_field = @form_messages.fields[3]
     return unless reply_field
@@ -808,128 +1103,168 @@ def deleteconversation(c)
 
   def context_messages(menu)
     return if @sel_messages==nil
-    if @sel_messages.index<@messages.size and @messages[@sel_messages.index].sender_is_user
-      menu.useroption(@messages[@sel_messages.index].sender)
+    add_group_call_action(menu, @messages_user)
+    selected = @sel_messages.selected_record(@messages)
+    unless @search_filters
+      menu.option(p_("Messages", "Search"), nil, "f") {
+        open_message_search(@form_messages, @messages_user, @messages_subject, initial: @messages_subject.nil? ? :participant : :topic)
+      }
     end
-    unread_index=@messages.find_index{|message|message.receiver==Session.name && message.mread==0}
+    menu.useroption(selected.sender) if selected && selected.sender_is_user
+    unread_index=@messages.find_index{|message| @search_filters ? unread_search_result?(message) : (message.receiver==Session.name && message.mread==0) }
     if unread_index!=nil
       menu.option(p_("Messages", "Go to first unread message"), nil, "u") {
-        @sel_messages.index=unread_index
+        @sel_messages.index=unread_index + @sel_messages.data_offset
         @form_messages.index=0
         @form_messages.focus
       }
     end
-    menu.option(p_("Messages", "Reply"), nil, "o") {
-    open_composer(@messages_user,"RE: " + (@messages_subject||"").sub("RE: ",""),@form_messages.fields[3])
-    }
-    if @messages.size>0 and @sel_messages.index<@messages.size
+    group_message = selected && (@messages_user.start_with?("[") || selected.receiver.start_with?("["))
+    if group_message
+      menu.option(p_("Messages", "Show who has read this message")) { show_read_receipts(selected.id) }
+    end
+    if @search_filters && selected
+      recipient = selected.receiver == Session.name ? selected.sender : selected.receiver
+      menu.option(p_("Messages", "Reply"), nil, "o") {
+        open_composer(recipient, "RE: " + selected.subject.sub("RE: ", ""))
+      }
+    elsif !@search_filters
+      menu.option(p_("Messages", "Reply"), nil, "o") {
+        open_composer(@messages_user,"RE: " + (@messages_subject||"").sub("RE: ",""),@form_messages.fields[3])
+      }
+    end
+    if selected
 menu.option(p_("Messages", "Reply to message sender"), nil, "O") {
-  rec=@messages[@sel_messages.index].sender
-  rec=@messages[@sel_messages.index].receiver if rec==Session.name
-  open_composer(rec,"RE: " + @messages[@sel_messages.index].subject.sub("RE: ",""),"", draft_subjectless: @messages_subject == nil)
+  rec=selected.sender
+  rec=selected.receiver if rec==Session.name
+  open_composer(rec,"RE: " + selected.subject.sub("RE: ",""),"", draft_subjectless: @messages_subject == nil)
 }
 end
-if @sel_messages.index<@messages.size and @messages[@sel_messages.index].receiver==Session.name
+if selected && selected.receiver == Session.name
   s=p_("Messages", "Flag")
-s=p_("Messages", "Remove flag") if @messages[@sel_messages.index].marked==1  
+s=p_("Messages", "Remove flag") if selected.marked==1
 menu.option(s, nil, "g") {
-  if @messages[@sel_messages.index].marked==0
+  if selected.marked==0
     begin
-      EltenLink::Messages.set_marked(elten_link, @messages[@sel_messages.index].id, true)
+      EltenLink::Messages.set_marked(elten_link, selected.id, true)
     rescue EltenLink::Error
       alert(_("Error"))
     else
       alert(p_("Messages", "This message has been flagged."))
-      @messages[@sel_messages.index].marked=1
+      selected.marked=1
       end
     else
 begin
-  EltenLink::Messages.set_marked(elten_link, @messages[@sel_messages.index].id, false)
+  EltenLink::Messages.set_marked(elten_link, selected.id, false)
 rescue EltenLink::Error
       alert(_("Error"))
     else
       alert(p_("Messages", "This message is no longer flagged."))
-      @messages[@sel_messages.index].marked=0
+      selected.marked=0
       end
       end
   @form_messages.focus
 }
 end
-if @sel_messages.index<@messages.size and @messages[@sel_messages.index].receiver[0..0]!="["
+if selected && !selected.receiver.start_with?("[")
   s=p_("Messages", "Protect")
-s=p_("Messages", "Unprotect") if @messages[@sel_messages.index].protected==1  
+s=p_("Messages", "Unprotect") if selected.protected==1
 menu.option(s, nil, "c") {
-if @messages[@sel_messages.index].protected==1   || requires_premiumpackage("courier", p_("Messages", "Protect a private message against accidental deletion."))
-  if @messages[@sel_messages.index].protected==0
+if selected.protected==1 || requires_premiumpackage("courier", p_("Messages", "Protect a private message against accidental deletion."))
+  if selected.protected==0
     begin
-      EltenLink::Messages.set_protected(elten_link, @messages[@sel_messages.index].id, true)
+      EltenLink::Messages.set_protected(elten_link, selected.id, true)
     rescue EltenLink::Error
       alert(_("Error"))
     else
       alert(p_("Messages", "This message has been protected."))
-      @messages[@sel_messages.index].protected=1
+      selected.protected=1
       end
     else
 begin
-  EltenLink::Messages.set_protected(elten_link, @messages[@sel_messages.index].id, false)
+  EltenLink::Messages.set_protected(elten_link, selected.id, false)
 rescue EltenLink::Error
       alert(_("Error"))
     else
       alert(p_("Messages", "This message is no longer protected."))
-      @messages[@sel_messages.index].protected=0
+      selected.protected=0
       end
       end
         @form_messages.focus
 end
         }
 end
-if @messages.size>0 and @sel_messages.index<@messages.size and @messages_user[0..0]!="["
+if selected && !group_message
 menu.option(_("Delete")) {
-  deletemessage
+  deletemessage(selected)
 }
 end
 message_draft&.context(menu)
-if @messages_sp!="new"
+if @messages_sp!="new" && !@search_filters
 menu.option(p_("Messages", "Send a new message in this conversation"), nil, "n") {
 open_composer(@messages_user, draft_subjectless: @messages_subject == nil)
 }
 end
-if @messages.size>0 and @sel_messages.index<@messages.size
+if selected
 menu.option(p_("Messages", "Forward"), nil, "d") {
-  forward_message(@messages[@sel_messages.index])
+  forward_message(selected)
 }
 end
 menu.option(_("Refresh"), nil, "r") {
 load_messages(@messages_user, @messages_subject, @messages_sp)
 }
 end
+  def show_read_receipts(id)
+    rows = EltenLink::Messages.read_receipts(elten_link, id).map do |user, time|
+      [user, time ? format_date(time) : p_("Messages", "Unknown time")]
+    end
+    display_table([p_("Messages", "User"), p_("Messages", "Read at")], rows,
+      header: p_("Messages", "Read receipts"), empty_label: p_("Messages", "No read receipts yet."))
+  rescue EltenLink::Error
+    alert(p_("Messages", "Could not load read receipts."))
+  ensure
+    @form_messages.focus(announce_header: false)
+  end
+
   def show_message(message)
-                 dialog_open
-         message.mread = 1 if message.receiver==Session.name
-         date=format_date(message.date)
-         @sel_messages.close_item_audio(@sel_messages.index) if @sel_messages.respond_to?(:close_item_audio)
-         type=EditBox::Flags::MultiLine|EditBox::Flags::ReadOnly
-         type|=EditBox::Flags::Transcripted if message.transcription.to_s.strip!=""
-         if message.receiver!=Session.name
-                                        message_field=EditBox.new(message.subject + " #{p_("Messages", "From")}: " + message.sender,type: type,text: message_display_text(message, date))
-                                      else
-                                        message_field=EditBox.new(message.subject + " #{p_("Messages", "To")}: " + message.receiver,type: type,text: message_display_text(message, date))
-                                        end
-                                        message_field.audio_url=message.audio_url if message.respond_to?(:audio_url) && message.audio_url.to_s!=""
-                                        @form_messages.fields[0]=message_field
-                                        @form_messages.fields[0].focus
-                                      end
+    if @search_filters && unread_search_result?(message)
+      begin
+        EltenLink::Messages.mark_read(elten_link, message.id)
+      rescue EltenLink::Error
+        alert(_("Error"))
+        return
+      end
+      message.mread = 1
+      @sel_messages.clear_item_state(@sel_messages.index, unread_message_status)
+    end
+    dialog_open
+    message.mread = 1 if message.receiver == Session.name
+    @sel_messages.close_item_audio(@sel_messages.index) if @sel_messages.respond_to?(:close_item_audio)
+    type = EditBox::Flags::MultiLine | EditBox::Flags::ReadOnly
+    type |= EditBox::Flags::Transcripted unless message.transcription.to_s.strip.empty?
+    parties = if @search_filters
+      search_message_parties(message)
+    elsif message.receiver != Session.name
+      "#{p_("Messages", "From")}: #{message.sender}"
+    else
+      "#{p_("Messages", "To")}: #{message.receiver}"
+    end
+    field = EditBox.new("#{message.subject} #{parties}", type: type, text: message_display_text(message, format_date(message.date)))
+    field.audio_url = message.audio_url if message.respond_to?(:audio_url) && !message.audio_url.to_s.empty?
+    @form_messages.fields[0] = field
+    field.focus
+  end
   def hide_message
     @form_messages.index = 0
     @form_messages.fields[0] = @sel_messages
     dialog_close
     @form_messages.focus
   end
-                       def deletemessage
-                         return if @messages_user[0..0]=="["
+  def deletemessage(message)
+    return if @messages_user.start_with?("[") || message.receiver.start_with?("[")
   confirm(p_("Messages", "Are you sure you want to delete this message?")) do
     begin
-      EltenLink::Messages.delete_message(elten_link, @messages[@sel_messages.index].id)
+      EltenLink::Messages.delete_message(elten_link, message.id)
     rescue EltenLink::Error
       alert(_("Error"))
             return
@@ -983,6 +1318,7 @@ def audiolimit
          @fields = []
            @fields[0] = EditBox.new(p_("Messages", "Recipient"),type: 0,text: receiver,quiet: true)
            @fields[0]=nil if receiver[0..0]=="["
+           @fields[0]&.add_tip(p_("Messages", "Separate Elten usernames with commas or semicolons to send a private copy to each recipient."))
 @fields[1] = EditBox.new(p_("Messages", "Subject:"),type: 0,text: subject,quiet: true)
            @fields[2] = ((@text.is_a?(EditBox))?@text:EditBox.new(p_("Messages", "Message:"),type: EditBox::Flags::MultiLine,text: (@cursor_at_start ? "" : text),quiet: true))
            @fields[3] = OpusRecordButton.new(p_("Messages", "Audio message"), EltenPath.join(Dirs.temp, "audiomessage.opus"), max_bitrate: bitratelimit, bitrate: 48, time_limit: audiolimit)
@@ -1074,8 +1410,14 @@ def audiolimit
            @form.focus
 @attachments=[]
 @polls=[]
+           separate_recipients = nil
+           remaining_recipient_text = nil
+           wait_for_send_release = false
                                  loop do                     
              loop_update
+             if wait_for_send_release && !key_held?(:key_enter) && !key_held?(:key_space)
+               wait_for_send_release = false
+             end
              @form.fields[3].start_recording if main_shortcut_pressed?("r", shift: true)
              notempt = (@form.fields[2].is_a?(EditBox) && @form.fields[2].text_len.positive?) || (@form.fields[3].is_a?(OpusRecordButton) && !@form.fields[3].empty?)
              notempt=true if @form.fields[2]==nil and @form.fields[3]==nil
@@ -1088,8 +1430,8 @@ def audiolimit
                end
              if (key_pressed?(:key_up) or key_pressed?(:key_down)) and @form.index == 0
                s = selectcontact
-               if s != nil
-                 @form.fields[0].set_text(s)
+               if s != nil && !s.empty?
+                 @form.fields[0].set_text(append_message_recipient(@form.fields[0].text, s))
                  end
                end
                if @form.fields[3].is_a?(OpusRecordButton)
@@ -1101,8 +1443,31 @@ def audiolimit
                  end
            @form.update
                  if (key_pressed?(:key_enter) or key_pressed?(:key_space)) and ((@form.index == 4 or @form.index == 8) or (key_held?(0x11) == true and key_pressed?(:key_enter)))
+                       next if wait_for_send_release
                        receiver = @form.fields[0].text if @form.fields[0]!=nil
                        receiver=@receiver if @form.fields[0]==nil
+                       if @form.fields[0] && (receiver == remaining_recipient_text || receiver.match?(/[,;]/))
+                         if @form.index == 8
+                           alert(p_("Messages", "Use Send to send separate private messages."))
+                           next
+                         end
+                         recipients = resolve_separate_recipients(receiver)
+                         next if recipients.nil?
+
+                         subject = @form.fields[1].text
+                         text = @form.fields[2].text
+                         play_sound("listbox_select")
+                         remaining = send_separate_messages(recipients, subject, text)
+                         if remaining.empty?
+                           separate_recipients = recipients
+                           break
+                         end
+
+                         remaining_recipient_text = remaining.join(", ")
+                         @fields[0].set_text(remaining_recipient_text)
+                         wait_for_send_release = true
+                         next
+                       end
                        receiver.sub!("@elten.me","")
                        receiver=finduser(receiver) if receiver.include?("@")==false and finduser(receiver).upcase==receiver.upcase
                        if (user_exists(receiver) == false or @form.index == 8 and (/^[a-zA-Z0-9.\-_\+]+@[a-zA-Z0-9\-.]+\.[a-zA-Z]{2,4}$/=~receiver)==nil) and @form.fields[0]!=nil
@@ -1134,15 +1499,15 @@ def audiolimit
                        end
          end
          end
-                    sent=false
-            if @form.fields[3]==nil or @form.fields[3].empty?
+                    sent = !separate_recipients.nil?
+            if !sent && (@form.fields[3]==nil || @form.fields[3].empty?)
               begin
                 EltenLink::Messages.send_text(elten_link, to: receiver, subject: subject, text: text, attachments: @attachments, polls: @polls, admin: @form.index == 8)
                 sent=true
               rescue EltenLink::Error => e
                 alert(message_send_error(e))
               end
-  else
+  elsif !sent
     f=@form.fields[3]
                   fl = File.binread(f.get_recording_file(true))
                                     if fl[0..3]!='OggS'
@@ -1162,7 +1527,12 @@ end
            @fields[2].set_text("")
            @draft.sent
            @draft.detach
-           alert(p_("Messages", "The message has been sent"))
+           if separate_recipients && separate_recipients.size > 1
+             count = separate_recipients.size
+             alert(p_("Messages", "Sent separate messages to %{count} recipients.") % {count: count})
+           else
+             alert(p_("Messages", "The message has been sent"))
+           end
            if @scene != false and @scene != true and @scene.is_a?(Integer) == false and @scene.is_a?(Array)==false
            $scene = @scene
          else
@@ -1200,8 +1570,73 @@ def audiolimit
   else
     return 32
     end
-  end   
-  
+  end
+
+  def resolve_separate_recipients(input)
+    recipients = input.split(/[,;]/).map { |part| part.strip.sub(/@elten\.me\z/i, "") }.reject(&:empty?).uniq(&:downcase)
+    if recipients.empty? || recipients.any? { |name| name.start_with?("[") || name.include?("@") }
+      alert(p_("Messages", "Enter Elten usernames to send separate private messages."))
+      return
+    end
+
+    missing = recipients.reject { |name| EltenLink::Users.exists?(elten_link, name) }
+    return recipients if missing.empty?
+
+    alert(p_("Messages", "Check these recipients before sending. Elten could not find %{recipients}.") % {recipients: missing.join(", ")})
+    nil
+  rescue EltenLink::Error => error
+    Log.warning("Could not verify separate message recipients: #{error.message}")
+    alert(p_("Messages", "Elten could not verify the recipients. %{error}") % {error: error.message})
+    nil
+  end
+
+  def append_message_recipient(input, user)
+    recipients = input.split(/[,;]/).map { |part| part.strip.sub(/@elten\.me\z/i, "") }.reject(&:empty?).uniq(&:downcase)
+    recipients << user unless recipients.any? { |recipient| recipient.casecmp?(user) }
+    recipients.join(", ")
+  end
+
+  def send_separate_messages(recipients, subject, text)
+    recording = @form.fields[3]
+    if recording && !recording.empty?
+      begin
+        file = recording.get_recording_file(true)
+        audio = File.binread(file) if file.is_a?(String)
+      rescue SystemCallError => error
+        Log.warning("Could not read the recording for separate messages: #{error.message}")
+      end
+      unless audio&.start_with?("OggS")
+        alert(p_("Messages", "The audio recording could not be read."))
+        return recipients
+      end
+    end
+
+    recipients.each_with_index do |recipient, index|
+      begin
+        if audio
+          EltenLink::Messages.send_audio(elten_link, to: recipient, subject: subject, data: audio, attachments: @attachments, polls: @polls)
+        else
+          EltenLink::Messages.send_text(elten_link, to: recipient, subject: subject, text: text, attachments: @attachments, polls: @polls)
+        end
+      rescue EltenLink::Error, SystemCallError => error
+        Log.warning("Could not confirm a separate message: #{error.message}")
+        details = if error.is_a?(SystemCallError)
+          p_("Messages", "Could not read an attachment for %{recipient}.") % {recipient: recipient}
+        elsif %w[network_error timeout invalid_json cancelled system.request_already_seen].include?(error.code.to_s) ||
+              (error.code.to_s == "api_error" && error.response.nil?)
+          p_("Messages", "Elten could not confirm delivery to %{recipient}. Check that conversation before sending again.") % {recipient: recipient}
+        else
+          p_("Messages", "Could not send to %{recipient}. %{error}") % {recipient: recipient, error: error.message}
+        end
+        alert(p_("Messages", "Confirmed %{sent} of %{total} separate messages. %{details}") %
+          {sent: index, total: recipients.size, details: details})
+        return recipients.drop(index)
+      end
+    end
+    recording.delete_audio(true) if audio
+    []
+  end
+
        end
        
 class Struct_Messages_Message < EltenLink::Message

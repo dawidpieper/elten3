@@ -626,6 +626,7 @@ else()
     if(EXISTS "${CMAKE_SOURCE_DIR}/bin/${elten_base_arch_dir}")
       list(APPEND ELTEN_WINDOWS_BIN_COPY_COMMANDS
         COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_SOURCE_DIR}/bin/${elten_base_arch_dir}" "${ELTEN_PACKAGE_ROOT}/bin/${elten_base_arch_dir}"
+        COMMAND "${CMAKE_COMMAND}" -E rm -f "${ELTEN_PACKAGE_ROOT}/bin/${elten_base_arch_dir}/nvdaHelperRemote.dll"
       )
     endif()
   endforeach()
