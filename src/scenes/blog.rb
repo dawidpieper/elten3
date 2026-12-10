@@ -267,7 +267,28 @@ rescue EltenLink::Error => error
 end
 alert(p_("Blog", "The blog has been created."))
 speech_wait
-$scene=Scene_Blog_Options.new(blog_id, @scene)
+if @shared || show_introduction
+  $scene = Scene_Blog_Options.new(blog_id, @scene)
+else
+  $scene = @scene
+end
+  end
+
+  def show_introduction
+    information = EditBox.new(p_("Blog", "Getting started with your blog"), type: EditBox::Flags::ReadOnly | EditBox::Flags::MultiLine, text: p_("Blog", "Your blog uses WordPress, the software that publishes your posts as a website. You can write posts and manage your blog in Elten. You do not need to configure WordPress to start blogging.\n\nA domain is your blog's web address. Your blog already has one; you can change it in the blog settings. The settings also contain My WordPress account, where you can find your WordPress username and set a separate password, and a link to the WordPress admin panel. That panel opens in your browser and offers additional website settings."))
+    configure = Button.new(p_("Blog", "Configure blog"))
+    back = Button.new(p_("Blog", "Go to blog list"))
+    form = Form.new([information, configure, back])
+    configure_blog = false
+    configure.on(:press) do
+      configure_blog = true
+      form.resume
+    end
+    back.on(:press) { form.resume }
+    form.accept_button = back
+    form.cancel_button = back
+    form.wait
+    configure_blog
   end
 end
 

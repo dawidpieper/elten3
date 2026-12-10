@@ -54,7 +54,7 @@ module EltenLink
       end
 
       def info(client, user, stateonly: false)
-        data = client.api_data("GET", "/api/v1/users/#{user.to_s.urlenc}", { "stateonly" => bool_int(stateonly) })
+        data = client.api_data("GET", "/api/v1/users/#{user.to_s.urlenc}", { "stateonly" => bool_int(stateonly), "call_protocol" => 2 })
         build_info(data)
       end
 
