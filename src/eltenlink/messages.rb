@@ -182,18 +182,46 @@ module EltenLink
         true
       end
 
-      def group_users(client, group_id)
-        client.api_data("GET", "/api/v1/messages/group/#{group_id.to_s.urlenc}/users")["users"].to_a.map(&:to_s)
+      def group_details(client, group_id)
+        data = client.api_data("GET", "/api/v1/messages/group/#{group_id.to_s.urlenc}/users")
+        settings = data.fetch("settings", {})
+        {
+          "users" => data.fetch("users").map(&:to_s),
+          "admins" => data.fetch("admins", []).map(&:to_s),
+          "settings" => {
+            "members_can_invite" => truthy?(settings.fetch("members_can_invite", true)),
+            "members_can_rename" => truthy?(settings.fetch("members_can_rename", true))
+          }
+        }
       end
 
-      def save_group(client, name:, users:, group_id: nil, addusers: nil)
-        if group_id == nil
-          client.api_data("POST", "/api/v1/messages/groups", { "name" => name, "users" => users.to_a.join(",") })
+      def group_users(client, group_id)
+        group_details(client, group_id)["users"]
+      end
+
+      def save_group(client, name: nil, users: nil, group_id: nil, addusers: nil)
+        if group_id
+          params = {}
+          params["name"] = name unless name.nil?
+          params["add_users"] = addusers.join(",") unless addusers.to_a.empty?
+          client.api_data("PATCH", "/api/v1/messages/group/#{group_id.to_s.urlenc}", params) unless params.empty?
         else
-          client.api_data("PATCH", "/api/v1/messages/group/#{group_id.to_s.urlenc}", { "name" => name, "add_users" => addusers.to_a.join(",") })
+          client.api_data("POST", "/api/v1/messages/groups", { "name" => name, "users" => users.to_a.join(",") })
         end
         clear_conversation_names
         true
+      end
+
+      def update_group_settings(client, group_id, settings)
+        client.api_data("PATCH", "/api/v1/messages/group/#{group_id.to_s.urlenc}/settings", settings)
+      end
+
+      def set_group_administrator(client, group_id, member, administrator)
+        client.api_data("PATCH", "/api/v1/messages/group/#{group_id.to_s.urlenc}/members/#{member.to_s.urlenc}", { "administrator" => administrator })
+      end
+
+      def remove_group_member(client, group_id, member)
+        client.api_data("DELETE", "/api/v1/messages/group/#{group_id.to_s.urlenc}/members/#{member.to_s.urlenc}")
       end
 
       def leave_group(client, group_id)
