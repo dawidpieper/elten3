@@ -191,6 +191,10 @@ def update_call_prompt(event)
     @@call&.stop(replaced: true)
     @@call = CallWindow.new(id, event["caller"], event["channel"], event["password"], event["ringtone"],
       started_at: event["time"], expires_at: event["expires_at"], session: event["call_session"])
+    if Configuration.showwindowonincomingcall && !EltenAPI::UI.calls_muted?
+      $window_hidden_to_tray = false
+      EltenWindow.restore_from_tray
+    end
   elsif @@call && @@call.id == id
     @@call.stop
     @@call = nil
