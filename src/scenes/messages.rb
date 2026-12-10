@@ -687,6 +687,7 @@ def deleteconversation(c)
       previous = @messages
       previous_reply = @form_messages.fields[3]
     end
+    messages_wn = $notification_msg_count || 0
     begin
       result = case sp
                when "flagged"
@@ -703,7 +704,7 @@ def deleteconversation(c)
     end
     @messages_user, @messages_subject, @messages_sp = user, subject, sp
     @messages_limit = limit unless complete || older
-    @messages_wn = $notification_msg_count || 0
+    @messages_wn = messages_wn
     @messages_more = result.more unless complete
     @messages = [] unless complete || older
     known_ids = @messages.to_h { |message| [message.id, true] }
@@ -778,11 +779,13 @@ def deleteconversation(c)
   end
 
   def update_messages
-   if !@search_filters and $notification_msg_count != nil and @form_messages!=nil and @form_messages.index!=3 and @form_messages.index!=4
-     mwn=$notification_msg_count
-          load_messages(@messages_user, @messages_subject, @messages_sp, @messages_limit, true) if mwn>@messages_wn
-     @messages_wn=mwn
-   end
+    if !@search_filters && $notification_msg_count && @form_messages && ![3, 4].include?(@form_messages.index)
+      if $notification_msg_count > @messages_wn
+        load_messages(@messages_user, @messages_subject, @messages_sp, @messages_limit, true)
+      else
+        @messages_wn = $notification_msg_count
+      end
+    end
     @form_messages.update
     on_list = @form_messages.index == 0 && @form_messages.fields[0] == @sel_messages
     if key_pressed?(:key_escape) || (on_list && key_pressed?(:key_left))
