@@ -256,7 +256,6 @@ end
       else
         load_defaults
       end
-      migrate_restart_action
     rescue Exception => e
       Log.error("Quick actions load failed: #{e.class}: #{e.message}") if defined?(Log)
       @@actions=[]
@@ -305,16 +304,16 @@ end
       Log.error("Quick actions legacy delete failed: #{e.class}: #{e.message}") if defined?(Log)
     end
     def migrate_restart_action
-      return if LocalConfig["QuickActionsRestartMigrated", type: :bool]
+      load_actions if @@actions==nil
       if !@@actions.any? { |action| action.action==:restart || action.key==12 }
         action=register(:restart, p_("EAPI_QuickActions", "Restart Elten"), [], 12, false)
         if !save_actions
           @@actions.delete(action)
           invalidate_hotkey_cache
-          return
+          return false
         end
       end
-      LocalConfig["QuickActionsRestartMigrated"] = true
+      true
     end
     def reset_defaults
       File.delete(data_path) if FileTest.exist?(data_path)
