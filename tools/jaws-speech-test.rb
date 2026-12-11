@@ -28,8 +28,19 @@ def assert_equal(expected, actual)
   raise "Expected #{expected.inspect}, got #{actual.inspect}" unless expected == actual
 end
 
+class FakeMeter
+  attr_accessor :sound
+
+  def sound?
+    @sound
+  end
+
+  def close
+  end
+end
+
 class FakeJaws
-  attr_accessor :session
+  attr_accessor :session, :meter
   attr_reader :events, :resume
 
   def initialize(api)
@@ -78,6 +89,7 @@ class FakeJaws
       0
     end
     @api.define_singleton_method(:CoUninitialize) { fake.record(:uninitialize) }
+    @api.define_singleton_method(:meter) { fake.meter }
   end
 
   def address
@@ -173,12 +185,68 @@ begin
   expect.call(:connect)
   expect.call(:speak, "Reconnected", -1)
 
+  meter = fake.meter = FakeMeter.new
+  fake.session = [102, 3]
+  JAWS.speak_text("Tracked")
+  expect.call(:release)
+  expect.call(:uninitialize)
+  expect.call(:initialize)
+  expect.call(:connect)
+  expect.call(:speak, "Tracked", -1)
+  wait_for = lambda do |what, &condition|
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 3
+    until condition.call
+      raise "Timed out waiting for #{what}" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+      speech.send(:update_speech_sequence)
+      sleep(0.01)
+    end
+  end
+  assert_equal(true, JAWS.indexed_supported?)
+  assert_equal(true, JAWS.speech_wait_status)
+  meter.sound = true
+  sleep(0.1)
+  assert_equal(true, JAWS.speech_wait_status)
+  meter.sound = false
+  wait_for.call("tracked speech to end") { JAWS.speech_wait_status == false }
+
+  events.clear
+  middle = EltenAPI::Speech::SpeechCommands::CustomCommand.new { events << :middle }
+  tail = EltenAPI::Speech::SpeechCommands::CustomCommand.new { events << :tail }
+  sequence = EltenAPI::Speech::SpeechSequence.new("One", middle, "Two", tail)
+  meter.sound = true
+  speech.send(:speak, sequence)
+  expect.call(:speak, "One", -1)
+  speech.send(:update_speech_sequence)
+  sleep(0.5)
+  assert_equal(true, fake.events.empty?)
+  assert_equal([], events)
+  meter.sound = false
+  expect.call(:speak, "Two", 0)
+  wait_for.call("the middle command") { events == [:middle] }
+  meter.sound = true
+  sleep(0.1)
+  meter.sound = false
+  wait_for.call("the tail command") { events == [:middle, :tail] }
+  assert_equal(false, JAWS.speech_wait_status)
+
+  meter.sound = true
+  speech.send(:speak, EltenAPI::Speech::SpeechSequence.new("Stopped", middle, "Never"))
+  expect.call(:speak, "Stopped", -1)
+  JAWS.stop
+  expect.call(:stop)
+  meter.sound = false
+  sleep(0.6)
+  assert_equal(true, fake.events.empty?)
+  assert_equal([nil, nil], JAWS.index)
+  assert_equal(false, JAWS.speech_wait_status)
+
   JAWS.deactivate
   expect.call(:release)
   expect.call(:uninitialize)
   assert_equal(worker, worker.join(7))
   assert_equal(true, fake.events.empty?)
-  puts "JAWS COM mock passed (speech, queue, interrupt, stop, fallback, cleanup, and unsupported indexes)."
+  puts "JAWS COM mock passed (speech, queue, interrupt, stop, fallback, cleanup, untracked and tracked indexes)."
 ensure
   fake.resume << true
   JAWS.deactivate

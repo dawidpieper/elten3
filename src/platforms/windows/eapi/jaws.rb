@@ -44,6 +44,14 @@ class JAWS < SpeechOutput
       Connection.new
     end
 
+    # Called on the worker thread after COM is initialized. Returns nil when speech cannot be tracked.
+    def self.meter
+      AudioMeter.new
+    rescue StandardError => error
+      Log.warning("JAWS speech tracking unavailable: #{error.message}") if defined?(Log)
+      nil
+    end
+
     class Connection
       def initialize
         check_hresult(FSAPI.CoInitializeEx(nil, COINIT_APARTMENTTHREADED), "CoInitializeEx")
@@ -100,17 +108,208 @@ class JAWS < SpeechOutput
     end
   end
 
-  # This worker owns the COM apartment and all calls to its interface.
+  # FSAPI accepts text but never reports when JAWS has spoken it, and JAWS scripts give no
+  # speech index either. JAWS plays its synthesizers from fsSynth32.exe or fsSynth64.exe,
+  # which has its own audio session, so the session's output level tells when speech ends.
+  class AudioMeter
+    module Win32
+      extend Fiddle::Importer
+
+      dlload "ole32.dll", "kernel32.dll"
+      extern "long CoCreateInstance(void*, void*, unsigned long, void*, void*)", :stdcall
+      extern "void* OpenProcess(unsigned long, int, unsigned long)", :stdcall
+      extern "int QueryFullProcessImageNameW(void*, unsigned long, void*, void*)", :stdcall
+      extern "int CloseHandle(void*)", :stdcall
+    end
+
+    def self.guid(text)
+      hex = text.delete("-")
+      [hex[0, 8].to_i(16), hex[8, 4].to_i(16), hex[12, 4].to_i(16)].pack("Vvv") + [hex[16, 16]].pack("H*")
+    end
+
+    CLSID_DEVICE_ENUMERATOR = guid("BCDE0395-E52F-467C-8E3D-C4579291692E").freeze
+    IID_DEVICE_ENUMERATOR = guid("A95664D2-9614-4F35-A746-DE8DB63617E6").freeze
+    IID_SESSION_MANAGER2 = guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F").freeze
+    IID_SESSION_CONTROL2 = guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D").freeze
+    IID_METER_INFORMATION = guid("C02216F6-8C67-4B5B-9D00-D008E73E0064").freeze
+    ABI = FSAPI::ABI
+    POINTER = Fiddle::TYPE_VOIDP
+    INT = Fiddle::TYPE_INT
+    CLSCTX_ALL = 23
+    RENDER = 0
+    DEVICE_STATE_ACTIVE = 1
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    SYNTH_PROCESS = /\Afssynth/i
+    # Peak level of silence is 0. Speech peaks are far above this.
+    THRESHOLD = 0.003
+    RESCAN_WHEN_EMPTY = 0.5
+    RESCAN = 10
+
+    # A COM interface pointer called through its vtable.
+    class Interface
+      def initialize(address)
+        raise IOError, "Empty COM interface" if address.zero?
+
+        @pointer = Fiddle::Pointer.new(address)
+        @functions = {}
+      end
+
+      def call(slot, types, *arguments)
+        raise IOError, "Released COM interface" unless @pointer
+
+        function = @functions[slot] ||= begin
+          address = @pointer.ptr[slot * Fiddle::SIZEOF_VOIDP, Fiddle::SIZEOF_VOIDP].unpack1("J")
+          Fiddle::Function.new(address, [POINTER, *types], Fiddle::TYPE_LONG, ABI)
+        end
+        function.call(@pointer, *arguments)
+      end
+
+      # Calls a method whose last parameter receives an interface pointer.
+      def query(slot, types = [], *arguments)
+        result = [0].pack("J")
+        status = call(slot, types + [POINTER], *arguments, result)
+        raise IOError, format("COM call failed (0x%08X)", status & 0xffff_ffff) if status.negative?
+
+        Interface.new(result.unpack1("J"))
+      end
+
+      def release
+        call(2, []) if @pointer
+      ensure
+        @pointer = nil
+      end
+    end
+
+    def initialize
+      result = [0].pack("J")
+      status = Win32.CoCreateInstance(CLSID_DEVICE_ENUMERATOR, nil, CLSCTX_ALL, IID_DEVICE_ENUMERATOR, result)
+      raise IOError, format("MMDeviceEnumerator failed (0x%08X)", status & 0xffff_ffff) if status.negative?
+
+      @enumerator = Interface.new(result.unpack1("J"))
+      @meters = []
+      @scanned_at = nil
+    end
+
+    # true while JAWS's synthesizer plays sound, nil when no synthesizer session was found.
+    def sound?
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      rescan if @scanned_at.nil? || now - @scanned_at >= (@meters.empty? ? RESCAN_WHEN_EMPTY : RESCAN)
+      return if @meters.empty?
+
+      level = [0].pack("e")
+      @meters.any? do |meter|
+        if meter.call(3, [POINTER], level).negative?
+          @scanned_at = nil
+          false
+        else
+          level.unpack1("e") > THRESHOLD
+        end
+      end
+    end
+
+    def close
+      release_meters
+      @enumerator&.release
+      @enumerator = nil
+    end
+
+    private
+
+    def rescan
+      @scanned_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      release_meters
+      devices = @enumerator.query(3, [INT, INT], RENDER, DEVICE_STATE_ACTIVE)
+      begin
+        each_item(devices) { |device| scan_device(device) }
+      ensure
+        devices.release
+      end
+    end
+
+    # IMMDeviceCollection and IAudioSessionEnumerator both have GetCount at 3 and the item getter at 4.
+    def each_item(collection)
+      count = [0].pack("l")
+      return if collection.call(3, [POINTER], count).negative?
+
+      count.unpack1("l").times do |position|
+        item = (collection.query(4, [INT], position) rescue nil)
+        next unless item
+
+        begin
+          yield item
+        ensure
+          item.release
+        end
+      end
+    end
+
+    def scan_device(device)
+      manager = device.query(3, [POINTER, INT, POINTER], IID_SESSION_MANAGER2, CLSCTX_ALL, nil)
+      sessions = manager.query(5)
+      each_item(sessions) do |control|
+        @meters << control.query(0, [POINTER], IID_METER_INFORMATION) if synth_session?(control)
+      end
+    rescue IOError
+      nil
+    ensure
+      sessions&.release
+      manager&.release
+    end
+
+    def synth_session?(control)
+      control2 = control.query(0, [POINTER], IID_SESSION_CONTROL2)
+      process = [0].pack("L")
+      control2.call(14, [POINTER], process)
+      SYNTH_PROCESS.match?(process_name(process.unpack1("L")))
+    rescue IOError
+      false
+    ensure
+      control2&.release
+    end
+
+    def process_name(process)
+      return "" if process.zero?
+
+      handle = Win32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process)
+      return "" if handle.null?
+
+      begin
+        buffer = "\0".b * 1040
+        size = [520].pack("L")
+        return "" if Win32.QueryFullProcessImageNameW(handle, 0, buffer, size).zero?
+
+        path = buffer[0, size.unpack1("L") * 2].force_encoding("UTF-16LE").encode("UTF-8")
+        path.split(/[\\\/]/).last.to_s
+      ensure
+        Win32.CloseHandle(handle)
+      end
+    end
+
+    def release_meters
+      @meters.each(&:release)
+      @meters = []
+    end
+  end
+
+  # This worker owns the COM apartment and all calls to its interfaces.
   class Dispatcher
     MAX_PENDING = 64
     IDLE_TIMEOUT = 5
     RETRY_DELAY = 5
+    POLL_INTERVAL = 0.02
+    # The synthesizer usually starts playing about 0.2 seconds after SayString.
+    START_TIMEOUT = 1.5
+    # A shorter silence is a pause inside the text, not its end.
+    QUIET_TIME = 0.35
 
     def initialize(backend)
       @backend = backend
       @mutex = Mutex.new
       @ready = ConditionVariable.new
       @pending = []
+      @metered = false
+      @speaking = false
+      @index = [nil, nil]
     end
 
     def available?
@@ -120,7 +319,44 @@ class JAWS < SpeechOutput
       @mutex.synchronize { !in_backoff?(session) }
     end
 
+    def indexed?
+      @mutex.synchronize { @metered }
+    end
+
+    # true or false when speech is tracked, nil when it is not.
+    def speaking
+      @mutex.synchronize { @metered ? @speaking : nil }
+    end
+
+    def index
+      @mutex.synchronize { @index.dup }
+    end
+
     def submit(text, interrupt)
+      enqueue([:speak, text, interrupt], interrupt)
+    end
+
+    def submit_sequence(texts, indexes, id)
+      enqueue([:sequence, texts, indexes, id], true)
+    end
+
+    def stop
+      enqueue([:stop], true)
+    end
+
+    def deactivate
+      @mutex.synchronize do
+        if @worker
+          @pending.replace([[nil, :shutdown]])
+          @speaking = false
+          @ready.signal
+        end
+      end
+    end
+
+    private
+
+    def enqueue(command, interrupt)
       session = @backend.session
       return 1 unless session
 
@@ -130,48 +366,58 @@ class JAWS < SpeechOutput
         @pending.clear if interrupt
         return 1 if @pending.size >= MAX_PENDING
 
-        @pending << [session, text, interrupt]
+        @index = [nil, nil] if interrupt
+        @speaking = command.first != :stop
+        @pending << [session, *command]
         @worker ||= Thread.new { dispatch }
         @ready.signal
       end
       0
     end
 
-    def deactivate
-      @mutex.synchronize do
-        if @worker
-          @pending.replace([[nil, nil, false]])
-          @ready.signal
-        end
-      end
-    end
-
-    private
-
     def in_backoff?(session)
       session == @failed_session && Process.clock_gettime(Process::CLOCK_MONOTONIC) < @retry_at
     end
 
-    def next_command
+    # Returns :tick after a short wait while speech is tracked, nil when the worker should exit.
+    def next_command(busy)
       @mutex.synchronize do
-        @ready.wait(@mutex, IDLE_TIMEOUT) if @pending.empty?
-        @worker = nil if @pending.empty?
+        if @pending.empty?
+          @ready.wait(@mutex, busy ? POLL_INTERVAL : IDLE_TIMEOUT)
+          if @pending.empty?
+            return :tick if busy
+
+            @worker = nil
+            return
+          end
+        end
         @pending.shift
       end
     end
 
     def dispatch
-      connected_session = connection = nil
-      while (command = next_command)
-        session, text, interrupt = command
-        session = nil if session && @backend.session != session
-        if connected_session != session
-          connection&.close
-          connected_session = connection = nil
-        end
-        next unless session
-
+      connected_session = connection = meter = nil
+      utterance = sequence = nil
+      while (command = next_command(!utterance.nil?))
         begin
+          if command == :tick
+            utterance = nil if finished?(meter, utterance)
+            utterance = next_chunk(connection, sequence, false) if utterance.nil? && sequence
+            sequence = nil unless utterance
+            speech_ended unless utterance
+            next
+          end
+
+          session, action, *arguments = command
+          session = nil if session && @backend.session != session
+          if connected_session != session
+            meter&.close
+            connection&.close
+            connected_session = connection = meter = nil
+            utterance = sequence = nil
+          end
+          next unless session
+
           unless connection
             connection = @backend.connect
             connected_session = session
@@ -180,29 +426,106 @@ class JAWS < SpeechOutput
               connected_session = connection = nil
               next
             end
+            meter = @backend.meter
+            @mutex.synchronize { @metered = !meter.nil? }
           end
-          text.nil? ? connection.stop : connection.speak(text, interrupt)
+
+          case action
+          when :stop
+            utterance = sequence = nil
+            connection.stop
+          when :speak
+            text, interrupt = arguments
+            sequence = nil if interrupt
+            connection.speak(text, interrupt)
+            utterance = started if meter
+          when :sequence
+            texts, indexes, id = arguments
+            if meter
+              sequence = { texts: texts, indexes: indexes, id: id, position: 0 }
+              utterance = next_chunk(connection, sequence, true)
+              sequence = nil unless utterance
+            else
+              connection.speak(texts.join, true)
+            end
+          end
+          speech_ended unless utterance
         rescue StandardError => error
+          failed = command == :tick ? connected_session : command.first
           @mutex.synchronize do
-            @failed_session = session
+            @failed_session = failed
             @retry_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + RETRY_DELAY
-            @pending.reject! { |item| item.first == session }
+            @pending.reject! { |item| item.first == failed }
+            @speaking = false
           end
           Log.warning("JAWS speech unavailable: #{error.message}") if defined?(Log)
+          meter&.close
           connection&.close
-          connected_session = connection = nil
+          connected_session = connection = meter = nil
+          utterance = sequence = nil
         end
       end
     ensure
       begin
+        meter&.close
         connection&.close
       ensure
         @mutex.synchronize { @worker = nil if @worker.equal?(Thread.current) }
       end
     end
+
+    def started
+      { started: Process.clock_gettime(Process::CLOCK_MONOTONIC), heard: false, quiet_since: nil }
+    end
+
+    def finished?(meter, utterance)
+      return true unless meter && utterance
+
+      sound = meter.sound?
+      return true if sound.nil?
+
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      if sound
+        utterance[:heard] = true
+        utterance[:quiet_since] = nil
+        false
+      elsif utterance[:heard]
+        utterance[:quiet_since] ||= now
+        now - utterance[:quiet_since] >= QUIET_TIME
+      else
+        now - utterance[:started] >= START_TIMEOUT
+      end
+    end
+
+    # Speaks the next text of the sequence. Like a SAPI bookmark, an index is reached when its text starts.
+    def next_chunk(connection, sequence, interrupt)
+      texts = sequence[:texts]
+      indexes = sequence[:indexes]
+      while sequence[:position] < texts.size
+        position = sequence[:position]
+        sequence[:position] += 1
+        reach(indexes[position], sequence[:id])
+        text = texts[position].to_s
+        next if text.strip.empty?
+
+        connection.speak(text, interrupt)
+        return started
+      end
+      connection.stop if interrupt
+      reach(indexes[texts.size], sequence[:id]) if indexes.size > texts.size
+      nil
+    end
+
+    def reach(index, id)
+      @mutex.synchronize { @index = [index, id] } if index
+    end
+
+    def speech_ended
+      @mutex.synchronize { @speaking = false if @pending.empty? }
+    end
   end
 
-  private_constant :Dispatcher, :FSAPI
+  private_constant :Dispatcher, :FSAPI, :AudioMeter
   @dispatcher = Dispatcher.new(FSAPI)
 
   class << self
@@ -210,7 +533,7 @@ class JAWS < SpeechOutput
       @dispatcher.available?
     end
 
-    # Keep indexed outputs as the default while JAWS only supports plain speech.
+    # Indexed outputs stay the default. JAWS speech is tracked only by listening to its synthesizer.
     def default?
       false
     end
@@ -223,6 +546,10 @@ class JAWS < SpeechOutput
       voice == "JAWS" && available?
     end
 
+    def indexed_supported?
+      @dispatcher.indexed?
+    end
+
     def speak_text(text, method: 1, spelling: false, interrupt: true, pitch: 50)
       text = text.to_s.dup
       return 0 if text.empty?
@@ -230,17 +557,36 @@ class JAWS < SpeechOutput
       @dispatcher.submit(text, interrupt)
     end
 
+    def speak_sequence(seq)
+      seq.reset
+      speak_indexed(seq.texts, seq.indexes, seq.id)
+    end
+
+    def speak_indexed(texts, indexes, id = nil)
+      return speak_text(texts.join) unless indexed_supported?
+
+      @dispatcher.submit_sequence(texts.map { |text| text.to_s.dup }, indexes.dup, id)
+    end
+
+    def index
+      @dispatcher.index
+    end
+
     def stop
-      @dispatcher.submit(nil, true)
+      @dispatcher.stop
     end
 
     def deactivate
       @dispatcher.deactivate
     end
 
-    # FSAPI reports whether it accepted the command, not when speech has ended.
+    def speaking?
+      @dispatcher.speaking == true
+    end
+
+    # nil until the synthesizer can be heard, so callers keep their deferred wait.
     def speech_wait_status
-      nil
+      @dispatcher.speaking
     end
   end
 end
