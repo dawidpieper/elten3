@@ -51,12 +51,13 @@ end
     end
     private :remember_last_edit
     def idle_update_frame?
-return false if !keyboard_input_idle?
-return false if @audioplayer!=nil || (@audiotext!=nil && @audiotext!="") || @audiostream!=nil
-true
-rescue Exception
-false
-end
+      return false unless keyboard_input_idle?
+      return false if (@flags & Flags::ReadOnly).zero? && EltenWindow.respond_to?(:character_input_pending?) && EltenWindow.character_input_pending?
+      return false if @audioplayer!=nil || (@audiotext!=nil && @audiotext!="") || @audiostream!=nil
+      true
+    rescue Exception
+      false
+    end
     def update
 super
 focus if @audioplayer==nil and @audiotext!="" and @audiotext!=nil
