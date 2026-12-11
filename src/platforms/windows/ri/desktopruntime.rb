@@ -808,6 +808,10 @@ module EltenWindow
       true
     end
 
+    def character_input_pending?
+      window_state_monitor.synchronize { @character_queue&.empty? == false } && keyboard_active?
+    end
+
     def take_character(multi = false)
       window_state_monitor.synchronize do
         @character_queue ||= []

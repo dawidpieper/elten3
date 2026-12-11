@@ -269,7 +269,7 @@ def focus_current_control
   when :actions
     @acsel.focus if @acsel!=nil
   when :feed
-    refresh_feed_list
+    refresh_feed_list(force: @from_feed)
     if @from_feed
       @feedsel&.focus(announce_header: false)
     else
@@ -331,7 +331,9 @@ def announce_notifications_after_restore_if_active
   @notifications_sel.focus
 end
 def update_current_main_control
-  case current_main_section
+  section = current_main_section
+  @keep_feed_audio &&= section == :notifications && @feedsel.mark_item_audio_active(playing_only: true)
+  case section
   when :notifications
     if @notifications_sel!=nil
       @notifications_sel.update
@@ -378,6 +380,7 @@ def notifications_load(fc=false, focus_policy: :keep_current)
   @notifications_sel = TableBox.new(notification_columns, notification_rows(@notification_groups), index: @@notification_index, header: p_("Notifications", "Notifications"), quiet: true)
   @notifications_sel.bind_context { |menu| notifications_context(menu) }
   if jump_to_notifications
+    @keep_feed_audio = @feedsel&.mark_item_audio_active(playing_only: true) if @@focus == :feed
     @@focus = :notifications
     @notifications_sel.focus if fc
   elsif fc
@@ -505,20 +508,28 @@ def quick_actions_update
 end
 
 def feed_update
-  if @feeds.size>0
-    if @feedsel.selected?
-      feedshow(@feeds[@feedsel.index])
-      if $scene == self
-        refresh_feed_list
-        @feedsel.focus
-      end
-      loop_update
+  feed = @feeds[@feedsel.index]
+  return unless feed
+
+  if @feedsel.selected?
+    feedshow(feed)
+    if $scene == self
+      refresh_feed_list
+      @feedsel.focus
     end
-    handle_feed_expansion(@feedsel, @feeds[@feedsel.index])
+    loop_update
+  elsif keyboard_binding_pressed?([:right]) && feed.responses > 0
+    open_feed_responses(feed)
+  elsif keyboard_binding_pressed?([:right, :shift])
+    set_feed_conversation_expanded(feed, true)
+  elsif keyboard_binding_pressed?([:left, :shift])
+    set_feed_conversation_expanded(feed, false)
   end
 end
+
 def open_feed_responses(feed)
-  toggle_feed_conversation(feed)
+  @notification_focus = :keep_current
+  super
 end
 
 def qacindex
@@ -600,7 +611,7 @@ def accontext(menu)
   menu.option(p_("Main", "Change keyboard shortcut"), nil, "k") {
   s=[p_("Main", "None")]
   k=[0]
-  for i in 1..11
+  for i in 1..12
     s.push("F"+i.to_s)
     k.push(i)
     s.push("SHIFT+F"+i.to_s)
@@ -714,7 +725,7 @@ def feeds_load(fc=false)
 end
 
 def refresh_feed_list(force: false)
-  @feed_conversations = EltenAPI::FeedConversations::View.new if @feed_generation != Session.feed_generation || !@feed_conversations
+  @feed_conversations = EltenAPI::FeedConversations::View.new(user: Session.name) if @feed_generation != Session.feed_generation || !@feed_conversations
   batch = Session.take_feed_changes(@feed_revision)
   generation = Session.feed_generation
   request = pending_feed_selection
@@ -782,7 +793,9 @@ def set_feed_rows(rows, options, records, selected_id)
     @feedsel.index = index
   else
     @feedsel = ListBox.new(options, header: p_("Main", "Feed"), keys: ids, index: index)
-    @feedsel.add_tip(p_("FeedViewer", "Use Control+D to expand or collapse a conversation. Use Control+L to follow or unfollow it on this device. Following also expands the conversation; unfollowing collapses it."))
+    @feedsel.add_tip(p_("FeedViewer", "Press Right Arrow to show replies. Press Control+D to open the conversation from a post or a reply."))
+    @feedsel.add_tip(p_("FeedViewer", "Use Shift+Right Arrow to show messages that mention you in this conversation and Shift+Left Arrow to hide them."))
+    @feedsel.add_tip(p_("FeedViewer", "Use Control+L to follow or unfollow the conversation on this device."))
     @feedsel.bind_context { |menu| feeds_context(menu) }
     @feedsel.on(:move) do
       feed = @feeds[@feedsel.index]
@@ -818,7 +831,6 @@ def feed_option(feed)
   rescue StandardError
     # Keep entries with timestamps outside the supported range.
   end
-  parts << EltenAPI::SpeechCommands::SoundCommand.new("listbox_itemcontaining", " " + p_("EAPI_Speech", "Containing") + ": ", "->", immediate: true) if feed.responses > 0
   EltenAPI::SpeechSequence.new(parts)
 end
 

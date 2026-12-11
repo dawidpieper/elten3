@@ -609,7 +609,11 @@ class Scene_Forum
       elsif group_reports_target?(@preparam)
         return open_group_reports_target(@preparam)
       elsif @preparam.is_a?(Integer)
-return forumsmain(@preparam)
+        if @preparam.positive? && LocalConfig["ForumDefaultToAllThreads", type: :bool] && (@query = @groups.find { |group| group.id == @preparam })
+          usequery
+          return threadsmain(-3)
+        end
+        return forumsmain(@preparam)
       else
       groupsmain(@cat)
       end
@@ -1035,7 +1039,7 @@ result*=-1 if sort.end_with?("_descending")
 return result
     end
 
-  def groupopen(index, type, allThreads=false, announce_header: true)
+  def groupopen(index, type, allThreads=nil, announce_header: true)
     @grpindex[type] = index
     @group=nil
     if type == 9
@@ -1067,6 +1071,7 @@ return result
         return threadsmain(-3)
       end
     else
+      allThreads = LocalConfig["ForumDefaultToAllThreads", type: :bool] if allThreads.nil?
       g = @sgroups[index - @grpheadindex]
       group_table = @grpsel
       group_row = group_table.rows[index]
@@ -1165,8 +1170,14 @@ return result
     if @grpsel.index >= @grpheadindex and @grpsel.index < @grpheadindex + @sgroups.size
       g = @sgroups[@grpsel.index - @grpheadindex]
       copy_forum_url_option(menu, "group", g.id)
-      menu.option(p_("Forum", "Show all threads"), nil, :shift_enter) {
-        groupopen(@grpsel.index, type, true, announce_header: false)
+      label = LocalConfig["ForumDefaultToAllThreads", type: :bool] ? p_("Forum", "Show forums") : p_("Forum", "Show all threads")
+      menu.option(label, nil, :shift_enter) {
+        groupopen(@grpsel.index, type, !LocalConfig["ForumDefaultToAllThreads", type: :bool], announce_header: false)
+      }
+      default_label = LocalConfig["ForumDefaultToAllThreads", type: :bool] ? p_("Forum", "Set forums as the default view") : p_("Forum", "Set all threads as the default view")
+      menu.option(default_label) {
+        LocalConfig["ForumDefaultToAllThreads"] = !LocalConfig["ForumDefaultToAllThreads", type: :bool]
+        alert(_("Saved"))
       }
       featured_threads = featured_threads_for(g, @threads)
       if featured_threads.any?
@@ -1940,6 +1951,8 @@ when "forum_threaddelete"
   action=p_("Forum", "Post deletion")
   when "forum_postedit"
   action=p_("Forum", "Post edit")
+  when "forum_postmerge"
+  action=p_("Forum", "Post merge")
   when "forum_threadmove"
   action=p_("Forum", "Thread move")
   when "forum_postmove"
@@ -2161,26 +2174,27 @@ if users[sel.index]!=Session.name
       end
       end
     end
-    if group.role==2
-            if @sgroups[@grpsel.index - @grpheadindex].role == 2
-        s=p_("Forum", "Invite")
-        s=p_("Forum", "Add user") if @sgroups[@grpsel.index - @grpheadindex].recommended
-              menu.option(s, nil, "i") {
-          u = input_user(p_("Forum", "User to invite"))
-          if u != nil
-            begin
-              EltenLink::Forum.invite_user(elten_link, group_id: group.id, user: u)
-              alert(p_("Forum", "The user has been invited"))
-            rescue EltenLink::Error => e
-              log_forum_error(e)
-              alert(e.code.to_s == "forum.member_exists" ? p_("Forum", "This user already belongs to this group") : _("Error"))
+      end
+      if group.role == 2 || (group.role == 1 && group.members_can_invite)
+        label = group.role == 2 && group.recommended ? p_("Forum", "Add user") : p_("Forum", "Invite")
+        menu.option(label, nil, "i") do
+          user = input_user(p_("Forum", "User to invite"))
+          next unless user
+
+          begin
+            EltenLink::Forum.invite_user(elten_link, group_id: group.id, user: user)
+            alert(p_("Forum", "The user has been invited"))
+            rfr.call
+          rescue EltenLink::Error => e
+            log_forum_error(e)
+            case e.code.to_s
+            when "forum.member_exists" then alert(p_("Forum", "This user already belongs to this group"))
+            when "forum.invitation_unavailable" then alert(p_("Forum", "This user cannot be invited to the group."))
+            else alert(_("Error"))
             end
           end
-rfr.call
-        }
+        end
       end
-      end
-    end
       }
       loop do
         loop_update
@@ -2800,15 +2814,6 @@ break
     target_forum = @forums.find { |candidate| candidate.id == id }
     @forumtype = target_forum&.type || 0
     @sthreads = []
-    rsl=[]
-    if id==-3
-      rsl=[]
-      for r in @results
-        i=r/100
-        rsl[i]=[] if rsl[i]==nil
-        rsl[i].push(r)
-        end
-      end
   @sthreads=@threads.map{|t|
       case id
       when -13
@@ -2879,12 +2884,7 @@ break
           nil
           end
       when -3
-        i=t.id/100
-        if rsl[i]!=nil && rsl[i].include?(t.id)
-          t
-        else
-          nil
-          end
+        t if @results.key?(t.id)
       when -2
         if t.followed == true and t.readposts < t.posts
           t
@@ -2919,7 +2919,9 @@ break
       }
       @sthreads = u + d
     end
-    if id == -8
+    if id == -3 && @results.each_value.any?
+      @sthreads.sort_by! { |thread| [-(@results[thread.id] || thread.lastupdate), -thread.id] }
+    elsif id == -8
       @sthreads.sort! { |a, b| @popular.index(a.id) <=> @popular.index(b.id) }
     end
     if id == -7 or id==-11
@@ -2992,7 +2994,7 @@ break
       LocalConfig["ForumColumnThread"] = @thrsel.column if LocalConfig["ForumColumnThread", type: :numeric] != @thrsel.column
       if (key_pressed?(:key_left) and !key_held?(0x10)) or key_pressed?(:key_escape)
         return $scene=@return_scene if @return_scene!=nil
-        return $scene=Scene_Main.new if @pre==nil && forum_target?(@preparam)
+        return $scene=Scene_Main.new if @pre==nil && (forum_target?(@preparam) || @preparam.is_a?(Integer))
         if id == -12 && @cat == 9
           @grpsetindex = @query.id if @query.is_a?(Struct_Forum_Group)
           return groupsmain(9, announce_header: false)
@@ -3058,6 +3060,9 @@ break
   end
 
   def context_threads(menu)
+    if @forum == -3 && @query.is_a?(Struct_Forum_Group)
+      menu.option(p_("Forum", "Show forums")) { forumsmain(@query.id) }
+    end
     group = Struct_Forum_Group.new
     for f in @forums
       group = f.group if f.id == @forum
@@ -3320,6 +3325,7 @@ if forum_attempt(nil) {
     menu.option(_("Refresh"), nil, "r") {
       next unless getcache
       @pre = @sthreads[@thrsel.index].id if @sthreads[@thrsel.index] != nil
+      usequery if @forum == -3
       threadsmain(@forum)
     }
   end
@@ -3817,53 +3823,49 @@ if flp[0..3] != "OggS"
   end
 
   def usequery
-        ids=[]
-        @results = []
-    if @query != "" and @query.is_a?(String)
-      sr = forum_fetch([], nil) { EltenLink::Forum.search(elten_link, query: @query) }
-        for result in sr
-            thread = @threads.find{|t|t.id==result.thread}
-            @results.push(thread.id) if thread!=nil
-        end
-    elsif @query.is_a?(Struct_Forum_SearchQuery)
-            scoped_threads = nil
-            if @query.threadids != nil
-              scoped_threads = @query.threadids.each_with_object({}) { |threadid, result| result[threadid.to_i] = true }
-            end
-            if @query.phrase_in.include?(:content)
-      sr = forum_fetch([], nil) { EltenLink::Forum.search(elten_link, query: @query.phrase, transcriptions: @query.transcriptions) }
-      ids += sr.map(&:thread)
+    if @query.is_a?(String) && !@query.empty?
+      @results = matching_post_dates(@query)
+      return
     end
-    if @query.phrase_in.include?(:author)
-      sr = forum_fetch([], nil) { EltenLink::Forum.search(elten_link, query: @query.phrase, type: "author") }
-      ids += sr.map(&:thread)
+
+    @results = {}
+    unless @query.is_a?(Struct_Forum_SearchQuery)
+      @threads.each do |thread|
+        next if @query.is_a?(Struct_Forum_Group) && thread.forum.group.id != @query.id
+        @results[thread.id] = nil
+      end
+      return
     end
-      phr=@query.phrase.downcase
-              @results = @threads.map {|thread|
-          suc_th=false
-          suc_se=false
-          suc_se=true if @query.phrase_in.include?(:name) && (phr=="" || thread.name.downcase.include?(phr))
-          suc_se=true if ids.include?(thread.id)
-          if scoped_threads != nil
-            suc_th=scoped_threads.key?(thread.id)
-          else
-            suc_th=true if @query.thread_in.include?(:joined) && (thread.forum.group.role==1 || thread.forum.group.role==2)
-            suc_th=true if @query.thread_in.include?(:recommended) && thread.forum.group.recommended
-            suc_th=true if @query.thread_in.include?(:notjoined) && (thread.forum.group.role!=1 && thread.forum.group.role!=2)
-            suc_th=true if @query.groupid==thread.forum.group.id
-            suc_th=true if @query.forumid==thread.forum.id
-          end
-          if suc_se && suc_th
-          thread.id
-        else
-          nil
-          end
-          }.compact
-    elsif @query.is_a?(Struct_Forum_Group)
-      @threads.each { |t| @results.push(t.id) if t.forum.group.id == @query.id }
-    else
-      @threads.each { |t| @results.push(t.id) }
+
+    fields = @query.phrase_in
+    post_dates = fields.include?(:content) ? matching_post_dates(@query.phrase, transcriptions: @query.transcriptions) : {}
+    if fields.include?(:author)
+      post_dates.merge!(matching_post_dates(@query.phrase, type: "author")) { |_, content, author| [content, author].compact.max }
     end
+    phrase = @query.phrase.downcase
+    search_titles = fields.include?(:name) || fields.include?(:title)
+    scoped_threads = @query.threadids&.to_h { |id| [id.to_i, true] }
+
+    @threads.each do |thread|
+      title_match = search_titles && thread.name.downcase.include?(phrase)
+      next unless title_match || post_dates.key?(thread.id)
+
+      group = thread.forum.group
+      in_scope = if scoped_threads
+        scoped_threads.key?(thread.id)
+      else
+        joined = group.role == 1 || group.role == 2
+        @query.groupid == group.id || @query.forumid == thread.forum.id ||
+          @query.thread_in.include?(joined ? :joined : :notjoined) ||
+          (group.recommended && @query.thread_in.include?(:recommended))
+      end
+      @results[thread.id] = title_match ? nil : post_dates[thread.id] if in_scope
+    end
+  end
+
+  private def matching_post_dates(phrase, type: nil, transcriptions: false)
+    results = forum_fetch([], nil) { EltenLink::Forum.search(elten_link, query: phrase, type: type, transcriptions: transcriptions) }
+    results.to_h { |result| [result.thread, result.last_match_date] }
   end
 end
 
@@ -3873,6 +3875,7 @@ class Scene_Forum_Thread
   POST_FIELDS = 4
 
   FORUM_SIGNATURE_MODE_KEY = "ForumSignatureMode"
+  FORUM_LIKE_COUNT_SOUND_KEY = "ForumLikeCountSound"
   REPORT_SUGGESTION_RANGE_LIMIT = 4_096
   SIGNATURE_MODE_NONE = "none"
   SIGNATURE_MODE_SOUND = "sound"
@@ -3885,12 +3888,13 @@ class Scene_Forum_Thread
     SIGNATURE_MODE_HIDDEN
   ].freeze
 
-  def initialize(thread, param = nil, cat = 0, query = "", mention = nil, scene=nil, tag=nil)
+  def initialize(thread, param = nil, cat = 0, query = "", mention = nil, scene=nil, tag=nil, show_mention_on_open: false)
     @threadclass=thread
     @param = param
     @cat = cat
     @query = query
     @mention = mention
+    @show_mention_on_open = show_mention_on_open && mention_has_content?(mention)
     @scene=scene
     @tag=tag
     forum_fetch(nil, nil) { EltenLink::Forum.notice_mention(elten_link, mention_id: mention.id) } if mention != nil
@@ -4196,8 +4200,9 @@ loop do
   end
       end
   
-  def refresh(after_unconfirmed_reply: false)
-    reply_fields = @form.fields.drop(@postscount * POST_FIELDS) if after_unconfirmed_reply
+  def refresh(after_unconfirmed_reply: false, focus_post_id: nil)
+    keep_reply = after_unconfirmed_reply || focus_post_id
+    reply_fields = @form.fields.drop(@postscount * POST_FIELDS) if keep_reply
     pretext=""
     pretext=@textfields[0].text if @textfields!=nil
     lastindex=nil
@@ -4219,6 +4224,7 @@ loop do
     @closed_thread_reply_button = nil
     return if @posts == nil
     signature_mode = effective_forum_signature_mode
+    like_count_sound = forum_like_count_sound
     for i in 0...@posts.size
       post = @posts[i]
       index = i * POST_FIELDS if index == -1 and @param == -3 and @query.is_a?(Struct_Forum_SearchQuery) and post.post.downcase.include?(@query.phrase.downcase) && @query.phrase_in.include?(:content)
@@ -4233,7 +4239,7 @@ loop do
       label+=" (#{p_("Forum", "Banned")})" if post.banned
       label+=" (#{p_("Forum", "Account archived")})" if post.archived
       post_field = EditBox.new(label, type: flags, text: "", quiet: true)
-      update_post_field(post_field, post, signature_mode, post_index: i)
+      update_post_field(post_field, post, signature_mode, post_index: i, like_count_sound: like_count_sound)
       post_field.audio_url = post.audio_url if post.respond_to?(:audio_url) && post.audio_url.to_s != ""
       @fields.push(post_field, nil, nil, question_display_button(post))
       post_field.add_sound("user_sponsor") if sponsors.key?(post.author)
@@ -4251,10 +4257,11 @@ loop do
       end
     end
 
-    if after_unconfirmed_reply
+    if keep_reply
       # Keep the existing reply controls, including any recording and uploaded attachments.
       @fields.concat(reply_fields)
-      return focus_thread_form(first_unread_or_last_index)
+      position = @posts.index { |post| post.id == focus_post_id } if focus_post_id
+      return focus_thread_form(position ? position * POST_FIELDS : first_unread_or_last_index)
     end
 
     index = @readposts * POST_FIELDS if index == -1 && @query == :first_unread && @readposts < @postscount
@@ -4324,6 +4331,10 @@ loop do
     @form.hide(@fields.size-2) if @threadclass.forum.group.preventattachments
     @form.bind_context(p_("Forum", "Forum")) {|menu|context(menu)}
     bind_reply_draft
+    if @show_mention_on_open
+      @show_mention_on_open = false
+      show_mention(@mention)
+    end
     @form.focus
   end
 
@@ -4399,7 +4410,26 @@ loop do
     join_forum_post_segments(segments + footer)
   end
 
-  def update_post_field(field, post, signature_mode=effective_forum_signature_mode, post_index: nil)
+  def forum_like_count_sound
+    mode = LocalConfig[FORUM_LIKE_COUNT_SOUND_KEY, "all", type: :string]
+    return mode if ["all", "liked", "off"].include?(mode)
+
+    "all"
+  end
+
+  def update_post_like_count_sound(field, post, mode)
+    field.remove_sound("signal")
+    if post.likes > 0 && (mode == "all" || (mode == "liked" && post.liked))
+      pitch = 70 + 130.0 * post.likes / (post.likes + 8)
+      field.add_sound("signal", volume: 35, pitch: pitch)
+    end
+  end
+
+  def update_post_field(field, post, signature_mode=effective_forum_signature_mode, post_index: nil,
+                        like_count_sound: forum_like_count_sound)
+    field.remove_sound("listbox_itemliked")
+    field.add_sound("listbox_itemliked") if post.liked
+    update_post_like_count_sound(field, post, like_count_sound)
     segments, footer = forum_post_parts(post, signature_mode, post_index: post_index)
     field.set_text(join_forum_post_segments(segments + footer))
     return field if signature_mode != SIGNATURE_MODE_SOUND
@@ -4422,6 +4452,22 @@ loop do
     text.to_s.gsub(/\r\n?/, "\n").rstrip.gsub("\n", "\r\n")
   end
 
+  def choose_reply_append_target(markdown)
+    post = @posts.last
+    return unless post && post.append_until.to_i.positive? && post.author == Session.name
+    return if post.locked || !post.audio_url.to_s.empty?
+    return unless post.format == (markdown ? 1 : 0) && post.attachments.size + @attachments.size <= 3
+    return if post.questions_count + @reply_questions.size > 1
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - @thread_loaded_at
+    return unless post.append_until.to_i >= @cache.time + elapsed.to_i
+
+    choice = selector([p_("Forum", "Append to my previous post"), p_("Forum", "Publish as a separate post"), _("Cancel")],
+      header: p_("Forum", "Your post is the last in this thread. How would you like to publish your reply?"),
+      cancel_index: 2, flags: ListBox::Flags::AnyDir)
+    return :cancel if choice == 2
+    post.id if choice == 0
+  end
+
   def textsendupdate
     reply_index = @postscount * POST_FIELDS + 1
     send_index = @postscount * POST_FIELDS + 3
@@ -4433,19 +4479,23 @@ loop do
     if @form.fields[send_index]&.pressed? || (key_pressed?(:key_enter) && key_held?(0x11) && @form.index == reply_index)
       return if ![1,2].include?(@threadclass.forum.group.role) and !canjoin
       text=@form.fields[@postscount * POST_FIELDS + 1].text
-      format = 0
-      if @form.fields[@postscount * POST_FIELDS + 4]!=nil
-        format = @form.fields[@postscount * POST_FIELDS + 4].checked
-        end
+      markdown = @form.fields[@postscount * POST_FIELDS + 4]&.checked
+      result = nil
       if forum_attempt(nil, on_already_seen: -> { refresh(after_unconfirmed_reply: true) }) {
         attachments = @reply_submission.attachment_ids(elten_link, @attachments)
-        EltenLink::Forum.create_post(elten_link, thread_id: @thread, text: text, attachments: attachments,
-                                    format: format, questions: @reply_questions, submission: @reply_submission)
-      }
+        result = EltenLink::Forum.submit_reply(elten_link, thread_id: @thread, text: text, attachments: attachments,
+          format: markdown, questions: @reply_questions, submission: @reply_submission) { choose_reply_append_target(markdown) }
+      } && result
         @form.fields[@postscount * POST_FIELDS + 1].set_text("")
         @reply_questions.clear
         @reply_draft&.sent
-        alert(p_("Forum", "The post was created."))
+        if result["appended"]
+          alert(p_("Forum", "Your reply was appended to your previous post."))
+        elsif result.key?("appended")
+          alert(p_("Forum", "Your reply was published as a separate post."))
+        else
+          alert(p_("Forum", "The post was created."))
+        end
         return main
       end
     end
@@ -4486,9 +4536,9 @@ loop do
     mention = @threadclass.mention || @mention
     if mention!=nil
       menu.submenu(p_("Forum", "Received mention")) {|m|
-      m.option(p_("Forum", "Show mention"), nil, "/") {
-      input_text(p_("Forum", "Mention from %{user}")%{:user=>mention.author}, flags: EditBox::Flags::ReadOnly, text: mention.message, escapable: true)
-      }
+      if mention_has_content?(mention)
+        m.option(p_("Forum", "Show mention"), nil, "/") { show_mention(mention) }
+      end
       m.option(p_("Forum", "Reply to the user who mentioned you"), nil, "?") {
       reply_to_mention(mention)
       }
@@ -4599,31 +4649,7 @@ if post.edited && !post.locked
         @form.focus
         end
       }
-      if @type != 1
-        m.option(p_("Forum", "Search in thread"), nil, "F") {
-          search = input_text(p_("Forum", "Enter a phrase to look for"), flags: 0,text: "",escapable: true)
-          if search != nil
-            selt = []
-            sr = []
-            ind = -1
-            for i in 0..@posts.size - 1
-              if @posts[i].post.downcase.include?(search.downcase)
-                selt.push((i + 1).to_s + ": " + @posts[i].author)
-                sr.push(i)
-                ind = selt.size - 1 if i >= @form.index and ind == -1
-              end
-            end
-            ind = 0 if ind == -1
-            if selt.size > 0
-                            ind = selector(selt, header: p_("Forum", "Select post"), start_index: ind, cancel_index: -1)
-              @form.index = sr[ind] * POST_FIELDS if ind != -1
-              @form.focus
-            else
-              alert(p_("Forum", "The entered phrase cannot be found."))
-            end
-          end
-        }
-      end
+      m.option(p_("Forum", "Search in thread"), nil, "F") { search_in_thread }
       m.option(p_("Forum", "Go to first post"), nil, ",") {
         @form.index = 0
         @form.focus
@@ -4647,21 +4673,30 @@ if post.edited && !post.locked
     if @form.index < @posts.size * POST_FIELDS
       if @type!=2
       menu.option(p_("Forum", "Listen to the thread")) {
-        if speech_output_nvda? and @type == 0
-          text = ""
-          for pst in @posts[@form.index / POST_FIELDS..@posts.size]
-            text += pst.author + "\r\n" + pst.post + "\r\n" + pst.date + "\r\n\r\n"
+        separator = LocalConfig["ForumThreadPostSeparator", @type != 0, type: :bool]
+        if @type == 0 && speech_indexes_supported?
+          parts = []
+          @posts.drop(@form.index / POST_FIELDS).each do |post|
+            if separator && !parts.empty?
+              parts << EltenAPI::SpeechCommands::SoundCommand.new("signal", immediate: false)
+            end
+            parts << "#{post.author}\r\n#{post.post}\r\n#{post.date}\r\n\r\n"
           end
-          speak(text)
+          speak(EltenAPI::SpeechSequence.new(parts), limit: 0)
         else
           cur = @form.index / POST_FIELDS - 1
+          started = false
           while cur < @posts.size
             loop_update
             if speech_actived == false and !(speech_output.pause_supported? && speech_output.paused?)
               cur += 1
-              play_sound("signal")
+              break if cur >= @posts.size
+              parts = []
+              parts << EltenAPI::SpeechCommands::SoundCommand.new("signal") if separator && started
+              started = true
               pst = @posts[cur]
-              speak("#{(cur + 1).to_s}: " + pst.author + ":\r\n" + pst.post) if pst != nil
+              parts << "#{(cur + 1).to_s}: " + pst.author + ":\r\n" + pst.post
+              speak(EltenAPI::SpeechSequence.new(parts), limit: 0)
             end
             if (key_pressed?(:key_right) and !key_held?(0x10))
               speech_stop
@@ -4724,6 +4759,30 @@ if post.edited && !post.locked
         end
       end
     }
+    menu.submenu(p_("Forum", "Like count sound")) do |m|
+      current_mode = forum_like_count_sound
+      {
+        "all" => p_("Forum", "All posts"),
+        "liked" => p_("Forum", "Posts I have liked"),
+        "off" => p_("Forum", "Off")
+      }.each do |mode, label|
+        label = p_("Forum", "%{option} (selected)") % {option: label} if mode == current_mode
+        m.option(label) do
+          LocalConfig[FORUM_LIKE_COUNT_SOUND_KEY] = mode
+          @posts.each_with_index do |post, index|
+            update_post_like_count_sound(@form.fields[index * POST_FIELDS], post, mode)
+          end
+        end
+      end
+    end
+    if @type != 2
+      menu.option(p_("Forum", "Sound between posts during thread playback")) do
+        enabled = LocalConfig["ForumThreadPostSeparator", @type != 0, type: :bool]
+        choice = selector([_("No"), _("Yes")], header: p_("Forum", "Sound between posts during thread playback"),
+          start_index: enabled ? 1 : 0, cancel_index: -1)
+        LocalConfig["ForumThreadPostSeparator"] = choice == 1 if choice >= 0
+      end
+    end
     menu.option(p_("Forum", "Signature notifications")) {
       current_mode = forum_signature_mode
       selected = selector(
@@ -4749,6 +4808,13 @@ if post.edited && !post.locked
             edit_post(@posts[@form.index / POST_FIELDS])
           }
         end
+        end
+        if forum_group_moderator?(@threadclass.forum.group)
+          index = @form.index / POST_FIELDS
+          pair = @posts[index - 1, 2] if index.positive?
+          if pair && post_merge_problem(pair).nil?
+            m.option(p_("Forum", "Merge with previous post")) { merge_forum_posts(pair, adjacent: true) }
+          end
         end
         if Session.moderator == 1 or @threadclass.forum.group.role == 2
           m.option(p_("Forum", "Move post"), nil, "O") {
@@ -4857,6 +4923,66 @@ if post.edited && !post.locked
     }
   end
 
+  def thread_search_criteria
+    dialog_open
+    phrase = EditBox.new(p_("Forum", "Enter a phrase to look for")) unless @type == 1
+    authors = @posts.map(&:author).uniq(&:downcase).sort_by(&:downcase)
+    author_list = ListBox.new([p_("Forum", "All authors")] + authors, header: p_("Forum", "Author"))
+    search = Button.new(p_("Forum", "Search"))
+    cancel = Button.new(_("Cancel"))
+    form = Form.new([phrase, author_list, search, cancel].compact, quiet: true)
+    form.accept_button = search
+    form.cancel_button = cancel
+    criteria = nil
+    search.on(:press) do
+      author = authors[author_list.index - 1].downcase if author_list.index.positive?
+      criteria = [phrase&.text.to_s.downcase, author]
+      form.resume
+    end
+    cancel.on(:press) { form.resume }
+    form.wait
+    criteria
+  ensure
+    dialog_close
+  end
+
+  def search_in_thread
+    criteria = thread_search_criteria
+    return unless criteria
+
+    phrase, author = criteria
+    matches = @posts.each_index.select do |index|
+      post = @posts[index]
+      (!author || post.author.downcase == author) && (phrase.empty? || post.post.downcase.include?(phrase))
+    end
+    return alert(p_("EAPI_Form", "No match found.")) if matches.empty?
+
+    labels = matches.map do |index|
+      post = @posts[index]
+      preview = post.post.strip
+      preview = post.transcription.strip if preview.empty?
+      preview = preview.empty? ? post.date : preview[0, 100].gsub(/\s+/, " ").rstrip
+      "#{index + 1}: #{post.author}: #{preview}"
+    end
+    current = @form.index / POST_FIELDS
+    start = matches.index { |index| index >= current } || 0
+    selected = selector(labels, header: p_("Forum", "Select post"), start_index: start, cancel_index: -1)
+    @form.index = matches[selected] * POST_FIELDS if selected >= 0
+  ensure
+    @form.focus
+  end
+
+  def mention_has_content?(mention)
+    mention&.message.to_s.match?(/[^[:space:]]/)
+  end
+
+  def show_mention(mention)
+    return unless mention_has_content?(mention)
+
+    input_text(p_("Forum", "Mention from %{user}") % {user: mention.author},
+      flags: EditBox::Flags::ReadOnly, text: mention.message, escapable: true)
+  end
+
   def reply_to_mention(mention, select_type=false)
     return if !requires_premiumpackage("courier")
     to=mention.author
@@ -4900,12 +5026,89 @@ if post.edited && !post.locked
     end
   end
 
+  def merge_forum_posts(posts, adjacent: false)
+    problem = post_merge_problem(posts)
+    if problem
+      alert(problem)
+      return false
+    end
+    options = { thread_id: @thread, post_ids: posts.map(&:id), adjacent: adjacent }
+    preview = EltenLink::Forum.merge_posts(elten_link, **options)
+    return false unless confirm_post_merge(preview)
+
+    result = EltenLink::Forum.merge_posts(elten_link, **options, revision: preview.fetch("revision"))
+    yield if block_given?
+    refresh(focus_post_id: result.fetch("id"))
+    alert(p_("Forum", "The posts have been merged."))
+    true
+  rescue EltenLink::Error => error
+    log_forum_error(error)
+    message = case error.code
+              when "forum.merge_changed", "forum.thread_changed", "forum.thread_not_found"
+                p_("Forum", "The selected posts have changed. Refresh the thread and review the selection again.")
+              when "forum.merge_ownership"
+                p_("Forum", "These posts have different application owners.")
+              when "forum.merge_limits"
+                p_("Forum", "The merged post would exceed the limits for attachments, polls or questions.")
+              when "forum.moderator_required"
+                p_("Forum", "Moderator permission is required to merge posts.")
+              else
+                _("Error")
+              end
+    alert(message)
+    false
+  end
+
+  def post_merge_problem(posts)
+    return p_("Forum", "Select at least two posts to merge.") if posts.size < 2
+    return p_("Forum", "Select posts by the same author.") if posts.first.raw_author.to_s.empty? || posts.map(&:raw_author).uniq.size > 1
+    return p_("Forum", "Locked posts cannot be merged.") if posts.any?(&:locked)
+    return p_("Forum", "Only text posts can be merged.") if posts.any? { |post| post.audio_post || !post.audio_url.to_s.empty? }
+    return p_("Forum", "Select posts with the same text format.") if posts.map(&:format).uniq.size > 1
+    return p_("Forum", "The merged post can contain at most three attachments.") if posts.flat_map(&:attachments).uniq.size > 3
+    return p_("Forum", "The merged post can contain at most three polls.") if posts.flat_map(&:polls).uniq.size > 3
+    return p_("Forum", "The merged post can contain at most one question.") if posts.sum(&:questions_count) > 1
+  end
+
+  def confirm_post_merge(preview)
+    flags = EditBox::Flags::MultiLine | EditBox::Flags::ReadOnly
+    flags |= EditBox::Flags::MarkDown if preview["format"] == 1
+    fields = [EditBox.new(p_("Forum", "Merged content of posts %{posts}") % { posts: preview.fetch("positions").join(", ") },
+      type: flags, text: preview.fetch("text"))]
+    files = preview.fetch("attachments").map { |id| name_attachments([id]).first || id }
+    fields << ListBox.new(files, header: p_("Forum", "Attachments")) unless files.empty?
+    polls = preview.fetch("polls").map do |id|
+      begin
+        EltenLink::Polls.get(elten_link, id.to_i).name
+      rescue EltenLink::Error
+        id.to_s
+      end
+    end
+    fields << ListBox.new(polls, header: p_("Forum", "Polls")) unless polls.empty?
+    if (question = preview["question"])
+      fields << ListBox.new(question.fetch("answers").map { |answer| answer.fetch("text") }, header: question.fetch("text"))
+    end
+    merge = Button.new(p_("Forum", "Merge"))
+    cancel = Button.new(_("Cancel"))
+    form = Form.new(fields + [merge, cancel])
+    accepted = false
+    merge.on(:press) do
+      accepted = true
+      form.resume
+    end
+    cancel.on(:press) { form.resume }
+    form.cancel_button = cancel
+    form.wait
+    accepted
+  end
+
   def moderation_mass_posts
     form = Form.new([
     lst_posts = ListBox.new(@posts.each_with_index.map{|ps,index|(index+1).to_s+": "+ps.author+": "+(ps.transcription.strip!="" ? ps.transcription[0...5000] : ps.post[0...5000])}, header: p_("Forum", "Posts"), index: @form.index / POST_FIELDS, flags: ListBox::Flags::MultiSelection),
     edt_post = EditBox.new(p_("Forum", "Post content"), type: EditBox::Flags::ReadOnly, text: ""),
     btn_move = Button.new(p_("Forum", "Move to another forum")),
     btn_reorder = Button.new(p_("Forum", "Move within this thread")),
+    btn_merge = Button.new(p_("Forum", "Merge selected posts")),
     btn_lock = Button.new(p_("Forum", "Lock post editing")),
     btn_unlock = Button.new(p_("Forum", "Unlock post editing")),
     btn_delete = Button.new(p_("Forum", "Delete")),
@@ -4939,6 +5142,10 @@ proceed = Proc.new { |action|
 }
 btn_move.on(:press) {proceed.call(:move)}
 btn_reorder.on(:press) {proceed.call(:reorder)}
+btn_merge.on(:press) do
+  selected = lst_posts.multiselections.map { |i| @posts[i] }
+  form.focus unless merge_forum_posts(selected) { form.resume }
+end
 btn_lock.on(:press) {proceed.call(:lock)}
 btn_unlock.on(:press) {proceed.call(:unlock)}
 btn_delete.on(:press) {proceed.call(:delete)}
@@ -5442,7 +5649,7 @@ form.wait
     page = forum_fetch(nil, nil) { EltenLink::Forum.thread(elten_link, thread_id: @thread) }
     return false if page == nil
     @cache = page
-    @cachetime = page.time
+    @thread_loaded_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     @postscount = page.count
     @readposts = page.read_posts
     @followed = page.followed
@@ -6061,6 +6268,7 @@ class Struct_Forum_Group
   attr_accessor :open
   attr_accessor :public
   attr_accessor :recommended
+  attr_accessor :members_can_invite
   attr_accessor :description
   attr_accessor :founder
   attr_accessor :acmembers
@@ -6094,6 +6302,7 @@ attr_accessor :applyglobalbans
     @open = false
     @public = false
     @recommended = false
+    @members_can_invite = false
     @description = ""
     @founder = ""
     @acmembers = 0
@@ -6194,7 +6403,7 @@ class Struct_Forum_Post
   attr_accessor :date
   attr_accessor :attachments
   attr_accessor :polls
-  attr_accessor :questions_count
+  attr_accessor :questions_count, :append_until, :raw_author, :audio_post
   attr_accessor :liked
 attr_accessor :edited
 attr_accessor :locked
@@ -6400,8 +6609,10 @@ def apply_settings
   if saved
     reasons = currentconfig("report_reasons").to_a
     featured = featured_thread_definitions.to_h { |field, _label| [field, currentconfig(field.to_s).to_i] }
-    if @group.reportreasons != reasons || featured.any? { |field, id| @group.public_send(field) != id }
+    members_can_invite = currentconfig("members_can_invite").to_i == 1
+    if @group.members_can_invite != members_can_invite || @group.reportreasons != reasons || featured.any? { |field, id| @group.public_send(field) != id }
       Scene_Forum.invalidate_structure!
+      @group.members_can_invite = members_can_invite
       @group.reportreasons = reasons.dup
       featured.each { |field, id| @group.public_send("#{field}=", id) }
     end
@@ -6444,6 +6655,9 @@ end
 dialog_close
 })
 make_setting(p_("Forum", "Prevent globally banned users from posting in this group"), :bool, "applyglobalbans")
+  end
+  if @values.key?("members_can_invite") && @group.founder == Session.name
+    make_setting(p_("Forum", "Allow members to invite other users to the group"), :bool, "members_can_invite")
   end
 if holds_premiumpackage("scribe")
   make_setting(p_("Forum", "Change group blog"), :custom, Proc.new{

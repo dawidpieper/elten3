@@ -11,7 +11,6 @@ class Menu
   attr_accessor :header
   @@menubg=nil
   def initialize(header="", type=:default, &block)
-    @lasttime=0
     @type=type
     @options=[]
     @header=header
@@ -72,6 +71,7 @@ class Menu
     end
   def open
     @closed=false
+    @closing=false
     if @on_open.size==0
     if @type==(:menubar) || @type==(:menu)
     play_sound("menu_open")
@@ -83,6 +83,8 @@ class Menu
               else
         @on_open.each {|c| c.call}
         end
+  ensure
+    close
   end
   def show(index=0)
     h=""
@@ -142,10 +144,8 @@ class Menu
       play_sound("listbox_select", volume: 100, pitch: 100, pan: sel.lpos)
       end
     }
-    @lasttime=Time.now.to_f
     loop {
     loop_update
-    @lasttime=Time.now.to_f
     return if depth==1 and @type==:menubar and sel.index==0 and key_pressed?(:key_up)
     sel.update if !@closing
         return -1 if key_pressed?(:key_left) and @type==:menubar and depth==1
@@ -231,8 +231,6 @@ self.class.menubg_close
     @closed=true
   end
   def opened?
-    return false if @closed
-    close if Time.now.to_f-@lasttime>5
           !@closed
   end
   def scenes

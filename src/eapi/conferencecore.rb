@@ -2611,6 +2611,13 @@ def join_channel(ch, password=nil)
 calling_stop
 @voip.join_channel(ch, password)
 end
+def session?(name, token)
+@username==name && @token==token
+end
+def message_group_call(group_id, call_id=nil)
+calling_stop
+@voip.message_group_call(group_id, call_id)
+end
 def leave_channel
 calling_stop
 @voip.leave_channel
