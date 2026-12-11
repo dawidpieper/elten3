@@ -11,7 +11,7 @@ require "monitor"
 module EltenAPI
   class Conference
 class Channel
-      attr_accessor :id, :name, :bitrate, :framesize, :vbr_type, :codec_application, :prediction_disabled, :fec, :public, :users, :passworded, :spatialization, :channels, :lang, :creator, :width, :height, :objects, :administrators, :key_len, :groupid, :waiting_type, :banned, :permanent, :password, :uuid, :motd, :allow_guests, :room_id, :followed, :join_url, :conference_mode, :blacklist_policy, :whitelist, :followers_count, :stream_bitrate, :stream_framesize, :p2p_enabled, :p2p_participants_limit
+      attr_accessor :id, :name, :bitrate, :framesize, :vbr_type, :codec_application, :prediction_disabled, :fec, :public, :users, :passworded, :spatialization, :channels, :lang, :creator, :width, :height, :objects, :administrators, :key_len, :groupid, :waiting_type, :banned, :permanent, :password, :uuid, :motd, :allow_guests, :room_id, :followed, :join_url, :conference_mode, :blacklist_policy, :whitelist, :followers_count, :stream_bitrate, :stream_framesize, :p2p_enabled, :p2p_participants_limit, :invitation_policy, :invitation_users, :message_group_id, :call_id
       def initialize
         @name=""
         @framesize=60
@@ -40,6 +40,8 @@ class Channel
         @p2p_enabled=false
         @p2p_participants_limit=2
         @whitelist=[]
+        @invitation_policy=:all
+        @invitation_users=[]
 @followers_count=0
         end
       end
@@ -157,6 +159,7 @@ end
 
 def self.shutdown
   close
+  ConferenceCalls.shutdown
   SteamAudio.free if defined?(::SteamAudio)
 rescue Exception
   Log.error("Conference shutdown: #{$!.class}: #{$!.message}")end
@@ -281,6 +284,10 @@ def self.tick
   now=Time.now.to_f
   return if now-@@configuration_tick<0.5
   @@configuration_tick=now
+  if @@channel.message_group_id && !@@core.session?(Session.name, Session.token)
+    close
+    return
+  end
   signature=configuration_signature
   if @@configuration_signature==nil
     @@configuration_signature=signature
@@ -520,6 +527,9 @@ else
   return true if @@channel.id==id
   end
   safe(false) {@@core.join_channel(id, password) if @@core!=nil}
+end
+def self.message_group_call(group_id, call_id=nil)
+  safe(false) { @@core.message_group_call(group_id, call_id) if @@core }
 end
 def self.leave
   if @@opened==false
@@ -963,6 +973,8 @@ def self.waiting_channel_id
         ch.users.push(ChannelUser.new(u['id'], u['name']))
       end
       ch.administrators=cha['administrators']||[]
+      policy=cha.fetch('invitation_policy', 'all')
+      ch.invitation_policy=%w[all list none].include?(policy) ? policy.to_sym : :none
       ch.whitelist=cha['whitelist']||[]      
       ch.banned=cha['banned']||[]
       ch.key_len=cha['key_len']
@@ -1062,6 +1074,8 @@ end
             if params.is_a?(Hash)
                           ch=Channel.new
             ch.id=(params['id']||0).to_i
+            ch.message_group_id=params['message_group_id']
+            ch.call_id=params['call_id']
             ch.name=params['name']
             ch.framesize=(params['framesize']||60).to_f
             ch.bitrate=(params['bitrate']||0).to_i
@@ -1093,6 +1107,11 @@ end
             ch.height=params['height']
             ch.objects=params['objects'].map{|o|ChannelObject.new(o['id'], o['resid'], o['name'], o['x'], o['y'])}
             ch.administrators=params['administrators']||[]
+            policy=params.fetch('invitation_policy', 'all')
+            ch.invitation_policy=%w[all list none].include?(policy) ? policy.to_sym : :none
+            if ch.invitation_policy==:list && params['invitation_users'].is_a?(Array)
+              ch.invitation_users=params['invitation_users'].grep(String).reject{|name|name.strip.empty?}.uniq(&:downcase)
+            end
             ch.whitelist=params['whitelist']||[]      
                   ch.banned=params['banned']||[]
             ch.key_len=params['key_len']

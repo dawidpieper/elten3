@@ -17,6 +17,8 @@ class NVDA < SpeechOutput
     extern "unsigned long I_RpcFreeBuffer(void*)", :stdcall
     extern "unsigned long UuidFromStringA(void*, void*)", :stdcall
     extern "int ProcessIdToSessionId(unsigned long, void*)", :stdcall
+    extern "void* FindWindowA(const char*, const char*)", :stdcall
+    extern "unsigned long GetWindowThreadProcessId(void*, void*)", :stdcall
     extern "unsigned long GetCurrentThreadId()", :stdcall
     extern "void* GetThreadDesktop(unsigned long)", :stdcall
     extern "int GetUserObjectInformationW(void*, int, void*, unsigned long, void*)", :stdcall
@@ -82,6 +84,13 @@ class NVDA < SpeechOutput
       def speak(text) = speak_plain(CONTROLLER, wide_string(text))
       def install_addon(path) = call(CONTROLLER_INTERNAL, 10, wide_string(path))
 
+      def message_window_pid
+        window = FindWindowA("wxWindowClassNR", "NVDA")
+        return if window.null?
+        pid = [0].pack("V")
+        pid.unpack1("V") unless GetWindowThreadProcessId(window, pid).zero?
+      end
+
       def process_id
         pid = nil
         call(CONTROLLER2, 0, out_size: 4) { |buffer| pid = buffer[0, 4].unpack1("V") }
@@ -129,7 +138,8 @@ class NVDA < SpeechOutput
         call(CONTROLLER, 2)
       end
 
-      def speaking?
+      def speaking?(pid)
+        return unless pid && message_window_pid == pid
         speaking = nil
         call(CONTROLLER3, 0, out_size: 4) { |buffer| speaking = !buffer[0].zero? }
         speaking
@@ -408,6 +418,7 @@ class NVDA < SpeechOutput
     end
 
     private def start_pipes
+      @announce_reconnection = @initialized && (@announce_reconnection || !@layer_support.nil?)
       close_pipes if @initialized
       @in_flight = []
       @checked = nil
@@ -451,10 +462,7 @@ SetSecurityDescriptorDacl.call(sd, 1, acl, 0)
       @pipest=CreateNamedPipe.call("\\\\.\\pipe\\"+@pipename+"st", 1, 8, 255, 16*1024**2, 16*1024**2, 1, sa) while @pipest==nil||@pipest==-1
       @pipeout=CreateNamedPipe.call("\\\\.\\pipe\\"+@pipename+"out", 2, 8, 255, 16*1024**2, 16*1024**2, 1, sa) while @pipeout==nil||@pipeout==-1
       pipefile=EltenPath.join(Dirs.temp, "nvda.pipe")
-      if FileTest.exists?(pipefile)
-        File.delete(pipefile)
-        sleep(0.25)
-      end
+      sleep(0.25) if remove_pipe_file(pipefile)
       
       [@pipein, @pipeout, @pipest].each{|pipe|
       #SetSecurityInfo.call(pipe, 6, 4, nil, nil, nil, nil)
@@ -483,7 +491,6 @@ SetSecurityDescriptorDacl.call(sd, 1, acl, 0)
         if now >= next_poll
           unless File.exist?(pipefile)
             unless @exiting
-              play_sound("right")
               worker = Thread.current
               Thread.new do
                 @lifecycle_mutex.synchronize { start_pipes if @pipethread == worker && !@exiting }
@@ -604,6 +611,10 @@ SetSecurityDescriptorDacl.call(sd, 1, acl, 0)
             init = { "ac" => "init", "pid" => pid }
             init["layers"] = @addon_layers if @layer_support
             enqueue_write(init, true)
+          end
+          if @announce_reconnection
+            @announce_reconnection = false
+            play_sound("right")
           end
         end
         @cbckindexing = true if status["statuses"].include?("cbckindexing")
@@ -916,6 +927,12 @@ end
       end
     end
 
+    private def remove_pipe_file(path)
+      File.delete(path)
+    rescue Errno::ENOENT
+      nil
+    end
+
     private def close_pipes
       return unless @initialized
       stop_pipe_worker
@@ -925,7 +942,7 @@ end
       end
       @pipethread = nil
       pipefile = EltenPath.join(Dirs.temp, "nvda.pipe")
-      File.delete(pipefile) if File.exist?(pipefile)
+      remove_pipe_file(pipefile)
       @initialized = false
       @checktime = nil
       CloseHandle.call(@pipein) if @pipein
@@ -951,7 +968,7 @@ end
           stop_pipe_worker if worker.alive?
           if Dirs.temp
             pipefile = EltenPath.join(Dirs.temp, "nvda.pipe")
-            File.delete(pipefile) if File.exist?(pipefile)
+            remove_pipe_file(pipefile)
           end
         end
       end
@@ -975,7 +992,8 @@ end
       return @controller_v3 if now < (@controller_check_at || 0)
       @capability_mutex.synchronize do
         return @controller_v3 if now < (@controller_check_at || 0)
-        pid = RPC.process_id
+        pid = RPC.message_window_pid
+        pid = nil if pid && RPC.process_id != pid
         changed = pid != @controller_pid
         if changed && @controller_pid
           RPC.invalidate_marks
@@ -983,7 +1001,7 @@ end
         end
         if changed || (!@controller_v3 && now >= (@controller_probe_at || 0))
           @controller_pid = pid
-          @controller_v3 = !pid.nil? && !RPC.speaking?.nil?
+          @controller_v3 = !pid.nil? && !RPC.speaking?(pid).nil?
           @controller_probe_at = now + 10
         end
         @controller_check_at = now + 1
@@ -1010,7 +1028,7 @@ end
 
     def speaking?
       return addon_speaking? == true if addon_speech?
-      controller_v3? && RPC.speaking? == true
+      controller_v3? && RPC.speaking?(@controller_pid) == true
     end
 
     # The controller or add-on can take a round trip to answer. Keep it off the input thread.
@@ -1033,7 +1051,7 @@ end
       return addon_speaking? if addon_speech?
       return unless controller_v3?
       @controller_mutex.synchronize do
-        speaking = RPC.speaking?
+        speaking = RPC.speaking?(@controller_pid)
         state = @controller_index
         if speaking == false
           now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -1065,7 +1083,7 @@ end
       end
 
       installed = check
-      return if installed && getversion == 45
+      return if installed && getversion == 46
 
       modern = controller_v3?
       path = EltenPath.join(File.dirname($path), "data", "elten.nvda-addon")

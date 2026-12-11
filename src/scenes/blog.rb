@@ -267,7 +267,28 @@ rescue EltenLink::Error => error
 end
 alert(p_("Blog", "The blog has been created."))
 speech_wait
-$scene=Scene_Blog_Options.new(blog_id, @scene)
+if @shared || show_introduction
+  $scene = Scene_Blog_Options.new(blog_id, @scene)
+else
+  $scene = @scene
+end
+  end
+
+  def show_introduction
+    information = EditBox.new(p_("Blog", "Getting started with your blog"), type: EditBox::Flags::ReadOnly | EditBox::Flags::MultiLine, text: p_("Blog", "Your blog uses WordPress, the software that publishes your posts as a website. You can write posts and manage your blog in Elten. You do not need to configure WordPress to start blogging.\n\nA domain is your blog's web address. Your blog already has one; you can change it in the blog settings. The settings also contain My WordPress account, where you can find your WordPress username and set a separate password, and a link to the WordPress admin panel. That panel opens in your browser and offers additional website settings."))
+    configure = Button.new(p_("Blog", "Configure blog"))
+    back = Button.new(p_("Blog", "Go to blog list"))
+    form = Form.new([information, configure, back])
+    configure_blog = false
+    configure.on(:press) do
+      configure_blog = true
+      form.resume
+    end
+    back.on(:press) { form.resume }
+    form.accept_button = back
+    form.cancel_button = back
+    form.wait
+    configure_blog
   end
 end
 
@@ -344,6 +365,7 @@ end
 focus_blog_list
 @sel.on(:move) {play_sound("file_audio", volume: 50, pitch: 50, pan: @sel.lpos) if @post[@sel.index]!=nil && (@post[@sel.index].audio || @post[@sel.index].audio_url.to_s!="")}
 @sel.trigger(:move)
+@sel.add_tip(p_("Blog", "Press Shift+Enter on Load more to load up to ten pages at once."))
 @sel.bind_context{|menu|context(menu)}
     browse_posts
   end
@@ -375,7 +397,7 @@ def update
     return return_to_blog_parent(parent)
   end
   if key_pressed?(:key_enter) or (key_pressed?(:key_right) and !key_held?(0x10))
-      bopen
+      bopen(key_held?(0x10) ? 10 : 1)
     end
   end
   def reload_post_pages
@@ -463,12 +485,17 @@ new_status=ListBox.item_status("listbox_itemnew", p_("Blog", "New"), p_("Blog", 
 end
 end
 
-  def bopen
+  def bopen(pages = 1)
     if @sel.index < @post.size
       $scene = Scene_Blog_Read.new(@post[@sel.index], @id, @categoryselindex, @sel.index, self, @page, @search)
     elsif @sel.index < @sel.rows.size
-      first_new = load_posts(@page + 1)
-      return if $scene != self
+      first_new = nil
+      pages.times do
+        loaded = load_posts(@page + 1)
+        return if $scene != self
+        first_new ||= loaded
+        break unless @more_posts
+      end
       @sel.index = @post.index(first_new) || [@sel.rows.size - 1, 0].max
       @sel.focus(announce_header: false)
       @sel.trigger(:move)
