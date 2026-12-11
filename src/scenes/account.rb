@@ -322,6 +322,9 @@ def load_notifications_settings
   if currentconfig("wn_newprograms") != nil
     make_setting(p_("Account", "New programs"), :whatsnew_delivery, "wn_newprograms")
   end
+  if currentconfig("wn_noteshares") != nil
+    make_setting(p_("Account", "Shared notes"), :whatsnew_delivery, "wn_noteshares")
+  end
   if currentconfig("wn_messagegroupcalls") != nil
     make_setting(p_("Account", "Group voice calls"), :whatsnew_delivery, "wn_messagegroupcalls")
   end

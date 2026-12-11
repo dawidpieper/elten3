@@ -13,6 +13,7 @@ module NotificationGroups
     forumpostreportresolved
     friend
     birthday
+    noteshare
     calendar
     tasks
     followedblog
@@ -64,6 +65,15 @@ module NotificationGroups
     return if group.empty? || caller.empty?
 
     p_("Notifications", "%{user} started a voice call in %{group}.") % { user: caller, group: group }
+  end
+
+  def self.note_share_title(payload)
+    return unless payload.is_a?(Hash)
+    owner = payload["owner"].to_s
+    name = payload["name"].to_s.gsub(/[\r\n\t]+/, " ").strip
+    return if owner.empty? || name.empty?
+
+    p_("Notifications", "%{owner} shared the note “%{name}” with you.") % { owner: owner, name: name }
   end
 
   def self.group_role_title(payload)
@@ -637,6 +647,8 @@ module NotificationGroups
       p_("Notifications", "Contacts")
     when "birthday"
       p_("Notifications", "Birthdays")
+    when "noteshare"
+      p_("Notifications", "Shared notes")
     when "calendar"
       p_("Notifications", "Calendar reminders")
     when "tasks"
@@ -706,6 +718,8 @@ module NotificationGroups
       contact_title(payload, payloads: payloads)
     when "birthday"
       birthday_title(payload, payloads: payloads)
+    when "noteshare"
+      NotificationGroups.note_share_title(payload)
     when "calendar"
       time = Time.at(payload["starttime"].to_i)
       time = EltenLink::TimeZones.local(payload["timezone"], time) if payload["all_day"]
@@ -1085,6 +1099,9 @@ module NotificationGroups
       Proc.new { insert_scene(Scene_Users_AddedMeToContacts.new(true, Scene_Main.new), true, return_to_main: true) }
     when "birthday"
       Proc.new { open_birthday(payload) }
+    when "noteshare"
+      note_id = payload["noteid"].to_i
+      Proc.new { insert_scene(Scene_Notes.new(note_id: note_id), true, return_to_main: true) } if note_id.positive?
     when "calendar"
       Proc.new do
         time = Time.at(payload["starttime"].to_i)
