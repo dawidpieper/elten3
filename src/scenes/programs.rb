@@ -278,6 +278,12 @@ class Scene_Programs
         }
       end
     end
+    if program.installation_source == "server" && program_uuid(program) != ""
+      label = automatic_updates_enabled?(program) ? p_("Programs", "Disable automatic updates") : p_("Programs", "Enable automatic updates")
+      menu.option(label) {
+        LocalConfig["ProgramAutomaticUpdates:#{program_uuid(program)}"] = !automatic_updates_enabled?(program)
+      }
+    end
     menu.option(p_("Programs", "Uninstall"), nil, :del) {
       case selector([p_("Programs", "Uninstall program"), p_("Programs", "Remove program and data"), _("Cancel")], header: p_("Programs", "What do you want to do with %{name}?")%{name: program.name}, cancel_index: 2, flags: 1)
       when 0
@@ -693,9 +699,14 @@ class Scene_Programs
        end
      end
 
+     def automatic_updates_enabled?(program)
+       program.installation_source == "server" && program_uuid(program) != "" &&
+         LocalConfig["ProgramAutomaticUpdates:#{program_uuid(program)}", true, type: :bool]
+     end
+
      def automatic_program_snapshots
        Programs.local_entries.each_with_object({}) do |installed, snapshots|
-         next if installed.installation_source != "server" || program_uuid(installed) == ""
+         next unless automatic_updates_enabled?(installed)
          snapshots[program_uuid(installed)] = automatic_program_snapshot(installed)
        end
      end
@@ -709,14 +720,14 @@ class Scene_Programs
        @installed = Programs.local_entries
        available_updates.filter_map do |installed, remote|
          snapshot = snapshots[program_uuid(installed)]
-         [remote, snapshot] if snapshot && automatic_program_snapshot(installed) == snapshot
+         [remote, snapshot] if snapshot && automatic_updates_enabled?(installed) && automatic_program_snapshot(installed) == snapshot
        end
      end
 
      def automatic_update_snapshot(program)
        @installed = Programs.local_entries
        installed = installed_program_for(program)
-       return unless installed != nil && installed.installation_source == "server" && update_available?(installed, program)
+       return unless installed != nil && automatic_updates_enabled?(installed) && update_available?(installed, program)
        automatic_program_snapshot(installed)
      end
 
@@ -789,11 +800,23 @@ class Scene_Programs
      def update_available?(installed, remote)
        return false if installed==nil || remote==nil
        return false if !remote_program_api_compatible?(remote) || !remote_program_platform_compatible?(remote)
+       return false if older_program_version?(remote.version, installed.version)
        if installed.respond_to?(:build_id) && remote.respond_to?(:build_id) && build_id_present?(installed.build_id) && build_id_present?(remote.build_id)
          normalize_build_id(installed.build_id)!=normalize_build_id(remote.build_id)
        else
          installed.version.to_s!=remote.version.to_s
        end
+     end
+
+     def older_program_version?(candidate, installed)
+       versions = [candidate, installed].map { |version| version.to_s.strip }
+       return false unless versions.all? { |version| version.match?(/\A\d+(?:\.\d+)*\z/) }
+       numbers = versions.map do |version|
+         parts = version.split(".").map(&:to_i)
+         parts.pop while parts.last == 0
+         parts
+       end
+       (numbers[0] <=> numbers[1]) < 0
      end
 
      def normalize_build_id(value)
