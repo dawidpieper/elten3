@@ -12,6 +12,10 @@ attr_accessor :id, :user, :time, :message, :response, :responses, :liked, :likes
 def conversation_id
   response > 0 ? response : id
 end
+def self.mentions_user?(text, user)
+  return false if user.to_s.empty?
+  /@#{Regexp.escape(user)}([^a-zA-Z0-9._-]|$)/i.match?(text.to_s)
+end
 def initialize(id=0, user="", time=0, message="", response=0, responses=0, liked=false, likes=0, audio_url="")
 @id, @user, @time, @message, @response, @responses, @liked, @likes, @audio_url = id, user, time, message, response, responses, liked, likes, audio_url
 @user=self.class.utf8(@user)

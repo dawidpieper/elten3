@@ -318,8 +318,14 @@ def load_notifications_settings
   sets = ["wn_messages", "wn_followedthreads", "wn_followedblogs", "wn_blogcomments", "wn_followedforums", "wn_followedforumsthreads", "wn_friends", "wn_birthday", "wn_mentions", "wn_followedblogposts", "wn_blogfollowers","wn_blogmentions", "wn_groupinvitations", "wn_grouproles", "wn_calendar", "wn_tasks"]
   for i in 0...sets.size
     make_setting(cats[i], :whatsnew_delivery, sets[i])
-    end
   end
+  if currentconfig("wn_noteshares") != nil
+    make_setting(p_("Account", "Shared notes"), :whatsnew_delivery, "wn_noteshares")
+  end
+  if currentconfig("wn_messagegroupcalls") != nil
+    make_setting(p_("Account", "Group voice calls"), :whatsnew_delivery, "wn_messagegroupcalls")
+  end
+end
   def load_security
     setting_category(p_("Account", "Account security"))
     make_setting(p_("Account", "Change e-mail"), :custom, Proc.new{insert_scene(Scene_Account_Mail.new)})

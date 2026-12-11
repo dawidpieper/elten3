@@ -6,7 +6,61 @@
 
 module EltenAPI
   module Common
+    GROUP_CALL_JOIN_LOCK = Mutex.new
     private
+    def message_group_call_connected?(group_id, call_id=nil)
+      channel = Conference.channel
+      Session.logged? && Conference.opened? && Conference.core&.session?(Session.name, Session.token) &&
+        channel.id.positive? && channel.message_group_id == group_id && !channel.call_id.to_s.empty? &&
+        (call_id.nil? || channel.call_id == call_id)
+    end
+
+    def message_group_call(group_id, call_id=nil)
+      return false unless Session.logged? && group_id.is_a?(String) && !group_id.empty?
+      return false unless GROUP_CALL_JOIN_LOCK.try_lock
+
+      begin
+        session = [Session.name, Session.token]
+        current_session = proc { session == [Session.name, Session.token] && Session.logged? }
+        core = Conference.core
+        channel = Conference.channel
+        waiting = Conference.waiting_channel_id
+        if Conference.opened? && (channel.id.positive? || waiting.positive?) && !message_group_call_connected?(group_id, call_id)
+          return false unless confirm(p_("Conference", "Leave the current voice channel and join the group call?"))
+          return false unless current_session.call && Conference.core.equal?(core) &&
+            Conference.channel.uuid == channel.uuid && Conference.channel.id == channel.id && Conference.waiting_channel_id == waiting
+        end
+        opened_here = !Conference.opened? || !core&.session?(*session)
+        Conference.open if opened_here
+        core = Conference.core
+        current = proc { current_session.call && Conference.opened? && Conference.core.equal?(core) && core&.session?(*session) }
+        unless current.call && message_group_call_connected?(group_id, call_id)
+          generation = Conference.message_group_call(group_id, call_id) if current.call
+          attached = proc { generation && message_group_call_connected?(group_id, generation) }
+          delay(3) { !current.call || attached.call } if generation && !attached.call
+          unless current.call && attached.call
+            if opened_here && current.call && !generation && Conference.channel.id.zero? && Conference.waiting_channel_id.zero?
+              Conference.close
+            end
+            alert(p_("Conference", "You cannot join this group call.")) if current_session.call
+            return false
+          end
+        end
+      ensure
+        GROUP_CALL_JOIN_LOCK.unlock
+      end
+      window = [$mainthread, *$subthreads].compact.find do |thread|
+        thread.alive? && thread.thread_variable_get(:elten_scene).is_a?(Scene_Conference)
+      end
+      if window
+        $switchthread = window unless window.equal?($currentthread)
+        $focus = true
+      else
+        insert_scene(Scene_Conference.new(nil, 1))
+      end
+      true
+    end
+
     def voicecall(channel=nil, channel_password=nil, invite=[], incoming_call: nil)
       invite = Array(invite)
       return false unless Session.logged?
