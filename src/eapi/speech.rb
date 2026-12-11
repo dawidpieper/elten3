@@ -278,6 +278,9 @@ end
   
   # Waits for a speech to finish reading of the previous message
     def speech_wait(defer: true)
+      # Only the interaction owner can run loop_update while speech is active.
+      return if $currentthread && Thread.current != $currentthread
+
       output = speech_output
       active = nil
       loop do
