@@ -299,8 +299,8 @@ class JAWS < SpeechOutput
     POLL_INTERVAL = 0.02
     # The synthesizer usually starts playing about 0.2 seconds after SayString.
     START_TIMEOUT = 1.5
-    # A shorter silence is a pause inside the text, not its end.
-    QUIET_TIME = 0.35
+    # JAWS leaves no silence longer than 25 ms inside its speech, even between queued texts.
+    QUIET_TIME = 0.12
 
     def initialize(backend)
       @backend = backend
@@ -557,9 +557,24 @@ class JAWS < SpeechOutput
       @dispatcher.submit(text, interrupt)
     end
 
+    # Each text costs a pause of about 0.3 s, so texts are joined unless a command runs between them.
     def speak_sequence(seq)
       seq.reset
-      speak_indexed(seq.texts, seq.indexes, seq.id)
+      return speak_text(seq.text) unless indexed_supported?
+
+      texts = []
+      indexes = []
+      seq.texts.each_with_index do |text, position|
+        index = seq.indexes[position]
+        if texts.empty? || seq.commands_at?(index)
+          texts << text.to_s.dup
+          indexes << index
+        else
+          texts[-1] << text.to_s
+        end
+      end
+      indexes.concat(seq.indexes[seq.texts.size..] || [])
+      @dispatcher.submit_sequence(texts, indexes, seq.id)
     end
 
     def speak_indexed(texts, indexes, id = nil)

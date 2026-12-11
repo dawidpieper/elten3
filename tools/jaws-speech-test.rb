@@ -230,6 +230,12 @@ begin
   wait_for.call("the tail command") { events == [:middle, :tail] }
   assert_equal(false, JAWS.speech_wait_status)
 
+  events.clear
+  meter.sound = false
+  speech.send(:speak, EltenAPI::Speech::SpeechSequence.new("Joined ", "without pause", tail))
+  expect.call(:speak, "Joined without pause", -1)
+  wait_for.call("the joined tail") { events == [:tail] }
+
   meter.sound = true
   speech.send(:speak, EltenAPI::Speech::SpeechSequence.new("Stopped", middle, "Never"))
   expect.call(:speak, "Stopped", -1)
