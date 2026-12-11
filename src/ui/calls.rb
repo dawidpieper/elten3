@@ -7,11 +7,16 @@
 module EltenAPI
   module UI
     private
-class CallWindow
+    class CallWindow
       attr_reader :id, :caller, :channel, :password, :started_at
-      def initialize(id, caller, channel, password, ringtone=nil, started_at: nil)
+      def initialize(id, caller, channel, password, ringtone=nil, started_at: nil, expires_at: nil, session: nil)
+        @invitation = EltenLink::Calls::Invitation.new(EltenLink.client(self), id, session: session)
         @id, @caller, @channel, @password = id, caller, channel, password
         @started_at = started_at
+        if expires_at.to_i.positive?
+          reference = ServerClock.now&.to_i || started_at || Time.now.to_i
+          @deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + expires_at.to_i - reference.to_i
+        end
         @ringtone = ringtone || "ringing"
         @ringing = nil
         @visible = false
@@ -20,9 +25,9 @@ class CallWindow
       end
       def update
         # Form construction pumps the UI before @form has been assigned.
-        return false if @building_form
+        return false if @building_form || @handling || @dismissed || @stopped
         ringing = !EltenAPI::UI.calls_muted?
-        if !handled? && @ringing != ringing
+        if @ringing != ringing
           ringing ? call_sound_start(@ringtone) : EltenAPI::UI.call_sound_stop
           @ringing = ringing
         end
@@ -42,28 +47,83 @@ class CallWindow
             @building_form = false
           end
         end
+        return false if @stopped
         $focus = true unless @visible
         @visible = true
         @form.update
-          if @btn_reject.pressed?
-            @handled = true
-            cancel
-          end
-          if @btn_answer.pressed?
-            @handled = true
-            cancel
-            voicecall(@channel, @password)
-            end
-          true
+        if @btn_reject.pressed?
+          respond("decline")
+        elsif @btn_answer.pressed?
+          respond("accept")
         end
-        def handled?
-          @handled == true
-        end
-        def cancel
-          EltenAPI::UI.call_sound_stop
-          EltenAPI::EltenSRV.cancel_call(@id, self)
-          end
+        true
       end
+
+      def expired?
+        @deadline && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= @deadline
+      end
+
+      def current?
+        @invitation.current?
+      end
+
+      def handled?
+        @handled == true
+      end
+
+      def respond(action)
+        return if @handling || @dismissed || @stopped || !@invitation.current?
+        @handling = true
+        begin
+          data = @invitation.respond(action)
+          @handled = !data.nil?
+          @dismissed = true
+          EltenAPI::UI.call_sound_stop unless @stopped
+          return unless data && action == "accept"
+          joined = join_answered_call(data)
+          alert(p_("Conference", "You cannot join this channel")) if !joined && @invitation.current?
+        rescue EltenLink::Error => e
+          if e.code == "calls.already_handled"
+            @dismissed = true
+            EltenAPI::UI.call_sound_stop unless @stopped
+          else
+            Log.warning("Could not #{action} call: #{e.message}")
+            alert(_("Error")) if @invitation.current?
+          end
+        ensure
+          @handling = false
+          report_missed if @missed_pending
+        end
+      end
+
+      def join_answered_call(data)
+        if @invitation.modern
+          if @invitation.current? && data["channel"].to_i.positive?
+            joined = voicecall(data["channel"].to_i, data["channel_password"], [], incoming_call: @invitation)
+          end
+          joined
+        elsif @invitation.current?
+          voicecall(@channel, @password)
+        end
+      ensure
+        ConferenceCalls.finish(@invitation) if @invitation.modern && !joined
+      end
+
+      def stop(check_missed: true, replaced: false)
+        @stopped = true
+        EltenAPI::UI.call_sound_stop
+        @replaced = replaced
+        @missed_pending = check_missed
+        report_missed if @missed_pending && !@handling
+      end
+
+      def report_missed
+        @missed_pending = false
+        if !handled? && @invitation.current?
+          NotificationService.check_missed_call(@invitation, @caller, @started_at, replaced: @replaced)
+        end
+      end
+    end
 
       class MissedCallsWindow
       def initialize(callers=[])
@@ -123,6 +183,24 @@ def focus
   @form.focus
   end
       end
+
+def update_call_prompt(event)
+  id = event["call_id"]
+  if event["func"] == "call_start"
+    return if @@call && @@call.id == id
+    @@call&.stop(replaced: true)
+    @@call = CallWindow.new(id, event["caller"], event["channel"], event["password"], event["ringtone"],
+      started_at: event["time"], expires_at: event["expires_at"], session: event["call_session"])
+    if Configuration.showwindowonincomingcall && !EltenAPI::UI.calls_muted?
+      $window_hidden_to_tray = false
+      EltenWindow.restore_from_tray
+    end
+  elsif @@call && @@call.id == id
+    @@call.stop
+    @@call = nil
+    $focus = true unless EltenAPI::UI.calls_muted?
+  end
+end
 
 def call_window_active?
   @@call != nil || (@@missedcalls_window != nil && @@missedcalls_window.active)

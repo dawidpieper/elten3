@@ -22,53 +22,54 @@ module EltenAPI
     class View
       attr_reader :rows
 
-      def initialize
-        @expanded = {}
-        @loaded = {}
+      def initialize(user:)
+        @user = user
+        @expanded = Hash.new(true)
         @rows = []
         @representatives = {}
+        @expandable = {}
       end
 
       def expanded?(feed)
-        @expanded.key?(feed.conversation_id)
+        @expanded[feed.conversation_id]
       end
 
       def representative?(feed)
-        @representatives[feed.conversation_id] == feed.id
+        @representatives[feed.conversation_id]&.id == feed.id
       end
 
-      def has_replies?(feed)
-        feed.responses > 0 || feed.response > 0 || @conversation_sizes.to_h.fetch(feed.conversation_id, 0) > 1
+      def expandable?(feed)
+        @expandable.key?(feed.conversation_id)
       end
 
-      def expand(feed, messages)
-        id = feed.conversation_id
-        @loaded[id] = messages.select { |message| message.conversation_id == id }.to_h { |message| [message.id, message] }
-        @expanded[id] = true
-      end
-
-      def collapse(feed)
+      def expand(feed)
         @expanded.delete(feed.conversation_id)
       end
 
+      def collapse(feed)
+        @expanded[feed.conversation_id] = false
+      end
+
       def rebuild(messages)
-        records = @loaded.values.reduce({}) { |all, group| all.merge(group) }
-        messages.each { |message| records[message.id] = message }
-        groups = records.values.select { |feed| feed.message != "" || feed.audio_url != "" }.group_by(&:conversation_id)
-        @conversation_sizes = groups.transform_values(&:size)
+        groups = messages.select { |feed| feed.message != "" || feed.audio_url != "" }.group_by(&:conversation_id)
+        @expandable.clear
         @representatives = {}
         @rows = groups.keys.sort.reverse.flat_map do |id|
           group = groups[id].sort_by(&:id).reverse
           representative = group.find { |feed| feed.id == id } || group.last
-          @representatives[id] = representative.id
-          @expanded[id] ? group : [representative]
+          @representatives[id] = representative
+          group.select do |feed|
+            next true if feed.equal?(representative) || !Common::FeedMessage.mentions_user?(feed.message, @user)
+            @expandable[id] = true
+            @expanded[id]
+          end
         end
       end
 
       def index_for(feed)
         return nil unless feed
         @rows.index { |row| row.id == feed.id } ||
-          @rows.index { |row| row.id == @representatives[feed.conversation_id] }
+          @rows.index { |row| row.id == @representatives[feed.conversation_id]&.id }
       end
     end
   end

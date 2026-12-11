@@ -1940,6 +1940,8 @@ when "forum_threaddelete"
   action=p_("Forum", "Post deletion")
   when "forum_postedit"
   action=p_("Forum", "Post edit")
+  when "forum_postmerge"
+  action=p_("Forum", "Post merge")
   when "forum_threadmove"
   action=p_("Forum", "Thread move")
   when "forum_postmove"
@@ -3859,6 +3861,7 @@ class Scene_Forum_Thread
   POST_FIELDS = 4
 
   FORUM_SIGNATURE_MODE_KEY = "ForumSignatureMode"
+  FORUM_LIKE_COUNT_SOUND_KEY = "ForumLikeCountSound"
   REPORT_SUGGESTION_RANGE_LIMIT = 4_096
   SIGNATURE_MODE_NONE = "none"
   SIGNATURE_MODE_SOUND = "sound"
@@ -3871,12 +3874,13 @@ class Scene_Forum_Thread
     SIGNATURE_MODE_HIDDEN
   ].freeze
 
-  def initialize(thread, param = nil, cat = 0, query = "", mention = nil, scene=nil, tag=nil)
+  def initialize(thread, param = nil, cat = 0, query = "", mention = nil, scene=nil, tag=nil, show_mention_on_open: false)
     @threadclass=thread
     @param = param
     @cat = cat
     @query = query
     @mention = mention
+    @show_mention_on_open = show_mention_on_open && mention_has_content?(mention)
     @scene=scene
     @tag=tag
     forum_fetch(nil, nil) { EltenLink::Forum.notice_mention(elten_link, mention_id: mention.id) } if mention != nil
@@ -4182,8 +4186,9 @@ loop do
   end
       end
   
-  def refresh(after_unconfirmed_reply: false)
-    reply_fields = @form.fields.drop(@postscount * POST_FIELDS) if after_unconfirmed_reply
+  def refresh(after_unconfirmed_reply: false, focus_post_id: nil)
+    keep_reply = after_unconfirmed_reply || focus_post_id
+    reply_fields = @form.fields.drop(@postscount * POST_FIELDS) if keep_reply
     pretext=""
     pretext=@textfields[0].text if @textfields!=nil
     lastindex=nil
@@ -4205,6 +4210,7 @@ loop do
     @closed_thread_reply_button = nil
     return if @posts == nil
     signature_mode = effective_forum_signature_mode
+    like_count_sound = forum_like_count_sound
     for i in 0...@posts.size
       post = @posts[i]
       index = i * POST_FIELDS if index == -1 and @param == -3 and @query.is_a?(Struct_Forum_SearchQuery) and post.post.downcase.include?(@query.phrase.downcase) && @query.phrase_in.include?(:content)
@@ -4219,7 +4225,7 @@ loop do
       label+=" (#{p_("Forum", "Banned")})" if post.banned
       label+=" (#{p_("Forum", "Account archived")})" if post.archived
       post_field = EditBox.new(label, type: flags, text: "", quiet: true)
-      update_post_field(post_field, post, signature_mode, post_index: i)
+      update_post_field(post_field, post, signature_mode, post_index: i, like_count_sound: like_count_sound)
       post_field.audio_url = post.audio_url if post.respond_to?(:audio_url) && post.audio_url.to_s != ""
       @fields.push(post_field, nil, nil, question_display_button(post))
       post_field.add_sound("user_sponsor") if sponsors.key?(post.author)
@@ -4237,10 +4243,11 @@ loop do
       end
     end
 
-    if after_unconfirmed_reply
+    if keep_reply
       # Keep the existing reply controls, including any recording and uploaded attachments.
       @fields.concat(reply_fields)
-      return focus_thread_form(first_unread_or_last_index)
+      position = @posts.index { |post| post.id == focus_post_id } if focus_post_id
+      return focus_thread_form(position ? position * POST_FIELDS : first_unread_or_last_index)
     end
 
     index = @readposts * POST_FIELDS if index == -1 && @query == :first_unread && @readposts < @postscount
@@ -4310,6 +4317,10 @@ loop do
     @form.hide(@fields.size-2) if @threadclass.forum.group.preventattachments
     @form.bind_context(p_("Forum", "Forum")) {|menu|context(menu)}
     bind_reply_draft
+    if @show_mention_on_open
+      @show_mention_on_open = false
+      show_mention(@mention)
+    end
     @form.focus
   end
 
@@ -4385,7 +4396,26 @@ loop do
     join_forum_post_segments(segments + footer)
   end
 
-  def update_post_field(field, post, signature_mode=effective_forum_signature_mode, post_index: nil)
+  def forum_like_count_sound
+    mode = LocalConfig[FORUM_LIKE_COUNT_SOUND_KEY, "all", type: :string]
+    return mode if ["all", "liked", "off"].include?(mode)
+
+    "all"
+  end
+
+  def update_post_like_count_sound(field, post, mode)
+    field.remove_sound("signal")
+    if post.likes > 0 && (mode == "all" || (mode == "liked" && post.liked))
+      pitch = 70 + 130.0 * post.likes / (post.likes + 8)
+      field.add_sound("signal", volume: 35, pitch: pitch)
+    end
+  end
+
+  def update_post_field(field, post, signature_mode=effective_forum_signature_mode, post_index: nil,
+                        like_count_sound: forum_like_count_sound)
+    field.remove_sound("listbox_itemliked")
+    field.add_sound("listbox_itemliked") if post.liked
+    update_post_like_count_sound(field, post, like_count_sound)
     segments, footer = forum_post_parts(post, signature_mode, post_index: post_index)
     field.set_text(join_forum_post_segments(segments + footer))
     return field if signature_mode != SIGNATURE_MODE_SOUND
@@ -4408,6 +4438,22 @@ loop do
     text.to_s.gsub(/\r\n?/, "\n").rstrip.gsub("\n", "\r\n")
   end
 
+  def choose_reply_append_target(markdown)
+    post = @posts.last
+    return unless post && post.append_until.to_i.positive? && post.author == Session.name
+    return if post.locked || !post.audio_url.to_s.empty?
+    return unless post.format == (markdown ? 1 : 0) && post.attachments.size + @attachments.size <= 3
+    return if post.questions_count + @reply_questions.size > 1
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - @thread_loaded_at
+    return unless post.append_until.to_i >= @cache.time + elapsed.to_i
+
+    choice = selector([p_("Forum", "Append to my previous post"), p_("Forum", "Publish as a separate post"), _("Cancel")],
+      header: p_("Forum", "Your post is the last in this thread. How would you like to publish your reply?"),
+      cancel_index: 2, flags: ListBox::Flags::AnyDir)
+    return :cancel if choice == 2
+    post.id if choice == 0
+  end
+
   def textsendupdate
     reply_index = @postscount * POST_FIELDS + 1
     send_index = @postscount * POST_FIELDS + 3
@@ -4419,19 +4465,23 @@ loop do
     if @form.fields[send_index]&.pressed? || (key_pressed?(:key_enter) && key_held?(0x11) && @form.index == reply_index)
       return if ![1,2].include?(@threadclass.forum.group.role) and !canjoin
       text=@form.fields[@postscount * POST_FIELDS + 1].text
-      format = 0
-      if @form.fields[@postscount * POST_FIELDS + 4]!=nil
-        format = @form.fields[@postscount * POST_FIELDS + 4].checked
-        end
+      markdown = @form.fields[@postscount * POST_FIELDS + 4]&.checked
+      result = nil
       if forum_attempt(nil, on_already_seen: -> { refresh(after_unconfirmed_reply: true) }) {
         attachments = @reply_submission.attachment_ids(elten_link, @attachments)
-        EltenLink::Forum.create_post(elten_link, thread_id: @thread, text: text, attachments: attachments,
-                                    format: format, questions: @reply_questions, submission: @reply_submission)
-      }
+        result = EltenLink::Forum.submit_reply(elten_link, thread_id: @thread, text: text, attachments: attachments,
+          format: markdown, questions: @reply_questions, submission: @reply_submission) { choose_reply_append_target(markdown) }
+      } && result
         @form.fields[@postscount * POST_FIELDS + 1].set_text("")
         @reply_questions.clear
         @reply_draft&.sent
-        alert(p_("Forum", "The post was created."))
+        if result["appended"]
+          alert(p_("Forum", "Your reply was appended to your previous post."))
+        elsif result.key?("appended")
+          alert(p_("Forum", "Your reply was published as a separate post."))
+        else
+          alert(p_("Forum", "The post was created."))
+        end
         return main
       end
     end
@@ -4472,9 +4522,9 @@ loop do
     mention = @threadclass.mention || @mention
     if mention!=nil
       menu.submenu(p_("Forum", "Received mention")) {|m|
-      m.option(p_("Forum", "Show mention"), nil, "/") {
-      input_text(p_("Forum", "Mention from %{user}")%{:user=>mention.author}, flags: EditBox::Flags::ReadOnly, text: mention.message, escapable: true)
-      }
+      if mention_has_content?(mention)
+        m.option(p_("Forum", "Show mention"), nil, "/") { show_mention(mention) }
+      end
       m.option(p_("Forum", "Reply to the user who mentioned you"), nil, "?") {
       reply_to_mention(mention)
       }
@@ -4609,21 +4659,30 @@ if post.edited && !post.locked
     if @form.index < @posts.size * POST_FIELDS
       if @type!=2
       menu.option(p_("Forum", "Listen to the thread")) {
-        if speech_output_nvda? and @type == 0
-          text = ""
-          for pst in @posts[@form.index / POST_FIELDS..@posts.size]
-            text += pst.author + "\r\n" + pst.post + "\r\n" + pst.date + "\r\n\r\n"
+        separator = LocalConfig["ForumThreadPostSeparator", @type != 0, type: :bool]
+        if @type == 0 && speech_indexes_supported?
+          parts = []
+          @posts.drop(@form.index / POST_FIELDS).each do |post|
+            if separator && !parts.empty?
+              parts << EltenAPI::SpeechCommands::SoundCommand.new("signal", immediate: false)
+            end
+            parts << "#{post.author}\r\n#{post.post}\r\n#{post.date}\r\n\r\n"
           end
-          speak(text)
+          speak(EltenAPI::SpeechSequence.new(parts), limit: 0)
         else
           cur = @form.index / POST_FIELDS - 1
+          started = false
           while cur < @posts.size
             loop_update
             if speech_actived == false and !(speech_output.pause_supported? && speech_output.paused?)
               cur += 1
-              play_sound("signal")
+              break if cur >= @posts.size
+              parts = []
+              parts << EltenAPI::SpeechCommands::SoundCommand.new("signal") if separator && started
+              started = true
               pst = @posts[cur]
-              speak("#{(cur + 1).to_s}: " + pst.author + ":\r\n" + pst.post) if pst != nil
+              parts << "#{(cur + 1).to_s}: " + pst.author + ":\r\n" + pst.post
+              speak(EltenAPI::SpeechSequence.new(parts), limit: 0)
             end
             if (key_pressed?(:key_right) and !key_held?(0x10))
               speech_stop
@@ -4686,6 +4745,30 @@ if post.edited && !post.locked
         end
       end
     }
+    menu.submenu(p_("Forum", "Like count sound")) do |m|
+      current_mode = forum_like_count_sound
+      {
+        "all" => p_("Forum", "All posts"),
+        "liked" => p_("Forum", "Posts I have liked"),
+        "off" => p_("Forum", "Off")
+      }.each do |mode, label|
+        label = p_("Forum", "%{option} (selected)") % {option: label} if mode == current_mode
+        m.option(label) do
+          LocalConfig[FORUM_LIKE_COUNT_SOUND_KEY] = mode
+          @posts.each_with_index do |post, index|
+            update_post_like_count_sound(@form.fields[index * POST_FIELDS], post, mode)
+          end
+        end
+      end
+    end
+    if @type != 2
+      menu.option(p_("Forum", "Sound between posts during thread playback")) do
+        enabled = LocalConfig["ForumThreadPostSeparator", @type != 0, type: :bool]
+        choice = selector([_("No"), _("Yes")], header: p_("Forum", "Sound between posts during thread playback"),
+          start_index: enabled ? 1 : 0, cancel_index: -1)
+        LocalConfig["ForumThreadPostSeparator"] = choice == 1 if choice >= 0
+      end
+    end
     menu.option(p_("Forum", "Signature notifications")) {
       current_mode = forum_signature_mode
       selected = selector(
@@ -4711,6 +4794,13 @@ if post.edited && !post.locked
             edit_post(@posts[@form.index / POST_FIELDS])
           }
         end
+        end
+        if forum_group_moderator?(@threadclass.forum.group)
+          index = @form.index / POST_FIELDS
+          pair = @posts[index - 1, 2] if index.positive?
+          if pair && post_merge_problem(pair).nil?
+            m.option(p_("Forum", "Merge with previous post")) { merge_forum_posts(pair, adjacent: true) }
+          end
         end
         if Session.moderator == 1 or @threadclass.forum.group.role == 2
           m.option(p_("Forum", "Move post"), nil, "O") {
@@ -4868,6 +4958,17 @@ if post.edited && !post.locked
     @form.focus
   end
 
+  def mention_has_content?(mention)
+    mention&.message.to_s.match?(/[^[:space:]]/)
+  end
+
+  def show_mention(mention)
+    return unless mention_has_content?(mention)
+
+    input_text(p_("Forum", "Mention from %{user}") % {user: mention.author},
+      flags: EditBox::Flags::ReadOnly, text: mention.message, escapable: true)
+  end
+
   def reply_to_mention(mention, select_type=false)
     return if !requires_premiumpackage("courier")
     to=mention.author
@@ -4911,12 +5012,89 @@ if post.edited && !post.locked
     end
   end
 
+  def merge_forum_posts(posts, adjacent: false)
+    problem = post_merge_problem(posts)
+    if problem
+      alert(problem)
+      return false
+    end
+    options = { thread_id: @thread, post_ids: posts.map(&:id), adjacent: adjacent }
+    preview = EltenLink::Forum.merge_posts(elten_link, **options)
+    return false unless confirm_post_merge(preview)
+
+    result = EltenLink::Forum.merge_posts(elten_link, **options, revision: preview.fetch("revision"))
+    yield if block_given?
+    refresh(focus_post_id: result.fetch("id"))
+    alert(p_("Forum", "The posts have been merged."))
+    true
+  rescue EltenLink::Error => error
+    log_forum_error(error)
+    message = case error.code
+              when "forum.merge_changed", "forum.thread_changed", "forum.thread_not_found"
+                p_("Forum", "The selected posts have changed. Refresh the thread and review the selection again.")
+              when "forum.merge_ownership"
+                p_("Forum", "These posts have different application owners.")
+              when "forum.merge_limits"
+                p_("Forum", "The merged post would exceed the limits for attachments, polls or questions.")
+              when "forum.moderator_required"
+                p_("Forum", "Moderator permission is required to merge posts.")
+              else
+                _("Error")
+              end
+    alert(message)
+    false
+  end
+
+  def post_merge_problem(posts)
+    return p_("Forum", "Select at least two posts to merge.") if posts.size < 2
+    return p_("Forum", "Select posts by the same author.") if posts.first.raw_author.to_s.empty? || posts.map(&:raw_author).uniq.size > 1
+    return p_("Forum", "Locked posts cannot be merged.") if posts.any?(&:locked)
+    return p_("Forum", "Only text posts can be merged.") if posts.any? { |post| post.audio_post || !post.audio_url.to_s.empty? }
+    return p_("Forum", "Select posts with the same text format.") if posts.map(&:format).uniq.size > 1
+    return p_("Forum", "The merged post can contain at most three attachments.") if posts.flat_map(&:attachments).uniq.size > 3
+    return p_("Forum", "The merged post can contain at most three polls.") if posts.flat_map(&:polls).uniq.size > 3
+    return p_("Forum", "The merged post can contain at most one question.") if posts.sum(&:questions_count) > 1
+  end
+
+  def confirm_post_merge(preview)
+    flags = EditBox::Flags::MultiLine | EditBox::Flags::ReadOnly
+    flags |= EditBox::Flags::MarkDown if preview["format"] == 1
+    fields = [EditBox.new(p_("Forum", "Merged content of posts %{posts}") % { posts: preview.fetch("positions").join(", ") },
+      type: flags, text: preview.fetch("text"))]
+    files = preview.fetch("attachments").map { |id| name_attachments([id]).first || id }
+    fields << ListBox.new(files, header: p_("Forum", "Attachments")) unless files.empty?
+    polls = preview.fetch("polls").map do |id|
+      begin
+        EltenLink::Polls.get(elten_link, id.to_i).name
+      rescue EltenLink::Error
+        id.to_s
+      end
+    end
+    fields << ListBox.new(polls, header: p_("Forum", "Polls")) unless polls.empty?
+    if (question = preview["question"])
+      fields << ListBox.new(question.fetch("answers").map { |answer| answer.fetch("text") }, header: question.fetch("text"))
+    end
+    merge = Button.new(p_("Forum", "Merge"))
+    cancel = Button.new(_("Cancel"))
+    form = Form.new(fields + [merge, cancel])
+    accepted = false
+    merge.on(:press) do
+      accepted = true
+      form.resume
+    end
+    cancel.on(:press) { form.resume }
+    form.cancel_button = cancel
+    form.wait
+    accepted
+  end
+
   def moderation_mass_posts
     form = Form.new([
     lst_posts = ListBox.new(@posts.each_with_index.map{|ps,index|(index+1).to_s+": "+ps.author+": "+(ps.transcription.strip!="" ? ps.transcription[0...5000] : ps.post[0...5000])}, header: p_("Forum", "Posts"), index: @form.index / POST_FIELDS, flags: ListBox::Flags::MultiSelection),
     edt_post = EditBox.new(p_("Forum", "Post content"), type: EditBox::Flags::ReadOnly, text: ""),
     btn_move = Button.new(p_("Forum", "Move to another forum")),
     btn_reorder = Button.new(p_("Forum", "Move within this thread")),
+    btn_merge = Button.new(p_("Forum", "Merge selected posts")),
     btn_lock = Button.new(p_("Forum", "Lock post editing")),
     btn_unlock = Button.new(p_("Forum", "Unlock post editing")),
     btn_delete = Button.new(p_("Forum", "Delete")),
@@ -4950,6 +5128,10 @@ proceed = Proc.new { |action|
 }
 btn_move.on(:press) {proceed.call(:move)}
 btn_reorder.on(:press) {proceed.call(:reorder)}
+btn_merge.on(:press) do
+  selected = lst_posts.multiselections.map { |i| @posts[i] }
+  form.focus unless merge_forum_posts(selected) { form.resume }
+end
 btn_lock.on(:press) {proceed.call(:lock)}
 btn_unlock.on(:press) {proceed.call(:unlock)}
 btn_delete.on(:press) {proceed.call(:delete)}
@@ -5453,7 +5635,7 @@ form.wait
     page = forum_fetch(nil, nil) { EltenLink::Forum.thread(elten_link, thread_id: @thread) }
     return false if page == nil
     @cache = page
-    @cachetime = page.time
+    @thread_loaded_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     @postscount = page.count
     @readposts = page.read_posts
     @followed = page.followed
@@ -6207,7 +6389,7 @@ class Struct_Forum_Post
   attr_accessor :date
   attr_accessor :attachments
   attr_accessor :polls
-  attr_accessor :questions_count
+  attr_accessor :questions_count, :append_until, :raw_author, :audio_post
   attr_accessor :liked
 attr_accessor :edited
 attr_accessor :locked

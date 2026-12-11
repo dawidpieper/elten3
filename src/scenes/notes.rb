@@ -5,6 +5,10 @@
 # You should have received a copy of the GNU General Public License along with Elten. If not, see <https://www.gnu.org/licenses/>. 
 
 class Scene_Notes
+  def initialize(note_id: nil)
+    @note_id = note_id
+  end
+
   def main(index=0)
     unless Session.logged?
       alert(_("This section is unavailable for guests"))
@@ -14,6 +18,12 @@ class Scene_Notes
   @notes = fetch_notes
   if @notes == nil
     $scene=Scene_Main.new
+    return
+  end
+  if @note_id
+    note = @notes.find { |item| item.id == @note_id }
+    note ? show(note) : alert(p_("Notes", "The note is no longer available."))
+    $scene = Scene_Main.new
     return
   end
   @sel=ListBox.new(note_options(@notes),header: p_("Notes", "Notes"), index: index, flags: 0, quiet: false)
@@ -114,7 +124,7 @@ class Scene_Notes
   rescue EltenAPI::Tasks::Cancelled
   rescue EltenLink::Error => error
     Log.warning("Note read failed: #{error.message}")
-    alert(_("Error"))
+    alert(error.code == "notes.not_found" ? p_("Notes", "The note is no longer available.") : _("Error"))
   end
 def delete(note)
   id=note.id
