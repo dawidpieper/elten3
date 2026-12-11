@@ -1067,6 +1067,9 @@ module EltenAPI
           if notification["cat"] == "messagegroupcall"
             title = NotificationGroups.group_call_title(notification["payload"])
             notification = notification.merge("alert" => title) if title
+          elsif notification["cat"] == "noteshare"
+            title = NotificationGroups.note_share_title(notification["payload"])
+            notification = notification.merge("alert" => title) if title
           elsif notification["cat"] == "grouprole"
             title = NotificationGroups.group_role_title(notification["payload"])
             notification = notification.merge("alert" => title) if title
