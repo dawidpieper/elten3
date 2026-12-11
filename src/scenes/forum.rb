@@ -609,7 +609,7 @@ class Scene_Forum
       elsif group_reports_target?(@preparam)
         return open_group_reports_target(@preparam)
       elsif @preparam.is_a?(Integer)
-        if @preparam.positive? && Configuration.forumallthreads && (@query = @groups.find { |group| group.id == @preparam })
+        if @preparam.positive? && LocalConfig["ForumDefaultToAllThreads", type: :bool] && (@query = @groups.find { |group| group.id == @preparam })
           usequery
           return threadsmain(-3)
         end
@@ -1071,7 +1071,7 @@ return result
         return threadsmain(-3)
       end
     else
-      allThreads = Configuration.forumallthreads if allThreads.nil?
+      allThreads = LocalConfig["ForumDefaultToAllThreads", type: :bool] if allThreads.nil?
       g = @sgroups[index - @grpheadindex]
       group_table = @grpsel
       group_row = group_table.rows[index]
@@ -1170,9 +1170,14 @@ return result
     if @grpsel.index >= @grpheadindex and @grpsel.index < @grpheadindex + @sgroups.size
       g = @sgroups[@grpsel.index - @grpheadindex]
       copy_forum_url_option(menu, "group", g.id)
-      label = Configuration.forumallthreads ? p_("Forum", "Show forums") : p_("Forum", "Show all threads")
+      label = LocalConfig["ForumDefaultToAllThreads", type: :bool] ? p_("Forum", "Show forums") : p_("Forum", "Show all threads")
       menu.option(label, nil, :shift_enter) {
-        groupopen(@grpsel.index, type, !Configuration.forumallthreads, announce_header: false)
+        groupopen(@grpsel.index, type, !LocalConfig["ForumDefaultToAllThreads", type: :bool], announce_header: false)
+      }
+      default_label = LocalConfig["ForumDefaultToAllThreads", type: :bool] ? p_("Forum", "Set forums as the default view") : p_("Forum", "Set all threads as the default view")
+      menu.option(default_label) {
+        LocalConfig["ForumDefaultToAllThreads"] = !LocalConfig["ForumDefaultToAllThreads", type: :bool]
+        alert(_("Saved"))
       }
       featured_threads = featured_threads_for(g, @threads)
       if featured_threads.any?
