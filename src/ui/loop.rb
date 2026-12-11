@@ -129,7 +129,7 @@ end
        EltenAPI::LiveSessions.tick if defined?(EltenAPI::LiveSessions) && Thread::current == $mainthread
        dispatch_parallel_scene_events
        $input_frame_serial=($input_frame_serial||0)+1
-       EltenAPI::Controls::ListBox.tick_audio_players if defined?(EltenAPI::Controls::ListBox)
+       EltenAPI::Controls::ListBox.tick_audio_players(checkControls) if defined?(EltenAPI::Controls::ListBox)
        Sound.update_slide_events if defined?(Sound) && Thread.current == $mainthread
        Programs::NotificationLifecycles.tick if defined?(Programs::NotificationLifecycles) && Thread.current == $mainthread
        dispatch_local_notifications if defined?(Programs::LocalNotifications) && Thread.current == $mainthread

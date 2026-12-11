@@ -55,6 +55,7 @@ class Flags
   private_constant :ItemAudioSource
 
   @@audio_entries={}
+  @@audio_control_frame = 0
   ItemStatus = Struct.new(:sound, :speech_prefix, :braille_prefix, keyword_init: true) do
     def key
       [:custom, sound.to_s, speech_prefix.to_s, braille_prefix.to_s]
@@ -65,13 +66,13 @@ class Flags
     ItemStatus.new(sound: sound, speech_prefix: speech_prefix, braille_prefix: braille_prefix)
   end
 
-  def self.tick_audio_players
-    serial=$input_frame_serial||0
+  def self.tick_audio_players(update_controls = true)
+    @@audio_control_frame += 1 if update_controls
     @@audio_entries.delete_if do |id, entry|
       player=entry[:player]
       if player==nil
         true
-      elsif entry[:last_update_serial].to_i<serial-1
+      elsif entry[:last_control_frame] < @@audio_control_frame - 1
         begin
           player.close
         rescue Exception
@@ -592,7 +593,7 @@ def item_audio_entry(id=self.index)
     entry={
       :source=>source,
       :player=>nil,
-      :last_update_serial=>0,
+      :last_control_frame=>0,
       :completion_label=>@item_audio_completion_labels[id],
       :completion_announced=>false,
       :pan=>lpos
@@ -622,12 +623,15 @@ rescue StandardError => e
   nil
 end
 
-def mark_item_audio_active(id=self.index)
-  entry=item_audio_entry(id)
-  return if entry==nil
-  entry[:last_update_serial]=($input_frame_serial||0)+1
-  entry[:pan]=lpos
-  @@audio_entries[entry.object_id]=entry if entry[:player]!=nil
+def mark_item_audio_active(id=self.index, playing_only: false)
+  entry = @item_audio_entries[id]
+  player = entry && entry[:player]
+  return false unless player
+  return false if playing_only && player.paused?
+  entry[:last_control_frame] = @@audio_control_frame + 1
+  entry[:pan] = lpos
+  @@audio_entries[entry.object_id] = entry
+  true
 end
 
 def pause_item_audio(id)
