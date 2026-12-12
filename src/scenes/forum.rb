@@ -4223,6 +4223,7 @@ loop do
     @fields = []
     @closed_thread_reply_button = nil
     return if @posts == nil
+    online = @posts.empty? ? {} : online_user_names
     signature_mode = effective_forum_signature_mode
     like_count_sound = forum_like_count_sound
     for i in 0...@posts.size
@@ -4242,6 +4243,7 @@ loop do
       update_post_field(post_field, post, signature_mode, post_index: i, like_count_sound: like_count_sound)
       post_field.audio_url = post.audio_url if post.respond_to?(:audio_url) && post.audio_url.to_s != ""
       @fields.push(post_field, nil, nil, question_display_button(post))
+      mark_user_online(post_field) if online[post.author]
       post_field.add_sound("user_sponsor") if sponsors.key?(post.author)
       @fields[-2] = ListBox.new(name_attachments(post.attachments), header: p_("Forum", "Attachments")) if post.attachments.size > 0
       if post.polls.size > 0

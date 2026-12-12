@@ -937,6 +937,14 @@ def deleteconversation(c)
     end
     offset = @sel_messages.data_offset
     states.each_with_index { |st, i| @sel_messages.set_item_states(i + offset, st) if st }
+    if @messages.any?(&:sender_is_user)
+      online = online_user_names
+      status = online_user_status
+      @messages.each_with_index do |message, i|
+        next unless message.sender_is_user
+        @sel_messages.set_item_state(i + offset, status, online.key?(message.sender))
+      end
+    end
     audio_urls.each_with_index do |url, i|
       @sel_messages.set_item_audio(i + offset, url, autoplay: audio_autoplay[i] != false, completion_label: audio_completion_labels[i]) unless url.to_s.empty?
     end

@@ -705,6 +705,7 @@ end
 @postcur = 0
 @fields = []
 fdate=""
+online = @iseltenblog && @posts.any?(&:iseltenuser) ? online_user_names : {}
 comments_count = @posts.size - 1
 if @scene.is_a?(Scene_Blog_Posts) && !@posts.empty?
   @post.comments = comments_count
@@ -713,6 +714,7 @@ end
 for i in 0..@posts.size-1
 field_index=(i==0?i:(i+2))
 @fields[field_index] = EditBox.new(@posts[i].author,type: EditBox::Flags::MultiLine|EditBox::Flags::ReadOnly|EditBox::Flags::HTML,text: format(@posts[i], i, comments_count),quiet: true)
+mark_user_online(@fields[field_index]) if @posts[i].iseltenuser && online[@posts[i].author]
 @fields[field_index].audio_url=@posts[i].audio_url if @posts[i].audio_url.to_s!="" && @posts[i].text.to_s.delete(" \r\n")==""
 if i==0
   date = Time.now
@@ -728,6 +730,7 @@ end
 if @posts[0]!=nil
 if post_has_text?(@posts[0]) && @posts[0].audio_url!=""
   @fields[2] = EditBox.new(@posts[0].author,type: EditBox::Flags::MultiLine|EditBox::Flags::ReadOnly|EditBox::Flags::HTML,text: "",quiet: true)
+  mark_user_online(@fields[2]) if @posts[0].iseltenuser && online[@posts[0].author]
   @fields[2].audio_url = @posts[0].audio_url
 elsif @posts[0].audio_url!=""
   @fields[0].audio_url = @posts[0].audio_url
