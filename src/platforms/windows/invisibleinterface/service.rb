@@ -494,7 +494,6 @@ module EltenAPI
           speak(@message_lasttext) if @message_lasttext.is_a?(String)
           return
         end
-        play_move
         @message_id = message.id.to_i
         from = message.sender.to_s
         to = message.receiver.to_s
@@ -508,6 +507,14 @@ module EltenAPI
         text = from
         text = p_("Messages", "To") + " " + to if from == session_name && name == ""
         text += " " + p_("Messages", "To") + " " + name if name != ""
+        unread = message.read == false && from == session_name && !from.empty? &&
+          !to.empty? && to != from && !to.start_with?("[") && name.empty?
+        if unread && Configuration.soundthemeactivation
+          play_sound("listbox_itemnew")
+        else
+          play_move
+          text = p_("Messages", "Unread") + ": " + text if unread
+        end
         if Configuration.iireadmessagesubjects
           spoken_subject = subject.sub(/\A(?:RE:[ \t]*)+/i, "")
           text += ": " + spoken_subject unless spoken_subject.strip.empty?

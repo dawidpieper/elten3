@@ -56,9 +56,9 @@ module EltenLink
   end
 
   class QuickMessage
-    attr_accessor :id, :sender, :receiver, :group_name, :subject, :text, :audio_url, :forwardedfrom
+    attr_accessor :id, :sender, :receiver, :group_name, :subject, :text, :audio_url, :forwardedfrom, :read
 
-    def initialize(id: 0, sender: "", receiver: "", group_name: "", subject: "", text: "", audio_url: "", forwardedfrom: "")
+    def initialize(id: 0, sender: "", receiver: "", group_name: "", subject: "", text: "", audio_url: "", forwardedfrom: "", read: nil)
       @id = id.to_i
       @sender = sender.to_s
       @receiver = receiver.to_s
@@ -67,6 +67,7 @@ module EltenLink
       @text = text.to_s
       @audio_url = audio_url.to_s
       @forwardedfrom = forwardedfrom.to_s
+      @read = read == true || read == false ? read : nil
     end
   end
 
@@ -369,7 +370,8 @@ module EltenLink
           subject: utf8(data["subject"]),
           text: content_text(data, "message"),
           audio_url: content_audio_url(data),
-          forwardedfrom: utf8(data["forwardedfrom"])
+          forwardedfrom: utf8(data["forwardedfrom"]),
+          read: data["read"]
         )
       end
 
