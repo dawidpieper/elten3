@@ -1087,6 +1087,16 @@ module EltenAPI
           enqueue_event("func" => "app_notification", "notification" => notification, "batch_sounds" => batch_sounds)
         end
         visible, invisible = queued.partition { |notification| !notification_invisible?(notification) }
+        unless queued.empty?
+          muted = NotificationGroups.muted_types
+          unless muted.empty?
+            silenced = proc { |item| muted.include?(NotificationGroups.notification_type_key(item["cat"])) }
+            had_visible = !visible.empty?
+            visible.reject!(&silenced)
+            invisible.reject!(&silenced)
+            enqueue_event("func" => "notifications") if had_visible && visible.empty?
+          end
+        end
         if visible.size > 10
           enqueue_event("func" => "notif", "sound" => "new", "batch_sounds" => batch_sounds)
         else

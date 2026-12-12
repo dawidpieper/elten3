@@ -6,6 +6,41 @@ class Scene_Notifications
 
   MODES = [:history, :whatsnew].freeze
 
+  def self.section_mute_option(menu, section)
+    return unless Session.logged?
+    deadline = NotificationGroups.muted_until(section)
+    if deadline > Time.now.to_i
+      label = case section
+              when :forum then p_("Notifications", "Unmute forum notifications")
+              when :messages then p_("Notifications", "Unmute message notifications")
+              when :blogs then p_("Notifications", "Unmute blog notifications")
+              end
+      menu.option(label) do
+        NotificationGroups.mute_until(section, 0)
+        alert(p_("Notifications", "Temporary mute cancelled"))
+      end
+      return
+    end
+    label = case section
+            when :forum then p_("Notifications", "Mute forum notifications for...")
+            when :messages then p_("Notifications", "Mute message notifications for...")
+            when :blogs then p_("Notifications", "Mute blog notifications for...")
+            end
+    menu.option(label) do
+      minutes = select_action([
+        [15, p_("Notifications", "15 minutes")],
+        [60, p_("Notifications", "1 hour")],
+        [480, p_("Notifications", "8 hours")],
+        [1440, p_("Notifications", "24 hours")]
+      ], header: label)
+      next unless minutes
+
+      until_time = Time.now + minutes * 60
+      NotificationGroups.mute_until(section, until_time.to_i)
+      alert(p_("Notifications", "Muted until %{time}") % { time: format_date(until_time, false, false) })
+    end
+  end
+
   def self.whatsnew
     scene = new(false, mode: :whatsnew)
     scene.prepare
