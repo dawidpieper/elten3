@@ -1254,8 +1254,62 @@ module NotificationGroups
     false
   end
 
-  def revoke_notification_group(group)
+  def notification_content_ids(group)
+    return if group.revoked || group.virtual? || group.ids.empty?
+    return unless group_count(group) == group.ids.size && group.payloads.size == group.ids.size
+    return unless group.ids.uniq.size == group.ids.size && group.ids.all? { |id| id.positive? }
+
+    key = case group.cat
+    when "mention", "blogmention" then "mentionid"
+    when "message" then "read_target_message_id"
+    else return
+    end
+    group.payloads.map do |payload|
+      return unless payload.is_a?(Hash)
+      id = payload[key]
+      return unless id.is_a?(Integer) || (id.is_a?(String) && id.match?(/\A[1-9]\d*\z/))
+      return unless id.to_i.positive?
+      id.to_i
+    end.uniq
+  end
+
+  def notification_read_options(menu, group)
+    menu.option(p_("Notifications", "Mark as read"), nil, "w") { yield false }
+    if notification_content_ids(group)
+      menu.option(p_("Notifications", "Mark the notification and its content as read"), nil, "R") { yield true }
+    end
+  end
+
+  def mark_notification_content_read(group)
+    ids = notification_content_ids(group)
+    return false unless ids
+
+    if group.cat == "message"
+      question = np_("Notifications", "Mark %{count} message as read? The sender may see your read receipt.",
+        "Mark %{count} messages as read? The senders may see your read receipts.", ids.size)
+      return false unless confirm(question % { count: ids.size })
+    end
+
+    ids.each do |id|
+      case group.cat
+      when "mention"
+        EltenLink::Forum.notice_mention(elten_link, mention_id: id)
+      when "blogmention"
+        EltenLink::Blog.read_mention(elten_link, mention_id: id)
+      when "message"
+        EltenLink::Messages.mark_read(elten_link, id)
+      end
+    end
+    true
+  rescue EltenLink::Error => e
+    Log.warning("Notification content read failed: #{e.message}")
+    alert(p_("Notifications", "Could not mark all the content as read. Some items may already be marked as read. The notification was not dismissed."))
+    false
+  end
+
+  def revoke_notification_group(group, read_content: false)
     return false if group == nil
+    return false if read_content && !mark_notification_content_read(group)
     return revoke_virtual_notification(group) if group.virtual?
     return false if group.ids.empty?
 
@@ -1267,7 +1321,7 @@ module NotificationGroups
     true
   rescue EltenLink::Error => e
     Log.warning("Notification revoke failed: #{e.message}")
-    alert(_("Error"))
+    alert(read_content ? p_("Notifications", "The content was marked as read, but the notification could not be dismissed.") : _("Error"))
     false
   end
 
