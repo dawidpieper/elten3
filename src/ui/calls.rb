@@ -39,7 +39,7 @@ module EltenAPI
           @building_form = true
           begin
             @form = Form.new([
-              @st_caller = Static.new(p_("EAPI_UI", "%{user} is calling you")%{:user=>@caller}),
+              @st_caller = Static.new(prompt),
               @btn_answer = Button.new(p_("EAPI_UI", "Answer")),
               @btn_reject = Button.new(p_("EAPI_UI", "Reject"))
             ], quiet: true)
@@ -57,6 +57,10 @@ module EltenAPI
           respond("accept")
         end
         true
+      end
+
+      def prompt
+        p_("EAPI_UI", "%{user} is calling you") % { user: @caller }
       end
 
       def expired?
@@ -184,6 +188,70 @@ def focus
   end
       end
 
+    class GroupCallWindow < CallWindow
+      attr_reader :notification
+
+      def initialize(call, notification)
+        @group_id, @generation, @caller = call.values_at("groupid", "call_id", "caller")
+        @session, @ringtone, @deadline = call.values_at("session", "ringtone", "deadline")
+        @id = [@group_id, @generation]
+        @notification = notification
+      end
+
+      def prompt
+        @notification["alert"]
+      end
+
+      def current?
+        return false if @dismissed || @stopped || !Session.logged? || @session != [Session.name, Session.token]
+        return false unless @group_id.to_s.start_with?("[") && @generation.is_a?(String) && !@generation.empty?
+        return false if @caller.to_s.casecmp?(Session.name) || message_group_call_connected?(@group_id, @generation)
+
+        active = EltenLink::GroupCalls.active(@group_id)
+        active.is_a?(Hash) && active["call_id"] == @generation &&
+          Array(active["participants"]).none? { |user| user.to_s.casecmp?(Session.name) }
+      end
+
+      def respond(action)
+        return unless current? && !expired?
+
+        @dismissed = true
+        EltenAPI::UI.call_sound_stop
+        message_group_call(@group_id, @generation) if action == "accept"
+      end
+
+      def stop(**)
+        super(check_missed: false)
+      end
+    end
+
+def dismiss_inactive_call(events)
+  current = @@call.current?
+  return if current && !@@call.expired?
+
+  events << @@call.notification if current && @@call.is_a?(GroupCallWindow)
+  @@call.stop(check_missed: current)
+  @@call = nil
+end
+
+def show_group_call_prompt(call, notification)
+  return false if @@call || EltenAPI::UI.calls_muted?
+
+  window = GroupCallWindow.new(call, notification)
+  return false if window.expired? || !window.current?
+
+  @@call = window
+  restore_incoming_call_window
+  true
+end
+
+def restore_incoming_call_window
+  if Configuration.showwindowonincomingcall && !EltenAPI::UI.calls_muted?
+    $window_hidden_to_tray = false
+    EltenWindow.restore_from_tray
+  end
+end
+
 def update_call_prompt(event)
   id = event["call_id"]
   if event["func"] == "call_start"
@@ -191,10 +259,7 @@ def update_call_prompt(event)
     @@call&.stop(replaced: true)
     @@call = CallWindow.new(id, event["caller"], event["channel"], event["password"], event["ringtone"],
       started_at: event["time"], expires_at: event["expires_at"], session: event["call_session"])
-    if Configuration.showwindowonincomingcall && !EltenAPI::UI.calls_muted?
-      $window_hidden_to_tray = false
-      EltenWindow.restore_from_tray
-    end
+    restore_incoming_call_window
   elsif @@call && @@call.id == id
     @@call.stop
     @@call = nil
