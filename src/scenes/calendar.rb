@@ -145,7 +145,8 @@ module CalendarSceneHelpers
       if (key_pressed?(:key_enter) || key_pressed?(:key_space)) && fields[form.index] == btn_save
         if edt_name.text.to_s.strip == ""
           alert(p_("Calendar", "Enter an event name"))
-          edt_name.focus
+          form.index = edt_name
+          form.focus
           next
         end
         if btn_start.year.to_i <= 0 || btn_start.month.to_i <= 0 || btn_start.day.to_i <= 0 ||
@@ -158,7 +159,8 @@ module CalendarSceneHelpers
           frequency = edt_frequency.text.to_i
           if frequency <= 0 || frequency > 2_147_483_647
             alert(p_("Calendar", "Enter a valid number of days"))
-            edt_frequency.focus
+            form.index = edt_frequency
+            form.focus
             next
           end
         end
