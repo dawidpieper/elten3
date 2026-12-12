@@ -273,6 +273,7 @@ def make_window
             make_setting(p_("Settings", "Selection-list navigation mode"), [p_("Settings", "Linear"),p_("Settings", "Circular")], "Interface", "ListType", ["linear", "circular"])
             make_setting(p_("Settings", "Wrap focus within forms"), :bool, "Interface", "RoundUpForms")
             make_setting(p_("Settings", "Automatically play audio content"), [p_("Settings", "Always"),p_("Settings", "Only when transcription is not available"), p_("Settings", "Never")], "Interface", "AutoPlay", ["always", "without_transcription", "never"])
+            make_setting(p_("Settings", "Remember preferred audio playback speed"), :bool, "Interface", "RememberPlaybackSpeed")
             make_setting(p_("Settings", "Bring Elten window to foreground on incoming calls"), :bool, "Interface", "ShowWindowOnIncomingCall")
             make_setting(p_("Settings", "Keyboard scheme"), [p_("Settings", "Default"), p_("Settings", "Windows"), p_("Settings", "macOS")], "Interface", "KeyboardScheme", ["default", "windows", "macos"])
             make_setting(p_("Settings", "Use macOS-style character navigation in text fields"), [p_("Settings", "System Default"), p_("Settings", "Disable"), p_("Settings", "Enable")], "Interface", "MacOSCharacterNavigation", ["default", "disabled", "enabled"])
