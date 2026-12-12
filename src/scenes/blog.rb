@@ -954,6 +954,7 @@ def context(menu)
          rescue EltenLink::Error => error
            alert(p_("Blog", "Could not delete the comment: %{error}") % { error: error.message })
          else
+         alert(p_("Blog", "Comment deleted."))
          main
          end
          }

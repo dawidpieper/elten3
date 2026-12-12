@@ -4882,7 +4882,7 @@ if post.edited && !post.locked
                   EltenLink::Forum.delete_post(elten_link, post_id: @posts[@form.index / POST_FIELDS].id)
                 end
               }
-                alert(p_("Forum", "Are you sure you want to delete this post?"))
+                alert(@posts.size == 1 ? p_("Forum", "This thread has been deleted.") : p_("Forum", "This post has been deleted."))
                 if @posts.size == 1
                   if @scene==nil
                   $scene = Scene_Forum.new(@thread, @param, @cat, @query)
