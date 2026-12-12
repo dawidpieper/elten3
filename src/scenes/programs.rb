@@ -903,7 +903,19 @@ class Scene_Programs
      def install_from_file
        file=get_file(p_("Programs", "Select program package"), path: EltenPath.with_separator(Dirs.documents), save: false, extensions: [".eltsetup"])
        return if file==nil || file==""
-       if File.extname(file).downcase!=".eltsetup"
+       install_setup_file(file)
+     end
+
+     def self.setup_filename?(name)
+       File.extname(name).downcase==".eltsetup"
+     end
+
+     def self.setup_file?(file)
+       setup_filename?(file) && File.file?(file)
+     end
+
+     def install_setup_file(file, package_name: nil)
+       unless Scene_Programs.setup_file?(file)
          alert(p_("Programs", "The selected file is not an Elten program package."))
          return
        end
@@ -914,7 +926,7 @@ class Scene_Programs
          show_program_install_error(e)
          return
        end
-       confirm(install_details(info[:manifest], format_size(info[:size]), File.basename(file))) {
+       confirm(install_details(info[:manifest], format_size(info[:size]), package_name || File.basename(file))) {
          install_package_file(file, info)
        }
      end
