@@ -3874,6 +3874,7 @@ class Scene_Forum_Thread
 
   POST_FIELDS = 4
 
+  THREAD_PLAYBACK_MODES = %w[dates quotes both neither].freeze
   FORUM_SIGNATURE_MODE_KEY = "ForumSignatureMode"
   FORUM_LIKE_COUNT_SOUND_KEY = "ForumLikeCountSound"
   REPORT_SUGGESTION_RANGE_LIMIT = 4_096
@@ -4367,6 +4368,41 @@ loop do
     mode
   end
 
+  def thread_playback_mode
+    mode = LocalConfig["ForumThreadPlaybackContent", "", type: :string]
+    return mode if THREAD_PLAYBACK_MODES.include?(mode)
+
+    @type == 0 && speech_indexes_supported? ? "both" : "quotes"
+  end
+
+  def thread_playback_text(post, mode)
+    text = post.post
+    text = without_forum_quotes(text) if mode == "dates" || mode == "neither"
+    text = "#{text}\r\n#{post.date}" if mode == "dates" || mode == "both"
+    text
+  end
+
+  def without_forum_quotes(text)
+    return text unless text.include?("-- (")
+
+    result = +""
+    quoted = +""
+    depth = 0
+    text.each_line do |line|
+      if line.match?(/\A-- \([^\r\n]+\):\r?$/)
+        depth += 1
+      elsif depth.positive? && line.chomp == "--"
+        depth -= 1
+        if depth.zero?
+          quoted.clear
+          next
+        end
+      end
+      (depth.zero? ? result : quoted) << line
+    end
+    result << quoted
+  end
+
   def forum_signature_mode_labels
     [
       p_("Forum", "None"),
@@ -4674,13 +4710,14 @@ if post.edited && !post.locked
       if @type!=2
       menu.option(p_("Forum", "Listen to the thread")) {
         separator = LocalConfig["ForumThreadPostSeparator", @type != 0, type: :bool]
+        mode = thread_playback_mode
         if @type == 0 && speech_indexes_supported?
           parts = []
           @posts.drop(@form.index / POST_FIELDS).each do |post|
             if separator && !parts.empty?
               parts << EltenAPI::SpeechCommands::SoundCommand.new("signal", immediate: false)
             end
-            parts << "#{post.author}\r\n#{post.post}\r\n#{post.date}\r\n\r\n"
+            parts << "#{post.author}\r\n#{thread_playback_text(post, mode)}\r\n\r\n"
           end
           speak(EltenAPI::SpeechSequence.new(parts), limit: 0)
         else
@@ -4695,7 +4732,7 @@ if post.edited && !post.locked
               parts << EltenAPI::SpeechCommands::SoundCommand.new("signal") if separator && started
               started = true
               pst = @posts[cur]
-              parts << "#{(cur + 1).to_s}: " + pst.author + ":\r\n" + pst.post
+              parts << "#{cur + 1}: #{pst.author}:\r\n#{thread_playback_text(pst, mode)}"
               speak(EltenAPI::SpeechSequence.new(parts), limit: 0)
             end
             if (key_pressed?(:key_right) and !key_held?(0x10))
@@ -4776,6 +4813,12 @@ if post.edited && !post.locked
       end
     end
     if @type != 2
+      menu.option(p_("Forum", "Dates and quotes during thread playback")) do
+        options = [p_("Forum", "Dates only"), p_("Forum", "Quotes only"), p_("Forum", "Dates and quotes"), p_("Forum", "Neither")]
+        choice = selector(options, header: p_("Forum", "Dates and quotes during thread playback"),
+          start_index: THREAD_PLAYBACK_MODES.index(thread_playback_mode), cancel_index: -1)
+        LocalConfig["ForumThreadPlaybackContent"] = THREAD_PLAYBACK_MODES[choice] if choice && choice >= 0
+      end
       menu.option(p_("Forum", "Sound between posts during thread playback")) do
         enabled = LocalConfig["ForumThreadPostSeparator", @type != 0, type: :bool]
         choice = selector([_("No"), _("Yes")], header: p_("Forum", "Sound between posts during thread playback"),
