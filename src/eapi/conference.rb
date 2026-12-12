@@ -288,6 +288,7 @@ def self.tick
     close
     return
   end
+  @@core.update_group_ringback(@@channel.call_id)
   signature=configuration_signature
   if @@configuration_signature==nil
     @@configuration_signature=signature

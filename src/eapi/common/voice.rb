@@ -45,6 +45,7 @@ module EltenAPI
             alert(p_("Conference", "You cannot join this group call.")) if current_session.call
             return false
           end
+          core.start_group_ringback(generation) if call_id.nil?
         end
       ensure
         GROUP_CALL_JOIN_LOCK.unlock
