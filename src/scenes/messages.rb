@@ -445,6 +445,7 @@ menu.option(p_("Messages", "Show flagged messages"), nil, "g") {
 load_messages("","","flagged")
 @cat=2
 }
+Scene_Notifications.section_mute_option(menu, :messages)
 menu.option(_("Refresh"), nil, "r") {
 load_users
 }
