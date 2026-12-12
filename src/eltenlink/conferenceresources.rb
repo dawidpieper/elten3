@@ -14,13 +14,13 @@ module EltenLink
         end
       end
 
-      def add(client, name, data)
+      def add(client, name, data, cancellation_token: nil)
         client.api_binary_data(
           "POST",
           "/api/v1/conference-resources",
           data,
           { "Content-Type" => "application/octet-stream" },
-          { "name" => name }
+          { "name" => name }, cancellation_token: cancellation_token, report_http_errors: true
         )
         true
       end
