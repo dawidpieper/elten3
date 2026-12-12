@@ -532,6 +532,12 @@ class Scene_Forum
     name_parts.size==1 ? name_parts[0] : EltenAPI::SpeechSequence.new(name_parts)
   end
 
+  def moderated_offer_group(thread)
+    return unless thread.offered.positive?
+
+    @groups.find { |group| group.id == thread.offered && group.role == 2 }
+  end
+
   def thread_row_title(thread, list_id=@forum)
     name_parts = [thread.name+""]
     name_parts << forum_closed_command if thread.closed
@@ -542,6 +548,10 @@ class Scene_Forum
     end
     if list_id == -1 or list_id == -3 or list_id == -6 or list_id == -7 or list_id == -10 or list_id == -12
       name_parts << " (#{thread.forum.fullname}, #{thread.forum.group.name})"
+    end
+    if list_id != -12 && (destination = moderated_offer_group(thread))
+      name_parts << EltenAPI::SpeechCommands::SoundCommand.new("notification_forumthreadoffer")
+      name_parts << " " + (p_("Forum", "Offered to %{group}") % { group: destination.name })
     end
     name_parts.size==1 ? name_parts[0] : EltenAPI::SpeechSequence.new(name_parts)
   end
@@ -3247,6 +3257,7 @@ break
           alert(p_("Forum", "The offer has been created"))
           Scene_Forum.invalidate_structure!
           @sthreads[@thrsel.index].offered=dest.id
+          refresh_thread_row
           end
         end
         @thrsel.focus
@@ -3259,6 +3270,7 @@ break
           alert(p_("Forum", "The offer has been withdrawn."))
           Scene_Forum.invalidate_structure!
           @sthreads[@thrsel.index].offered=0
+          refresh_thread_row
           end
         @thrsel.focus
         }
@@ -3268,16 +3280,8 @@ break
         }
         }
       end
-      if @sthreads[@thrsel.index].offered>0
-        gr=nil
-        suc=false
-        for g in @groups
-          if g.id==@sthreads[@thrsel.index].offered and g.role==2
-          suc=true
-          gr=g
-          end
-        end
-        if suc
+      gr = moderated_offer_group(@sthreads[@thrsel.index])
+      if gr
           menu.submenu(p_("Forum", "Thread transfer offer to group %{groupname}")%{:groupname=>gr.name}) {|m|
           m.option(p_("Forum", "Accept this offer"), nil, "A") {
             forums=[]
@@ -3295,12 +3299,12 @@ if forum_attempt(nil) {
   @sthreads[@thrsel.index].offered=0
   @sthreads[@thrsel.index].forum=dest
   alert(p_("Forum", "Offer accepted"))
+  @sthreads.delete_at(@thrsel.index)
+  @thrsel.rows.delete_at(@thrsel.index)
+  @thrsel.reload
   end
                 end
               end
-              @sthreads.delete_at(@thrsel.index)
-              @thrsel.rows.delete_at(@thrsel.index)
-              @thrsel.reload
               @thrsel.focus
           }
           m.option(p_("Forum", "Refuse this offer"), nil, "R") {
@@ -3314,13 +3318,14 @@ if forum_attempt(nil) {
               @sthreads.delete_at(@thrsel.index)
               @thrsel.rows.delete_at(@thrsel.index)
               @thrsel.reload
+            else
+              refresh_thread_row
             end
           end
           @thrsel.focus
           }
           }
-          end
-        end
+      end
     end
     menu.option(_("Refresh"), nil, "r") {
       next unless getcache
