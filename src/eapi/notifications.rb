@@ -1066,7 +1066,14 @@ module EltenAPI
           next unless remember_notification(id)
           if notification["cat"] == "messagegroupcall"
             title = NotificationGroups.group_call_title(notification["payload"])
-            notification = notification.merge("alert" => title) if title
+            if title
+              payload = notification["payload"]
+              call = payload.slice("groupid", "call_id", "caller").merge(
+                "session" => @session_key, "ringtone" => ringtone_for(payload["caller"]),
+                "deadline" => now + ConferenceCalls::Connection::INVITATION_TIMEOUT
+              )
+              notification = notification.merge("alert" => title, "group_call" => call)
+            end
           elsif notification["cat"] == "noteshare"
             title = NotificationGroups.note_share_title(notification["payload"])
             notification = notification.merge("alert" => title) if title
@@ -1091,13 +1098,15 @@ module EltenAPI
           enqueue_event("func" => "notif", "sound" => "new", "batch_sounds" => batch_sounds)
         else
           visible.each do |notification|
-            enqueue_event(
+            event = {
               "func" => "notif",
               "alert" => notification["alert"],
               "sound" => notification["sound"],
               "batch_sounds" => batch_sounds,
               "id" => notification["id"]
-            )
+            }
+            event["group_call"] = notification["group_call"] if notification["cat"] == "messagegroupcall"
+            enqueue_event(event)
           end
         end
         invisible.each do |notification|
