@@ -819,7 +819,6 @@ end
       grpselt[2] = [nil] if fmt==0
       grpselt[@grpheadindex + @sgroups.size + 3] = [nil] if groupsinvitedcnt == 0
       grpselt[@grpheadindex + @sgroups.size + 4] = [nil] if groupsmoderatedcnt == 0
-      grpselt[@grpheadindex + @sgroups.size + 9] = [nil] if !holds_premiumpackage("courier")
       grpselt[@grpheadindex + @sgroups.size + 10] = [nil] if ofs==0
       grpselh = [nil, p_("Forum", "Forums"), p_("Forum", "Threads"), p_("Forum", "posts"), p_("Forum", "Unread")]
       @grpindex[0] = @grpheadindex + @sgroups.size + (ll == 9 ? 10 : ll - 1) if ll > 0
@@ -1189,11 +1188,12 @@ return result
           end
         end
       end
-      if holds_premiumpackage("courier")
+      if Session.logged?
         pinned=LocalConfig["ForumGroupsPinned", [], type: :array_of_numerics]
           s=p_("Forum", "Pin this group")
           s=p_("Forum", "Unpin this group") if pinned.include?(g.id)
           menu.option(s, nil, "p") {
+          next unless pinned.include?(g.id) || requires_premiumpackage("courier")
           if pinned.include?(g.id)
             pinned.delete(g.id)
           else
@@ -2792,6 +2792,10 @@ break
   end
 
   def threadsmain(id, announce_header: true, refresh_failed: false)
+    if id == -11 && !requires_premiumpackage("courier")
+      $scene = @return_scene || Scene_Main.new if @thrsel == nil && @grpsel == nil && @frmsel == nil
+      return
+    end
     # Fetch remote lists before changing the current list or its selection.
     if [-7, -11].include?(id)
       mentions = forum_fetch(nil) { EltenLink::Forum.list_mentions(elten_link, all: id == -11) }
@@ -6659,8 +6663,8 @@ make_setting(p_("Forum", "Prevent globally banned users from posting in this gro
   if @values.key?("members_can_invite") && @group.founder == Session.name
     make_setting(p_("Forum", "Allow members to invite other users to the group"), :bool, "members_can_invite")
   end
-if holds_premiumpackage("scribe")
   make_setting(p_("Forum", "Change group blog"), :custom, Proc.new{
+next unless requires_premiumpackage("scribe")
 blogids=[]
 blognames=[]
 b=EltenLink::Blog.managed(elten_link)
@@ -6677,9 +6681,10 @@ setcurrentconfig("blog", blogids[ls-1])
 end
 end
   })
-  end
 if holds_premiumpackage("audiophile")
   make_setting(p_("Forum", "Create group channel in conferences"), :bool, "conference_channel")
+else
+  make_setting(p_("Forum", "Create group channel in conferences"), :custom, Proc.new{requires_premiumpackage("audiophile")})
   end
   on_load {
 if currentconfig("recommended").to_i==0
