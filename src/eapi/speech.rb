@@ -584,6 +584,11 @@ class SpeechSequence
     @lastindex >= @indexes.size
   end
 
+  # Whether reaching the index runs any command. Outputs without native indexes use it to join texts.
+  def commands_at?(index)
+    !(@indexed_commands[index] || []).empty?
+  end
+
   def execute(index, pos=nil)
     target = [index.to_i, @indexes.size].min
     return if @running || target <= @lastindex
