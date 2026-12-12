@@ -381,6 +381,10 @@ end
 def context(menu, submenu=false)
     filepr=Proc.new {|menu|
     @filemenus.each{|f| f.call(menu)}
+    file = selected
+    if Scene_Programs.setup_file?(file)
+      menu.option(p_("Programs", "Install")) { Scene_Programs.new.install_setup_file(file) }
+    end
     menu.option(p_("EAPI_Form", "Rename")) {
     rename
     }
