@@ -341,9 +341,9 @@ module EltenLink
         true
       end
 
-      def send_text(client, to:, subject:, text:, attachments: [], polls: [], admin: false)
+      def send_text(client, to:, subject:, text:, attachments: [], polls: [], admin: false, &upload)
         params = { "to" => to, "subject" => subject }
-        attach_payload(client, params, {}, attachments, polls) do |payload|
+        attach_payload(client, params, {}, attachments, polls, upload) do |payload|
           payload["text"] = text.to_s
           send_raw(client, params.merge(payload), admin: admin)
         end
@@ -373,9 +373,9 @@ module EltenLink
         )
       end
 
-      def send_audio(client, to:, subject:, data:, attachments: [], polls: [])
+      def send_audio(client, to:, subject:, data:, attachments: [], polls: [], &upload)
         params = { "to" => to, "subject" => subject, "audio" => 1, "datasize" => data.bytesize }
-        attach_payload(client, params, {}, attachments, polls) do |_payload|
+        attach_payload(client, params, {}, attachments, polls, upload) do |_payload|
           client.api_binary_data(
             "POST",
             "/api/v1/messages",
@@ -475,9 +475,9 @@ module EltenLink
         end
       end
 
-      def attach_payload(client, params, post, attachments, polls)
+      def attach_payload(client, params, post, attachments, polls, upload)
         if attachments != nil && attachments.size > 0
-          ids = attachments.map { |file| Attachments.send_file(client, file) }
+          ids = attachments.map { |file| upload ? upload.call(file) : Attachments.send_file(client, file) }
           post["attachments"] = ids.join(",") if ids.size > 0
         end
         params["polls"] = polls.map { |id| id.to_s }.join(",") if polls != nil && polls.size > 0

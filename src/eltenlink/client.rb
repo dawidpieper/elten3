@@ -156,8 +156,8 @@ module EltenLink
       response.to_s.b
     end
 
-    def api_binary_payload(method, path, body, headers = {}, params = nil, timeout: DEFAULT_TIMEOUT, cancellation_token: nil)
-      response = api_binary_response(method, path, body, headers, params, timeout: timeout, cancellation_token: cancellation_token)
+    def api_binary_payload(method, path, body, headers = {}, params = nil, **options)
+      response = api_binary_response(method, path, body, headers, params, **options)
       return nil if response.nil?
 
       JSON.parse(response.to_s)
@@ -167,7 +167,7 @@ module EltenLink
       nil
     end
 
-    def api_binary_response(method, path, body, headers = {}, params = nil, timeout: DEFAULT_TIMEOUT, cancellation_token: nil)
+    def api_binary_response(method, path, body, headers = {}, params = nil, timeout: DEFAULT_TIMEOUT, cancellation_token: nil, timeout_on_inactivity: false)
       raise_if_cancelled!(cancellation_token)
       params = params.is_a?(Hash) ? params.dup : {}
       self.class.session_auth_params.each { |key, value| params[key] = value if params[key] == nil }
@@ -179,7 +179,14 @@ module EltenLink
       state_mutex = Mutex.new
       @last_error = nil
       request_body = body.respond_to?(:read) ? body : body.to_s.b
-      e_read_url(self.class.absolute_api_url(request_path), method.to_s.upcase, request_body, headers, nil, cancellation_token: cancellation_token) do |resp, _data|
+      last_activity = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      if timeout_on_inactivity
+        cancellation_token ||= EltenAPI::Tasks::CancellationToken.new
+        transfer = { upload_progress: lambda do
+          state_mutex.synchronize { last_activity = Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+        end }
+      end
+      e_read_url(self.class.absolute_api_url(request_path), method.to_s.upcase, request_body, headers, transfer, cancellation_token: cancellation_token) do |resp, _data|
         state_mutex.synchronize do
           next unless accept_response
 
@@ -189,17 +196,18 @@ module EltenLink
         end
       end
 
-      started = Time.now.to_f
       while state_mutex.synchronize { done == false }
         raise_if_cancelled!(cancellation_token)
         wait_for_response_iteration
-        if timeout != nil && Time.now.to_f - started > timeout.to_f
-          state_mutex.synchronize do
-            unless done
-              accept_response = false
-              @last_error = Error.timeout(module_name: safe_request_path)
-            end
-          end
+        next if timeout == nil
+
+        timeout_error = state_mutex.synchronize do
+          next if done || Process.clock_gettime(Process::CLOCK_MONOTONIC) - last_activity <= timeout.to_f
+          accept_response = false
+          @last_error = Error.timeout(module_name: safe_request_path)
+        end
+        if timeout_error
+          cancellation_token.cancel(timeout_error) if timeout_on_inactivity
           break
         end
       end
@@ -210,8 +218,8 @@ module EltenLink
       state_mutex.synchronize { accept_response = false } if state_mutex
     end
 
-    def api_binary_data(method, path, body, headers = {}, params = nil, timeout: DEFAULT_TIMEOUT, cancellation_token: nil)
-      payload = api_binary_payload(method, path, body, headers, params, timeout: timeout, cancellation_token: cancellation_token)
+    def api_binary_data(method, path, body, headers = {}, params = nil, **options)
+      payload = api_binary_payload(method, path, body, headers, params, **options)
       response_data(payload, path)
     end
 

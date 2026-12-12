@@ -1502,7 +1502,7 @@ def audiolimit
                     sent = !separate_recipients.nil?
             if !sent && (@form.fields[3]==nil || @form.fields[3].empty?)
               begin
-                EltenLink::Messages.send_text(elten_link, to: receiver, subject: subject, text: text, attachments: @attachments, polls: @polls, admin: @form.index == 8)
+                EltenLink::Messages.send_text(elten_link, to: receiver, subject: subject, text: text, attachments: @attachments, polls: @polls, admin: @form.index == 8, &method(:send_attachment))
                 sent=true
               rescue EltenLink::Error => e
                 alert(message_send_error(e))
@@ -1515,12 +1515,12 @@ def audiolimit
                     return $scene=Scene_Main.new
                   end
                   begin
-                    EltenLink::Messages.send_audio(elten_link, to: receiver, subject: subject, data: fl, attachments: @attachments, polls: @polls)
+                    EltenLink::Messages.send_audio(elten_link, to: receiver, subject: subject, data: fl, attachments: @attachments, polls: @polls, &method(:send_attachment))
                     sent=true
                   rescue EltenLink::Error => e
                     alert(message_send_error(e))
                   end
-f.delete_audio(true)
+f.delete_audio(true) if sent
 waiting_end
 end
          if sent
@@ -1614,9 +1614,9 @@ def audiolimit
     recipients.each_with_index do |recipient, index|
       begin
         if audio
-          EltenLink::Messages.send_audio(elten_link, to: recipient, subject: subject, data: audio, attachments: @attachments, polls: @polls)
+          EltenLink::Messages.send_audio(elten_link, to: recipient, subject: subject, data: audio, attachments: @attachments, polls: @polls, &method(:send_attachment))
         else
-          EltenLink::Messages.send_text(elten_link, to: recipient, subject: subject, text: text, attachments: @attachments, polls: @polls)
+          EltenLink::Messages.send_text(elten_link, to: recipient, subject: subject, text: text, attachments: @attachments, polls: @polls, &method(:send_attachment))
         end
       rescue EltenLink::Error, SystemCallError => error
         Log.warning("Could not confirm a separate message: #{error.message}")

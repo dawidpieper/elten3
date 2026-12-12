@@ -21,11 +21,23 @@ module EltenAPI
     end
 
     def send_attachment(file)
-      EltenLink::Attachments.send_file(elten_link, file)
+      client = elten_link
+      Tasks.run(title: p_("EAPI_Common", "Uploading attachment. Press Escape to cancel.")) do |_progress, token|
+        EltenLink::Attachments.send_file(client, file, cancellation_token: token)
+      end
+    rescue Tasks::Cancelled
+      raise EltenLink::Error.new(p_("EAPI_Common", "Attachment upload cancelled."), code: "attachment_upload_cancelled")
     rescue EltenLink::Error => e
       Log.warning("Attachment upload failed: #{e.message}")
-      alert(_("Error"))
-      nil
+      message = case e.code
+                when "timeout"
+                  p_("EAPI_Common", "Could not upload the attachment: connection timed out.")
+                when "network_error"
+                  p_("EAPI_Common", "Could not upload the attachment: network error.")
+                else
+                  p_("EAPI_Common", "Could not upload the attachment.")
+                end
+      raise EltenLink::Error.new(message, code: "attachment_upload_failed")
     end
 
     def process_attachment(at)
