@@ -3239,16 +3239,7 @@ break
         }
         if @sthreads[@thrsel.index].offered==0
         m.option(p_("Forum", "Offer this thread to another group"), nil, "o") {
-        dest = select_thread_offer_group([@sthreads[@thrsel.index]])
-        if dest
-        if forum_attempt(nil) {
-          EltenLink::Forum.offer_thread(elten_link, thread_id: @sthreads[@thrsel.index].id, group_id: dest.id)
-        }
-          alert(p_("Forum", "The offer has been created"))
-          Scene_Forum.invalidate_structure!
-          @sthreads[@thrsel.index].offered=dest.id
-          end
-        end
+        offer_forum_threads([@sthreads[@thrsel.index]])
         @thrsel.focus
         }
       else
@@ -3279,6 +3270,10 @@ break
         end
         if suc
           menu.submenu(p_("Forum", "Thread transfer offer to group %{groupname}")%{:groupname=>gr.name}) {|m|
+          explanation = @sthreads[@thrsel.index].offer_reason.to_s
+          unless explanation.empty?
+            m.option(p_("Forum", "Reason for offering this thread")) { display_text(explanation, header: p_("Forum", "Reason for offering this thread")) }
+          end
           m.option(p_("Forum", "Accept this offer"), nil, "A") {
             forums=[]
             for f in @forums
@@ -3328,6 +3323,60 @@ if forum_attempt(nil) {
       usequery if @forum == -3
       threadsmain(@forum)
     }
+  end
+
+  def offer_forum_threads(threads)
+    return false if threads.empty?
+    destination = select_thread_offer_group(threads)
+    return false unless destination
+
+    group_button = Button.new(p_("Forum", "Destination group: %{group}") % { group: destination.name })
+    reason = EditBox.new(p_("Forum", "Reason (optional)"), type: EditBox::Flags::MultiLine, quiet: true)
+    send_button = Button.new(p_("Forum", "Offer threads"))
+    cancel = Button.new(_("Cancel"))
+    form = Form.new([group_button, reason, send_button, cancel], quiet: true)
+    form.accept_button = send_button
+    form.cancel_button = cancel
+    sent = false
+    group_button.on(:press) do
+      selected = select_thread_offer_group(threads)
+      if selected
+        destination = selected
+        group_button.label = p_("Forum", "Destination group: %{group}") % { group: destination.name }
+      end
+    end
+    cancel.on(:press) { form.resume }
+    send_button.on(:press) do
+      explanation = reason.text.strip
+      begin
+        EltenAPI::Tasks.run(title: p_("Forum", "Offering threads")) do
+          client = EltenLink::Client.new
+          if threads.size == 1
+            EltenLink::Forum.offer_thread(client, thread_id: threads.first.id, group_id: destination.id, reason: explanation)
+          else
+            EltenLink::Forum.offer_threads(client, thread_ids: threads.map(&:id), group_id: destination.id, reason: explanation)
+          end
+        end
+        threads.each do |thread|
+          thread.offered = destination.id
+          thread.offer_reason = explanation
+        end
+        Scene_Forum.invalidate_structure!
+        alert(p_("Forum", "The offer has been created"))
+        sent = true
+        form.resume
+      rescue EltenAPI::Tasks::Cancelled
+      rescue EltenLink::Error => error
+        Log.warning("Thread offer failed: #{error.message}")
+        if !explanation.empty? && [404, 405, 501].include?(error.status.to_i)
+          alert(p_("Forum", "The server does not support offering threads with a reason yet."))
+        else
+          alert(_("Error"))
+        end
+      end
+    end
+    form.wait
+    sent
   end
 
   def select_thread_offer_group(threads)
@@ -3458,16 +3507,9 @@ when :move
               form.resume
               end
 when :offer
-          dest = select_thread_offer_group(threads)
-        if dest
-        if forum_attempt(nil) {
-          thread_ids = threads.select { |thread| thread.offered == 0 }.map(&:id)
-          EltenLink::Forum.offer_threads(elten_link, thread_ids: thread_ids, group_id: dest.id) unless thread_ids.empty?
-        }
-                alert(p_("Forum", "The offer has been created"))
-                ret=true
-                form.resume
-                end
+        if offer_forum_threads(threads.select { |thread| thread.offered == 0 })
+          ret=true
+          form.resume
         end
       when :open, :close
         closed = action == :close
@@ -6374,7 +6416,7 @@ class Struct_Forum_Thread
   attr_accessor :pinned
   attr_accessor :closed
 attr_accessor :marked
-attr_accessor :offered
+attr_accessor :offered, :offer_reason
 
   def initialize(id = 0, name = "")
     @id = id
@@ -6390,6 +6432,7 @@ attr_accessor :offered
     @closed = false
     @marked=false
     @offered=0
+    @offer_reason=""
   end
 end
 

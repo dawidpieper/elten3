@@ -449,13 +449,20 @@ module EltenLink
         true
       end
 
-      def offer_thread(client, thread_id:, group_id:)
+      def offer_thread(client, thread_id:, group_id:, reason: nil)
+        return offer_threads(client, thread_ids: [thread_id], group_id: group_id, reason: reason) unless reason.to_s.strip.empty?
         client.api_data("PATCH", "/api/v1/forum/#{thread_id.to_i}", { "offered" => group_id })
         true
       end
 
-      def offer_threads(client, thread_ids:, group_id:)
-        client.api_data("PATCH", "/api/v1/forum/threads/offer", { "threads" => thread_ids, "group" => group_id })
+      def offer_threads(client, thread_ids:, group_id:, reason: nil)
+        reason = reason.to_s.strip
+        params = { "threads" => thread_ids, "group" => group_id }
+        if reason.empty?
+          client.api_data("PATCH", "/api/v1/forum/threads/offer", params)
+        else
+          client.api_data("POST", "/api/v1/forum/threads/offer", params.merge("reason" => reason))
+        end
         true
       end
 
@@ -1035,6 +1042,7 @@ module EltenLink
           thread.posts = row["posts"].to_i
           thread.readposts = row["readposts"].to_i
           thread.offered = row["offered"].to_i
+          thread.offer_reason = row["offer_reason"].to_s
           thread
         end
       end
