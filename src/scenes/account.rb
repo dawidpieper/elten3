@@ -298,6 +298,10 @@ def load_languages
 def load_privacy
   setting_category(p_("Account", "Privacy"))
   make_setting(p_("Account", "Hide my profile for strangers"), :bool, "publicprofile")
+  if currentconfig("card_show_birthday") != nil && currentconfig("card_show_age") != nil
+    make_setting(p_("Account", "Show my birthday (day and month) on my visiting card"), :bool, "card_show_birthday")
+    make_setting(p_("Account", "Show my age on my visiting card"), :bool, "card_show_age")
+  end
   make_setting(p_("Account", "Prevent banned users from sending me private messages"), :bool, "preventbanned")
   if currentconfig("messages_group_invitation_policy") != nil
     make_setting(p_("Account", "Allow these users to add me to group conversations"),
