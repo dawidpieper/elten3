@@ -83,6 +83,7 @@ src/eapi/conference.rb
 src/scenes/account.rb
 src/scenes/keyboardshortcuts.rb
 src/scenes/settings.rb
+src/scenes/quiet_hours.rb
 src/scenes/spellcheckdictionary.rb
 src/scenes/clock.rb
 src/scenes/programs.rb
@@ -209,6 +210,7 @@ src/eapi/network.rb
 src/eapi/keyboard.rb
 src/eapi/invisibleinterface.rb
 src/ui/time.rb
+src/ui/quiet_hours.rb
 src/ui/input.rb
 src/ui/calls.rb
 src/ui/loop.rb

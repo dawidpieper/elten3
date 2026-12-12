@@ -433,6 +433,7 @@ def make_window
         make_setting(p_("Settings", "Clock information"), [p_("Settings", "None"),p_("Settings", "Voice and sound"),p_("Settings", "Voice only"),p_("Settings", "Sound only")], "Clock", "SayTimeType", ["none", "voice_and_sound", "voice_only", "sound_only"])
         make_setting(p_("Settings", "announcement time"), [p_("Settings", "every hour"),p_("Settings", "every half hour"),p_("Settings", "every quarter of an hour")], "Clock", "SayTimePeriod", ["hourly", "half_hourly", "quarter_hourly"])
         make_setting(p_("Settings", "Alarms"), :custom, Proc.new{insert_scene(Scene_Clock.new)})
+        make_setting(p_("Settings", "Do not disturb schedule"), :custom, Proc.new { quiet_hours })
         on_load {
         @form.fields[1].on(:move) {
         if @form.fields[1].index==0
