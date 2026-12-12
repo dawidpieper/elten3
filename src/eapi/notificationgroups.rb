@@ -25,6 +25,7 @@ module NotificationGroups
     grouprole
     mtr
     app
+    new_programs
     program_updates
     update
   ].freeze
@@ -569,6 +570,9 @@ module NotificationGroups
     payload = {} unless payload.is_a?(Hash)
     cat = notification.cat.to_s
     case cat
+    when "new_programs"
+      uuid = payload["uuid"].to_s.downcase
+      [cat, uuid.empty? ? notification.id.to_i : uuid].join(":")
     when "message"
       if messages_grouped_by_subject?
         ["message", message_participant(payload), normalized_subject(payload)].join(":")
@@ -669,6 +673,8 @@ module NotificationGroups
       p_("Notifications", "Programs")
     when "program_updates"
       p_("Notifications", "Program updates")
+    when "new_programs"
+      p_("Notifications", "New programs")
     when "update"
       p_("Notifications", "Updates")
     else
@@ -732,6 +738,8 @@ module NotificationGroups
       monitor_title(payload, count: count, payloads: payloads)
     when "program_updates"
       program_updates_title(payload)
+    when "new_programs"
+      payload["name"].to_s
     when "update"
       update_title(payload)
     else
@@ -1108,6 +1116,11 @@ module NotificationGroups
       end
     when "groupinvitation"
       Proc.new { insert_scene(Scene_Forum.new(nil, nil, 4), true) }
+    when "new_programs"
+      uuid = payload["uuid"].to_s.strip
+      return nil if uuid.empty?
+
+      Proc.new { insert_scene(Scene_Programs.new(selected_program: uuid), true, return_to_main: true) }
     when "grouprole"
       Proc.new { insert_scene(Scene_Forum.new(nil, nil, 5), true, return_to_main: true) }
     when "app"

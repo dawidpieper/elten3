@@ -15,18 +15,25 @@ class Scene_Programs
   AutomaticUpdateDownload = Struct.new(:session, :program, :installed_snapshot, :directory, :file, :token, :thread, :succeeded)
   private_constant :AutomaticUpdateDownload
 
-  def initialize(initial_action=nil, close_after_updates: false)
+  def initialize(initial_action=nil, close_after_updates: false, selected_program: nil)
     @category=initial_action==:updates ? :updates : nil
+    @selected_program=selected_program&.downcase
+    @category=:recent if @selected_program!=nil
     @close_after_updates=close_after_updates
     @update_installed=false
     @author=nil
     @positions={}
+    @positions[[:recent, nil]]={key: @selected_program} if @selected_program!=nil
     @programs=[]
     @catalogue_available=false
   end
 
   def main
     refresh_programs
+    if @selected_program!=nil && !category_programs.any?{|program|program_uuid(program)==@selected_program}
+      alert(p_("Programs", "This program is no longer available in the current catalogue view.")) if @catalogue_available
+      @category=nil
+    end
     build_view(announce_header: true)
     loop do
       loop_update
