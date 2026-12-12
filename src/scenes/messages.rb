@@ -1316,7 +1316,7 @@ def audiolimit
          data = @draft.restore({ "recipient" => receiver, "subject" => subject, "text" => text }, editor: true)
          receiver, subject, text = data["recipient"].to_s, data["subject"].to_s, data["text"]
          @fields = []
-           @fields[0] = EditBox.new(p_("Messages", "Recipient"),type: 0,text: receiver,quiet: true)
+           @fields[0] = UsernamesEditBox.new(p_("Messages", "Recipient"),type: 0,text: receiver,quiet: true)
            @fields[0]=nil if receiver[0..0]=="["
            @fields[0]&.add_tip(p_("Messages", "Separate Elten usernames with commas or semicolons to send a private copy to each recipient."))
 @fields[1] = EditBox.new(p_("Messages", "Subject:"),type: 0,text: subject,quiet: true)
@@ -1427,12 +1427,6 @@ def audiolimit
          elsif @form.fields[4]!=nil && !notempt
                  @form.fields[4]=nil
                       @form.fields[8]=nil if Session.moderator > 0
-               end
-             if (key_pressed?(:key_up) or key_pressed?(:key_down)) and @form.index == 0
-               s = selectcontact
-               if s != nil && !s.empty?
-                 @form.fields[0].set_text(append_message_recipient(@form.fields[0].text, s))
-                 end
                end
                if @form.fields[3].is_a?(OpusRecordButton)
                  if @form.fields[3].empty?
@@ -1573,7 +1567,7 @@ def audiolimit
   end
 
   def resolve_separate_recipients(input)
-    recipients = input.split(/[,;]/).map { |part| part.strip.sub(/@elten\.me\z/i, "") }.reject(&:empty?).uniq(&:downcase)
+    recipients = parse_usernames(input)
     if recipients.empty? || recipients.any? { |name| name.start_with?("[") || name.include?("@") }
       alert(p_("Messages", "Enter Elten usernames to send separate private messages."))
       return
@@ -1588,12 +1582,6 @@ def audiolimit
     Log.warning("Could not verify separate message recipients: #{error.message}")
     alert(p_("Messages", "Elten could not verify the recipients. %{error}") % {error: error.message})
     nil
-  end
-
-  def append_message_recipient(input, user)
-    recipients = input.split(/[,;]/).map { |part| part.strip.sub(/@elten\.me\z/i, "") }.reject(&:empty?).uniq(&:downcase)
-    recipients << user unless recipients.any? { |recipient| recipient.casecmp?(user) }
-    recipients.join(", ")
   end
 
   def send_separate_messages(recipients, subject, text)
