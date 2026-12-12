@@ -414,12 +414,17 @@ module EltenAPI
         end
       end
 
-      def readurl(url, method="get", body="", headers={}, data=nil, redirects=0, cancellation_token: nil, &block)
+      def readurl(url, method="get", body="", headers={}, data=nil, redirects=0, cancellation_token: nil, report_http_errors: false, &block)
         Thread.new do
           Thread.current.report_on_exception = false
           begin
-            response = readurl_sync(url, method, body, headers, data, redirects, cancellation_token: cancellation_token)
-            safe_call(block, response[:body], data, response[:headers])
+            response = readurl_sync(url, method, body, headers, data, redirects,
+              cancellation_token: cancellation_token, accept_json_errors: report_http_errors)
+            if report_http_errors && response[:error_status]
+              safe_call(block, response[:body], data, response[:headers], response[:error_status])
+            else
+              safe_call(block, response[:body], data, response[:headers])
+            end
           rescue Exception => e
             log_error("readurl worker error: #{format_exception(e)}") unless cancelled?(data, cancellation_token)
             safe_call(block, :error, data, {})
@@ -1313,8 +1318,9 @@ module EltenAPI
         if status < 200 || status >= 300
           content_type = header_value(response[:headers], "Content-Type").to_s.downcase
           unless (accept_json_errors || header_value(request_headers, "X-Elten-Operation-ID")) && content_type.start_with?("application/json")
-            return { body: :error, headers: response[:headers] }
+            return { body: :error, headers: response[:headers], error_status: status }
           end
+          return { body: decode_body(response[:body], response[:headers]), headers: response[:headers], error_status: status }
         end
         { body: decode_body(response[:body], response[:headers]), headers: response[:headers] }
       end

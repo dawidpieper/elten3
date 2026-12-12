@@ -1090,11 +1090,36 @@ sel.focus
       return
     end
     name = File.basename(file, File.extname(file))
-    File.open(file, "rb") {|input| EltenLink::ConferenceResources.add(elten_link, name, input)}
+    client = elten_link
+    Tasks.run(title: p_("Conference", "Uploading sound. Press Escape to cancel."), show_after: 0) do |_progress, token|
+      File.open(file, "rb") { |input| EltenLink::ConferenceResources.add(client, name, input, cancellation_token: token) }
+    end
     name
-  rescue EltenLink::Error, SystemCallError => e
-    Log.warning("Conference resource upload failed: #{e.message}")
-    alert(_("Error"))
+  rescue Tasks::Cancelled
+    nil
+  rescue SystemCallError
+    alert(p_("Conference", "Could not read the selected sound file."))
+    nil
+  rescue EltenLink::Error => error
+    status = error.status.to_s.to_i
+    message = case status
+    when 401, 403
+      p_("Conference", "The server denied permission to upload this sound.")
+    when 413
+      p_("Conference", "This file is too large")
+    when 415
+      p_("Conference", "The server does not accept this sound format.")
+    when 400..599
+      p_("Conference", "The sound upload failed with HTTP error %{status}.") % { status: status }
+    else
+      case error.code
+      when "timeout" then p_("Conference", "The sound upload timed out.")
+      when "network_error" then p_("Conference", "A network error interrupted the sound upload.")
+      else p_("Conference", "The server could not confirm the sound upload.")
+      end
+    end
+    Log.warning("Conference resource upload failed: #{status.positive? ? "HTTP #{status}" : message}")
+    alert(message)
     nil
   end
   def save

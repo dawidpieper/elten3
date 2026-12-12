@@ -156,8 +156,8 @@ module EltenLink
       response.to_s.b
     end
 
-    def api_binary_payload(method, path, body, headers = {}, params = nil, timeout: DEFAULT_TIMEOUT, cancellation_token: nil)
-      response = api_binary_response(method, path, body, headers, params, timeout: timeout, cancellation_token: cancellation_token)
+    def api_binary_payload(method, path, body, headers = {}, params = nil, **options)
+      response = api_binary_response(method, path, body, headers, params, **options)
       return nil if response.nil?
 
       JSON.parse(response.to_s)
@@ -167,7 +167,7 @@ module EltenLink
       nil
     end
 
-    def api_binary_response(method, path, body, headers = {}, params = nil, timeout: DEFAULT_TIMEOUT, cancellation_token: nil)
+    def api_binary_response(method, path, body, headers = {}, params = nil, timeout: DEFAULT_TIMEOUT, cancellation_token: nil, report_http_errors: false)
       raise_if_cancelled!(cancellation_token)
       params = params.is_a?(Hash) ? params.dup : {}
       self.class.session_auth_params.each { |key, value| params[key] = value if params[key] == nil }
@@ -179,12 +179,18 @@ module EltenLink
       state_mutex = Mutex.new
       @last_error = nil
       request_body = body.respond_to?(:read) ? body : body.to_s.b
-      e_read_url(self.class.absolute_api_url(request_path), method.to_s.upcase, request_body, headers, nil, cancellation_token: cancellation_token) do |resp, _data|
+      e_read_url(self.class.absolute_api_url(request_path), method.to_s.upcase, request_body, headers, nil,
+        cancellation_token: cancellation_token, report_http_errors: report_http_errors) do |resp, _data, _headers, status|
         state_mutex.synchronize do
           next unless accept_response
 
-          response = resp == :error ? nil : resp
-          @last_error = Error.network(module_name: safe_request_path) if resp == :error || resp.nil?
+          if status
+            @last_error = binary_http_error(resp, status, safe_request_path)
+          elsif resp == :error || resp.nil?
+            @last_error = Error.network(module_name: safe_request_path)
+          else
+            response = resp
+          end
           done = true
         end
       end
@@ -210,8 +216,8 @@ module EltenLink
       state_mutex.synchronize { accept_response = false } if state_mutex
     end
 
-    def api_binary_data(method, path, body, headers = {}, params = nil, timeout: DEFAULT_TIMEOUT, cancellation_token: nil)
-      payload = api_binary_payload(method, path, body, headers, params, timeout: timeout, cancellation_token: cancellation_token)
+    def api_binary_data(method, path, body, headers = {}, params = nil, **options)
+      payload = api_binary_payload(method, path, body, headers, params, **options)
       response_data(payload, path)
     end
 
@@ -242,8 +248,9 @@ module EltenLink
       ::EltenAPI::HTTPClient.ejstream(path, params, data, cancellation_token: cancellation_token, &block)
     end
 
-    def e_read_url(url, method="get", body="", headers={}, data=nil, cancellation_token: nil, &block)
-      ::EltenAPI::HTTPClient.readurl(url, method, body, headers, data, cancellation_token: cancellation_token, &block)
+    def e_read_url(url, method="get", body="", headers={}, data=nil, cancellation_token: nil, report_http_errors: false, &block)
+      ::EltenAPI::HTTPClient.readurl(url, method, body, headers, data, cancellation_token: cancellation_token,
+        report_http_errors: report_http_errors, &block)
     end
 
     def e_download_file(source, destination, data=nil, cancellation_token: nil, &block)
@@ -421,6 +428,18 @@ module EltenLink
       cached_response.is_a?(String) ? cached_response : nil
     rescue JSON::ParserError, TypeError
       nil
+    end
+
+    def binary_http_error(body, status, path)
+      begin
+        payload = JSON.parse(body) if body.is_a?(String)
+      rescue JSON::ParserError
+        payload = nil
+      end
+      error = payload["error"] if payload.is_a?(Hash)
+      code = error["code"] if error.is_a?(Hash)
+      code = "http_error" unless code.is_a?(String) && code.match?(/\A[a-z][a-z0-9._-]{0,63}\z/)
+      Error.new("HTTP #{status} (#{path})", code: code, module_name: path, response: { "error" => { "status" => status } })
     end
 
     def api_error(payload, path)
