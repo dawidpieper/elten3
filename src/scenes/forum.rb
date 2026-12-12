@@ -1019,6 +1019,7 @@ end
       else
         context_groups(menu, type)
       end
+      Scene_Notifications.section_mute_option(menu, :forum) if type == 0
     end
     return [@sgroups, @grpheadindex]
   end
