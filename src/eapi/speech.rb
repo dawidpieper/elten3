@@ -210,14 +210,22 @@ def speak_sequence(seq, stop: true, pan: 50, limit: nil)
   speak(seq, stop: stop, pan: pan, limit: limit)
 end
 
-def play_speech_sequence(seq, pan, limit, untracked)
+def queue_speech_sequence(sequence, after: nil)
+  return if after && (!@@current_speechsequence.equal?(after) || @@notification_queue)
+
+  play_speech_sequence(sequence, 50, 0, false, enqueue: true)
+end
+
+def play_speech_sequence(seq, pan, limit, untracked, enqueue: false)
   seq=limit_speech_sequence(seq, limit)
   if $speech_wait && speech_output_nvda?
     $speech_wait = false
     speech_wait(defer: false)
   end
-  $speechid=seq.id if seq.respond_to?(:id)
   output=speech_output
+  return if enqueue && !output.sequence_completion_supported?
+
+  $speechid=seq.id if seq.respond_to?(:id)
   voice = SpeechOutput.configured_voice
   seq.reset
   seq.start(pan)
@@ -226,7 +234,7 @@ def play_speech_sequence(seq, pan, limit, untracked)
     @@current_speechsequence = @@sequence_output = nil
     return seq
   end
-  status = output.speak_sequence(seq)
+  status = enqueue ? output.queue_sequence(seq) : output.speak_sequence(seq)
   @@current_speechsequence = seq
   indexed = output.indexed_supported?
   @@sequence_output = indexed && seq.indexed? && status == 0 ? output : nil
