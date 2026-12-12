@@ -289,6 +289,10 @@ def self.tick
     return
   end
   signature=configuration_signature
+  failed = @@channel.objects.to_a.select { |object| @@core.take_object_playback_failure(object.id, object.resid) }
+  unless failed.empty?
+    notify(p_("Conference", "Could not play conference object audio for %{objects}.") % { objects: failed.map(&:name).join(", ") })
+  end
   if @@configuration_signature==nil
     @@configuration_signature=signature
     sync_core_settings
