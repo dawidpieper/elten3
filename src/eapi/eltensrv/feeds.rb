@@ -8,7 +8,10 @@ module EltenAPI
   module EltenSRV
     private
     def feed(message, response = 0, audio: nil, message_max_length: EltenLink::Feeds::DEFAULT_MESSAGE_MAX_LENGTH)
-      EltenLink::Feeds.publish(elten_link, message, response: response, audio: audio, message_max_length: message_max_length)
+      generation = Session.feed_generation
+      EltenLink::Feeds.publish(elten_link, message, response: response, audio: audio, message_max_length: message_max_length) do |subscriptions|
+        Session.apply_feed_subscriptions(subscriptions, generation: generation)
+      end
     end
 
     def feed_limits

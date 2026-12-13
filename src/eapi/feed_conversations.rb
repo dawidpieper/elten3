@@ -6,9 +6,12 @@
 
 
 module EltenAPI
-  # Notification preferences are local to the signed-in account on this installation.
   module FeedConversations
     def self.muted?(id, user: EltenAPI::Structs::Session.name)
+      EltenAPI::Structs::Session.feed_subscription(id)&.state == "unfollowed" || locally_muted?(id, user: user)
+    end
+
+    def self.locally_muted?(id, user: EltenAPI::Structs::Session.name)
       LocalConfig["MutedFeedConversations:#{user.to_s.downcase}", type: :array_of_numerics].include?(id)
     end
 
