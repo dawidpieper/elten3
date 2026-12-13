@@ -49,11 +49,10 @@ module EltenAPI
     end
 
     def attachment_action(info)
-      filename=attachment_filename(info.name)
-      extension=EltenPath.extname(filename).downcase
+      extension=EltenPath.extname(info.name).downcase
       actions=if AUDIO_ATTACHMENT_EXTENSIONS.include?(extension)
         [[:save, p_("EAPI_Common", "Save")], [:play, p_("EAPI_Common", "Play")]]
-      elsif Scene_Programs.setup_filename?(filename)
+      elsif File.extname(attachment_filename(info.name)).casecmp?(".eltsetup")
         [[:save, p_("EAPI_Common", "Save")], [:install, p_("Programs", "Install")]]
       elsif TEXT_ATTACHMENT_EXTENSIONS.include?(extension) && info.size!=nil && info.size<=TEXT_ATTACHMENT_VIEW_LIMIT
         [[:save, p_("EAPI_Common", "Save")], [:view, p_("EAPI_Common", "View")]]

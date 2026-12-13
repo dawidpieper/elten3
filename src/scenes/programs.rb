@@ -906,16 +906,8 @@ class Scene_Programs
        install_setup_file(file)
      end
 
-     def self.setup_filename?(name)
-       File.extname(name).downcase==".eltsetup"
-     end
-
-     def self.setup_file?(file)
-       setup_filename?(file) && File.file?(file)
-     end
-
      def install_setup_file(file, package_name: nil)
-       unless Scene_Programs.setup_file?(file)
+       if File.extname(file).downcase!=".eltsetup"
          alert(p_("Programs", "The selected file is not an Elten program package."))
          return
        end
