@@ -1121,7 +1121,7 @@ def deleteconversation(c)
     end
     group_message = selected && (@messages_user.start_with?("[") || selected.receiver.start_with?("["))
     if group_message
-      menu.option(p_("Messages", "Show who has read this message")) { show_read_receipts(selected.id) }
+      menu.option(p_("Messages", "Show who has read this message"), nil, "i") { show_read_receipts(selected.id) }
     end
     if @search_filters && selected
       recipient = selected.receiver == Session.name ? selected.sender : selected.receiver

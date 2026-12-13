@@ -561,7 +561,7 @@ SetSecurityDescriptorDacl.call(sd, 1, acl, 0)
             shift_pipe_write
             next
           end
-          break command unless action == "speak" || action == "stop"
+          break command unless action == "speak" || action == "speakspelling" || action == "stop"
           # Only a later stop followed by another command supersedes this one.
           later_stops = @queued_stops - (action == "stop" ? 1 : 0)
           break command if later_stops == 0 || (later_stops == 1 && @writes.last["ac"] == "stop")
@@ -1176,7 +1176,8 @@ end
         state = @controller_index
         state[:followed] = true if state && state[:pending]
         status = if spelling && modern
-          RPC.speak_ssml(spelling_ssml(text), symbol_level: 1000)
+          level = text.to_s.match?(/\A\p{L}\p{M}*\z/) ? 300 : 1000
+          RPC.speak_ssml(spelling_ssml(text), symbol_level: level)
         else
           RPC.speak(text)
         end

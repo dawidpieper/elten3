@@ -5,6 +5,7 @@
 # You should have received a copy of the GNU General Public License along with Elten. If not, see <https://www.gnu.org/licenses/>.
 
 require "fileutils"
+require "tmpdir"
 
 module EltenAPI
   module EltenSRV
@@ -54,6 +55,8 @@ module EltenAPI
         player(info.url)
       when :view
         view_text_attachment(info)
+      when :install
+        install_attachment(info)
       end
     end
 
@@ -61,6 +64,8 @@ module EltenAPI
       extension=EltenPath.extname(info.name).downcase
       actions=if AUDIO_ATTACHMENT_EXTENSIONS.include?(extension)
         [[:save, p_("EAPI_Common", "Save")], [:play, p_("EAPI_Common", "Play")]]
+      elsif File.extname(attachment_filename(info.name)).casecmp?(".eltsetup")
+        [[:save, p_("EAPI_Common", "Save")], [:install, p_("Programs", "Install")]]
       elsif TEXT_ATTACHMENT_EXTENSIONS.include?(extension) && info.size!=nil && info.size<=TEXT_ATTACHMENT_VIEW_LIMIT
         [[:save, p_("EAPI_Common", "Save")], [:view, p_("EAPI_Common", "View")]]
       else
@@ -68,6 +73,18 @@ module EltenAPI
       end
       index=selector(actions.map { |action| action[1] }+[_("Cancel")], header: info.name, start_index: 0, cancel_index: actions.size, flags: 1)
       actions[index]&.first
+    end
+
+    def install_attachment(info)
+      Dir.mktmpdir("elten-attachment-", Dirs.temp) do |directory|
+        file = EltenPath.join(directory, "package.eltsetup")
+        next unless download_attachment(info, file)
+        name = attachment_filename(info.name).gsub(/[[:cntrl:]]/, " ")
+        Scene_Programs.new.install_setup_file(file, package_name: name)
+      end
+    rescue SystemCallError, IOError => e
+      Log.warning("Temporary program package error: #{e.class}: #{e.message}")
+      alert(_("Error"))
     end
 
     def save_attachment(info)

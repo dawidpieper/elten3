@@ -1314,6 +1314,7 @@ module EltenAPI
         if status < 200 || status >= 300
           content_type = header_value(response[:headers], "Content-Type").to_s.downcase
           unless (accept_json_errors || header_value(request_headers, "X-Elten-Operation-ID")) && content_type.start_with?("application/json")
+            data["http_status"] = status if data.is_a?(Hash) && data.key?("http_status")
             return { body: :error, headers: response[:headers] }
           end
         end

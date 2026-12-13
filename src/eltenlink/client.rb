@@ -179,19 +179,20 @@ module EltenLink
       state_mutex = Mutex.new
       @last_error = nil
       request_body = body.respond_to?(:read) ? body : body.to_s.b
+      metadata = { "http_status" => nil }
       last_activity = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       if timeout_on_inactivity
         cancellation_token ||= EltenAPI::Tasks::CancellationToken.new
-        transfer = { upload_progress: lambda do
+        metadata[:upload_progress] = lambda do
           state_mutex.synchronize { last_activity = Process.clock_gettime(Process::CLOCK_MONOTONIC) }
-        end }
+        end
       end
-      e_read_url(self.class.absolute_api_url(request_path), method.to_s.upcase, request_body, headers, transfer, cancellation_token: cancellation_token) do |resp, _data|
+      e_read_url(self.class.absolute_api_url(request_path), method.to_s.upcase, request_body, headers, metadata, cancellation_token: cancellation_token) do |resp, _data|
         state_mutex.synchronize do
           next unless accept_response
 
           response = resp == :error ? nil : resp
-          @last_error = Error.network(module_name: safe_request_path) if resp == :error || resp.nil?
+          @last_error = Error.network(module_name: safe_request_path, status: metadata["http_status"]) if response.nil?
           done = true
         end
       end
