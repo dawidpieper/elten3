@@ -5,6 +5,10 @@
 # Run with Ruby 4 on Windows. The fake COM server exists only in this process.
 require_relative "../src/eapi/speechoutput"
 require_relative "../src/eapi/speech"
+require_relative "../src/eltenlink/__eltenlink"
+require_relative "../src/ui/form"
+require_relative "../src/ui/controls/form_field"
+require_relative "../src/ui/controls/edit_box"
 
 module Configuration
   def self.voice
@@ -31,7 +35,7 @@ end
 class FakeMeter
   attr_accessor :sound
 
-  def sound?
+  def sound?(starting: false)
     @sound
   end
 
@@ -40,7 +44,7 @@ class FakeMeter
 end
 
 class FakeJaws
-  attr_accessor :session, :meter
+  attr_accessor :session, :meter, :reject_script
   attr_reader :events, :resume
 
   def initialize(api)
@@ -49,15 +53,13 @@ class FakeJaws
     @api = api
     pointer = Fiddle::TYPE_VOIDP
     hresult = Fiddle::TYPE_LONG
-    @methods = Array.new(10)
+    @methods = Array.new(13)
     @methods[2] = callback(hresult, [pointer]) do
       record(:release)
       0
     end
     @methods[8] = callback(hresult, [pointer, pointer, Fiddle::TYPE_SHORT, pointer]) do |_self, bstr, flush, result|
-      address = bstr.to_i
-      bytes = Fiddle::Pointer.new(address - 4)[0, 4].unpack1("V")
-      text = Fiddle::Pointer.new(address)[0, bytes].force_encoding("UTF-16LE").encode("UTF-8")
+      text = read_bstr(bstr)
       record(:speak, text, flush)
       @resume.pop if text == "Slow"
       Fiddle::Pointer.new(result.to_i)[0, 2] = [-1].pack("s<")
@@ -65,6 +67,11 @@ class FakeJaws
     end
     @methods[9] = callback(hresult, [pointer]) do
       record(:stop)
+      0
+    end
+    @methods[12] = callback(hresult, [pointer, pointer, pointer]) do |_self, bstr, result|
+      record(:function, read_bstr(bstr))
+      Fiddle::Pointer.new(result.to_i)[0, 2] = [@reject_script ? 0 : -1].pack("s<")
       0
     end
     @vtable_bytes = @methods.map { |method| method ? method.to_i : 0 }.pack("J*")
@@ -89,11 +96,19 @@ class FakeJaws
       0
     end
     @api.define_singleton_method(:CoUninitialize) { fake.record(:uninitialize) }
-    @api.define_singleton_method(:meter) { fake.meter }
+    @api.define_singleton_method(:meter) do |jaws_pid|
+      assert_equal(fake.session.last, jaws_pid)
+      fake.meter
+    end
   end
 
   def address
     @object.to_i
+  end
+
+  def read_bstr(bstr)
+    bytes = Fiddle::Pointer.new(bstr.to_i - 4)[0, 4].unpack1("V")
+    Fiddle::Pointer.new(bstr.to_i)[0, bytes].force_encoding("UTF-16LE").encode("UTF-8")
   end
 
   def callback(result, arguments, &block)
@@ -125,10 +140,29 @@ begin
   fake.session = [100, 1]
   assert_equal("JAWS", JAWS.voices.first.voiceid)
   assert_equal(Sapi, SpeechOutput.current_output)
+  field = EltenAPI::Controls::EditBox.new
+  password = EltenAPI::Controls::EditBox.new(type: EltenAPI::Controls::EditBox::Flags::Password)
+  $activecontrols = [field]
+  assert_equal(0, JAWS.reading_gesture(0x28))
   Configuration.voice = "JAWS"
   assert_equal(JAWS, SpeechOutput.current_output)
   assert_equal(false, JAWS.indexed_supported?)
   assert_equal(nil, JAWS.speech_wait_status)
+
+  assert_equal(0, JAWS.reading_gesture(0x25))
+  assert_equal(1, JAWS.reading_gesture(0x28))
+  $activecontrols = [password]
+  assert_equal(nil, JAWS.take_reading_gesture)
+  [0x26, 0x28].each { |key| assert_equal(0, JAWS.reading_gesture(key)) }
+  $activecontrols = [field]
+  [0x26, 0x28].each do |key|
+    assert_equal(1, JAWS.reading_gesture(key))
+    assert_equal(key, JAWS.take_reading_gesture)
+    assert_equal(nil, JAWS.take_reading_gesture)
+  end
+  assert_equal(1, JAWS.reading_gesture(0x26))
+  $activecontrols = [EltenAPI::Controls::EditBox.new]
+  assert_equal(nil, JAWS.take_reading_gesture)
 
   assert_equal(0, JAWS.speak_text("Slow"))
   worker = expect.call(:initialize)
@@ -165,9 +199,12 @@ begin
   expect.call(:speak, "Slow", -1)
   JAWS.speak_text("Discard before stop", interrupt: false)
   JAWS.stop
+  fake.reject_script = true
   JAWS.speak_text("After stop", interrupt: false)
   fake.resume << true
+  expect.call(:function, "StopSpeech()")
   expect.call(:stop)
+  fake.reject_script = false
   expect.call(:speak, "After stop", 0)
 
   JAWS.speak_text("Fail")
@@ -236,23 +273,75 @@ begin
   expect.call(:speak, "Joined without pause", -1)
   wait_for.call("the joined tail") { events == [:tail] }
 
+  events.clear
+  meter.sound = true
+  joined = EltenAPI::Speech::SpeechSequence.new("Read ", "this ", "together")
+  speech.send(:speak, joined)
+  expect.call(:speak, "Read this together", -1)
+  wait_for.call("the first joined index") { JAWS.index == [1, joined.id] }
+  sleep(0.1)
+  meter.sound = false
+  wait_for.call("the final joined index") { joined.finished? }
+  assert_equal([3, joined.id], JAWS.index)
+
+  meter.sound = true
+  speech.send(:speak, EltenAPI::Speech::SpeechSequence.new("First", middle, "Second", tail))
+  expect.call(:speak, "First", -1)
+  JAWS.speak_text("Queued", interrupt: false)
+  sleep(0.1)
+  assert_equal(true, fake.events.empty?)
+  meter.sound = false
+  expect.call(:speak, "Second", 0)
+  meter.sound = true
+  sleep(0.1)
+  meter.sound = false
+  expect.call(:speak, "Queued", 0)
+  wait_for.call("queued speech after the sequence") { events == [:middle, :tail] }
+
   meter.sound = true
   speech.send(:speak, EltenAPI::Speech::SpeechSequence.new("Stopped", middle, "Never"))
   expect.call(:speak, "Stopped", -1)
   JAWS.stop
-  expect.call(:stop)
+  expect.call(:function, "StopSpeech()")
   meter.sound = false
   sleep(0.6)
   assert_equal(true, fake.events.empty?)
   assert_equal([nil, nil], JAWS.index)
   assert_equal(false, JAWS.speech_wait_status)
 
+  events.clear
+  speech.send(:speak, EltenAPI::Speech::SpeechSequence.new("Slow", middle, "Never"))
+  expect.call(:speak, "Slow", -1)
+  JAWS.stop
+  fake.resume << true
+  expect.call(:function, "StopSpeech()")
+  speech.send(:update_speech_sequence)
+  assert_equal([nil, nil], JAWS.index)
+  assert_equal([], events)
+
+  meter.sound = true
+  speech.send(:speak, EltenAPI::Speech::SpeechSequence.new("Start", middle, "Continue ", tail, "reading"))
+  expect.call(:speak, "Start", -1)
+  sleep(0.1)
+  meter.sound = nil
+  expect.call(:speak, "Continue reading", 0)
+  speech.send(:update_speech_sequence)
+  assert_equal([], events)
+  assert_equal(false, JAWS.indexed_supported?)
+  assert_equal(nil, JAWS.speech_wait_status)
+  JAWS.speak_text("Recover")
+  expect.call(:speak, "Recover", -1)
+  meter.sound = true
+  wait_for.call("the audio session to return") { JAWS.indexed_supported? }
+  meter.sound = false
+  wait_for.call("the recovered speech to end") { JAWS.speech_wait_status == false }
+
   JAWS.deactivate
   expect.call(:release)
   expect.call(:uninitialize)
   assert_equal(worker, worker.join(7))
   assert_equal(true, fake.events.empty?)
-  puts "JAWS COM mock passed (speech, queue, interrupt, stop, fallback, cleanup, untracked and tracked indexes)."
+  puts "JAWS COM mock passed (reading gestures, speech, queue, interrupt, stop, fallback, cleanup, untracked and tracked indexes)."
 ensure
   fake.resume << true
   JAWS.deactivate

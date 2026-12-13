@@ -377,6 +377,7 @@ module EltenWindow
   WM_APP = 0x8000
   WM_DISPATCH_ACTIONS = WM_APP + 0x51
   WM_REQUEST_EXIT = WM_APP + 0x52
+  WM_JAWS_READING = WM_APP + 0x53
   RESTORE_HOTKEY_ID = 0x454C
   RESTORE_HOTKEY_MODIFIERS = 0x0001 | 0x0002 | 0x0004 | 0x4000
   VK_T = 0x54
@@ -587,6 +588,10 @@ module EltenWindow
       when WM_DISPATCH_ACTIONS
         service_window_requests(wparam)
         return 0
+      when WM_JAWS_READING
+        return 0 unless defined?(JAWS) && hwnd.to_i == @hwnd.to_i
+
+        return JAWS.reading_gesture(wparam)
       when WM_REQUEST_EXIT
         if DESTROY_WINDOW.call(hwnd) == 0
           Log.error("DestroyWindow failed: #{GET_LAST_ERROR.call}") if defined?(Log)

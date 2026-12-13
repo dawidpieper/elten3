@@ -415,6 +415,7 @@ module EltenAPI
          $key_update_serial=($key_update_serial||0)+1
          $keyboard_state_frame_serial = $input_frame_serial
          $keyboard_state_frame_thread = Thread.current
+         jaws_direction = JAWS.take_reading_gesture if defined?(JAWS)
       if !EltenWindow.keyboard_active?
         @@altdown=false
         @@altdowntime=0
@@ -447,6 +448,7 @@ module EltenAPI
         end
       end
 tokeys=[]
+tokeys.push(0x2D, jaws_direction) if jaws_direction
 if defined?(NVDA) && NVDA.check
   g=NVDA.getgestures
   for k in g
