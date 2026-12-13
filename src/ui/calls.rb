@@ -235,6 +235,7 @@ def dismiss_inactive_call(events)
 end
 
 def show_group_call_prompt(call, notification)
+  return false unless Configuration.incominggroupcalls == :ring
   return false if @@call || EltenAPI::UI.calls_muted?
 
   window = GroupCallWindow.new(call, notification)
