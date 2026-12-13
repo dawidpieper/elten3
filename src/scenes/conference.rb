@@ -1101,26 +1101,26 @@ sel.focus
     alert(p_("Conference", "Could not read the selected sound file."))
     nil
   rescue EltenLink::Error => error
-    status = error.status.to_s.to_i
-    message = case status
-    when 401, 403
-      p_("Conference", "The server denied permission to upload this sound.")
-    when 413
-      p_("Conference", "This file is too large")
-    when 415
-      p_("Conference", "The server does not accept this sound format.")
-    when 400..599
-      p_("Conference", "The sound upload failed with HTTP error %{status}.") % { status: status }
-    else
-      case error.code
-      when "timeout" then p_("Conference", "The sound upload timed out.")
-      when "network_error" then p_("Conference", "A network error interrupted the sound upload.")
-      else p_("Conference", "The server could not confirm the sound upload.")
-      end
-    end
-    Log.warning("Conference resource upload failed: #{status.positive? ? "HTTP #{status}" : message}")
-    alert(message)
+    status = Integer(error.status, exception: false)
+    reason = %w[network_error timeout invalid_json].include?(error.code) ? error.code : "api_error"
+    Log.warning("Conference resource upload failed: #{reason}, status=#{status || "unknown"}")
+    alert(conference_upload_error(error.code, status))
     nil
+  end
+
+  def conference_upload_error(code, status)
+    case status
+    when 401, 403 then return p_("Conference", "The server denied permission to upload this sound.")
+    when 413 then return p_("Conference", "This file is too large")
+    when 415 then return p_("Conference", "The server does not accept this sound format.")
+    when 400..599 then return p_("Conference", "The server rejected the sound upload.")
+    end
+
+    case code
+    when "timeout" then p_("Conference", "The sound upload timed out.")
+    when "network_error" then p_("Conference", "A network error interrupted the sound upload.")
+    else p_("Conference", "The server could not confirm the sound upload.")
+    end
   end
   def save
     return start_conference_recording(separate: false) unless Conference.saving?

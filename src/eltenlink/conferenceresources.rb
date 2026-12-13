@@ -20,7 +20,7 @@ module EltenLink
           "/api/v1/conference-resources",
           data,
           { "Content-Type" => "application/octet-stream" },
-          { "name" => name }, cancellation_token: cancellation_token, report_http_errors: true
+          { "name" => name }, cancellation_token: cancellation_token
         )
         true
       end
