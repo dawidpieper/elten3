@@ -1176,7 +1176,8 @@ end
         state = @controller_index
         state[:followed] = true if state && state[:pending]
         status = if spelling && modern
-          RPC.speak_ssml(spelling_ssml(text), symbol_level: 1000)
+          level = text.to_s.match?(/\A\p{L}\p{M}*\z/) ? 300 : 1000
+          RPC.speak_ssml(spelling_ssml(text), symbol_level: level)
         else
           RPC.speak(text)
         end
