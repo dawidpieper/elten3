@@ -328,15 +328,19 @@ module EltenAPI
         for key in 0..255
           action_pressed[key] = pressed[key] == true || repeated[key] == true
           if action_pressed[key] == true
-            if @last_pressed_tick[key].to_i == current_tick - 1
+            # Ticks advance only on frames with input, so a release in between
+            # is what separates a new press from a duplicate of the previous one.
+            if @last_pressed_tick[key].to_i == current_tick - 1 && @released_since_press[key] != true
               action_pressed[key] = false
               pressed[key] = false
               first_pressed[key] = false
               repeated[key] = false
             else
               @last_pressed_tick[key] = current_tick
+              @released_since_press[key] = false
             end
           end
+          @released_since_press[key] = true if released[key] == true
           held[key] = true if pressed_implies_held == true && action_pressed[key] == true
           frame_active = true if action_pressed[key] == true || repeat_pressed[key] == true || released[key] == true || first_pressed[key] == true || repeated[key] == true
         end
@@ -468,6 +472,7 @@ module EltenAPI
         @next_repeat = Array.new(256, 0.0)
         @continuous_repeat_at = Array.new(256, 0.0)
         @last_pressed_tick = Array.new(256, -1000)
+        @released_since_press = Array.new(256, false)
         @suppressed_until_release = Array.new(256, false)
         @suppressed_until_release_any = false
         @tick_serial = 0
@@ -484,6 +489,7 @@ module EltenAPI
         @next_repeat ||= Array.new(256, 0.0)
         @continuous_repeat_at ||= Array.new(256, 0.0)
         @last_pressed_tick ||= Array.new(256, -1000)
+        @released_since_press ||= Array.new(256, false)
         @suppressed_until_release ||= Array.new(256, false)
         @suppressed_until_release_any = false if @suppressed_until_release_any == nil
         @tick_serial ||= 0

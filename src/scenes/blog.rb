@@ -365,6 +365,7 @@ end
 focus_blog_list
 @sel.on(:move) {play_sound("file_audio", volume: 50, pitch: 50, pan: @sel.lpos) if @post[@sel.index]!=nil && (@post[@sel.index].audio || @post[@sel.index].audio_url.to_s!="")}
 @sel.trigger(:move)
+@sel.add_tip(p_("Blog", "Press Shift+Enter on Load more to load up to ten pages at once."))
 @sel.bind_context{|menu|context(menu)}
     browse_posts
   end
@@ -396,7 +397,7 @@ def update
     return return_to_blog_parent(parent)
   end
   if key_pressed?(:key_enter) or (key_pressed?(:key_right) and !key_held?(0x10))
-      bopen
+      bopen(key_held?(0x10) ? 10 : 1)
     end
   end
   def reload_post_pages
@@ -484,12 +485,17 @@ new_status=ListBox.item_status("listbox_itemnew", p_("Blog", "New"), p_("Blog", 
 end
 end
 
-  def bopen
+  def bopen(pages = 1)
     if @sel.index < @post.size
       $scene = Scene_Blog_Read.new(@post[@sel.index], @id, @categoryselindex, @sel.index, self, @page, @search)
     elsif @sel.index < @sel.rows.size
-      first_new = load_posts(@page + 1)
-      return if $scene != self
+      first_new = nil
+      pages.times do
+        loaded = load_posts(@page + 1)
+        return if $scene != self
+        first_new ||= loaded
+        break unless @more_posts
+      end
       @sel.index = @post.index(first_new) || [@sel.rows.size - 1, 0].max
       @sel.focus(announce_header: false)
       @sel.trigger(:move)

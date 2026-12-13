@@ -818,13 +818,14 @@ module EltenAPI
           @stream_state = {}
           EltenAPI::LiveSessions.reconnect if defined?(EltenAPI::LiveSessions)
         end
-        transient = %w[signals live_sessions wn wn_cursor wn_has_more notifications_state]
+        transient = %w[signals live_sessions wn wn_cursor wn_has_more notifications_state group_calls]
         data.each { |name, value| @stream_state[name] = value unless transient.include?(name) }
         response = @stream_state.merge(
           "signals" => data["signals"].is_a?(Array) ? data["signals"] : [],
           "live_sessions" => data["live_sessions"].is_a?(Array) ? data["live_sessions"] : [],
           "wn" => data["wn"].is_a?(Array) ? data["wn"] : []
         )
+        response["group_calls"] = data["group_calls"] if data.key?("group_calls")
         response["notifications_state"] = data["notifications_state"] if data["notifications_state"].is_a?(Array)
         @request_serial += 1
         handle_status_data(response, key, false, @request_serial, nil, stream: true)
@@ -895,6 +896,7 @@ module EltenAPI
           server_time = response["time"].to_i
           @wnlasttime = @wnlasttime == nil ? server_time : [@wnlasttime.to_i, server_time].max
         end
+        EltenLink::GroupCalls.receive(key, response["group_calls"], request_id)
         handle_message_counter(response)
         handle_feed_counter(response, key)
         handle_active_notifications(response, request_id)
@@ -1062,7 +1064,21 @@ module EltenAPI
         notifications.each do |notification|
           id = notification["id"]
           next unless remember_notification(id)
-          if notification["cat"] == "grouprole"
+          if notification["cat"] == "messagegroupcall"
+            title = NotificationGroups.group_call_title(notification["payload"])
+            notification = notification.merge("alert" => title) if title
+            if title && Configuration.incominggroupcalls == :ring
+              payload = notification["payload"]
+              call = payload.slice("groupid", "call_id", "caller").merge(
+                "session" => @session_key, "ringtone" => ringtone_for(payload["caller"]),
+                "deadline" => now + ConferenceCalls::Connection::INVITATION_TIMEOUT
+              )
+              notification["group_call"] = call
+            end
+          elsif notification["cat"] == "noteshare"
+            title = NotificationGroups.note_share_title(notification["payload"])
+            notification = notification.merge("alert" => title) if title
+          elsif notification["cat"] == "grouprole"
             title = NotificationGroups.group_role_title(notification["payload"])
             notification = notification.merge("alert" => title) if title
           elsif notification["cat"] == "message" && notification["sound"] == "notification_message" &&
@@ -1083,13 +1099,15 @@ module EltenAPI
           enqueue_event("func" => "notif", "sound" => "new", "batch_sounds" => batch_sounds)
         else
           visible.each do |notification|
-            enqueue_event(
+            event = {
               "func" => "notif",
               "alert" => notification["alert"],
               "sound" => notification["sound"],
               "batch_sounds" => batch_sounds,
               "id" => notification["id"]
-            )
+            }
+            event["group_call"] = notification["group_call"] if notification["cat"] == "messagegroupcall" && notification["group_call"]
+            enqueue_event(event)
           end
         end
         invisible.each do |notification|

@@ -51,12 +51,13 @@ end
     end
     private :remember_last_edit
     def idle_update_frame?
-return false if !keyboard_input_idle?
-return false if @audioplayer!=nil || (@audiotext!=nil && @audiotext!="") || @audiostream!=nil
-true
-rescue Exception
-false
-end
+      return false unless keyboard_input_idle?
+      return false if (@flags & Flags::ReadOnly).zero? && EltenWindow.respond_to?(:character_input_pending?) && EltenWindow.character_input_pending?
+      return false if @audioplayer!=nil || (@audiotext!=nil && @audiotext!="") || @audiostream!=nil
+      true
+    rescue Exception
+      false
+    end
     def update
 super
 focus if @audioplayer==nil and @audiotext!="" and @audiotext!=nil
@@ -1591,7 +1592,7 @@ def value
                                 speak(head)
                                 return
                                 end
-                        read_text(0,head) if spk
+    read_text(0, head, track_cursor: (@flags & (Flags::MultiLine | Flags::ReadOnly)) != 0) if spk
                       end
                             def audio?
                               return @audiotext!=nil || @audiostream!=nil || @audioplayer!=nil
@@ -1619,7 +1620,7 @@ def value
       @audiotext=u
       @audiostream=nil if u==nil
       end
-                        def read_text(index=0,head="")
+    def read_text(index=0, head="", track_cursor: true)
       return speak(head) if @text=="" and head!="" and head!=nil
       return if @text==""
 
@@ -1655,37 +1656,37 @@ def value
       end
       breaks.sort.each do |break_char, break_byte|
         next if break_char <= fragment_char || break_char >= limit_end
-        append_read_text_fragment(commands, fragment_char, fragment_byte, break_byte, head, links[fragment_char])
+        append_read_text_fragment(commands, fragment_char, fragment_byte, break_byte, head, links[fragment_char], track_cursor: track_cursor)
         head = ""
         fragment_char = break_char
         fragment_byte = break_byte
       end
       if fragment_char < limit_end
-        append_read_text_fragment(commands, fragment_char, fragment_byte, end_byte, head, links[fragment_char])
+        append_read_text_fragment(commands, fragment_char, fragment_byte, end_byte, head, links[fragment_char], track_cursor: track_cursor)
       elsif !head.to_s.empty?
         commands << head.to_s
       end
-      append_read_position(commands, limit_end, callbacks: limit_end == len)
+      append_read_position(commands, limit_end, callbacks: limit_end == len, track_cursor: track_cursor)
       speak_sequence(SpeechSequence.new(commands), limit: 0)
     end
 
-      def append_read_text_fragment(commands, position, byte_from, byte_to, head="", link=false)
+      def append_read_text_fragment(commands, position, byte_from, byte_to, head="", link=false, track_cursor: true)
         fragment = @text.byteslice(byte_from, byte_to - byte_from).to_s
         fragment.force_encoding(@text.encoding)
         fragment = fragment.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
         fragment = p_("EAPI_Form", "Link") + " " + fragment if link
         fragment = head.to_s + "\n" + fragment if head!=nil && head!=""
-        append_read_position(commands, position)
+        append_read_position(commands, position, track_cursor: track_cursor)
         commands.push(fragment)
       end
 
-      private def append_read_position(commands, position, callbacks: true)
+      private def append_read_position(commands, position, callbacks: true, track_cursor:)
         text_generation = @text_generation
         callbacks_generation = @speak_callbacks_generation
         actions = @speak_callbacks&.[](position)&.dup if callbacks
         commands << SpeechCommands::CustomCommand.new do
           next unless @text_generation == text_generation
-          @index = @check = position if @index == @check
+          @index = @check = position if track_cursor && @index == @check
           actions&.each do |action|
             break unless @text_generation == text_generation && @speak_callbacks_generation == callbacks_generation
             action.call

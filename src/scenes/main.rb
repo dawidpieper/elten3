@@ -331,7 +331,9 @@ def announce_notifications_after_restore_if_active
   @notifications_sel.focus
 end
 def update_current_main_control
-  case current_main_section
+  section = current_main_section
+  @keep_feed_audio &&= section == :notifications && @feedsel.mark_item_audio_active(playing_only: true)
+  case section
   when :notifications
     if @notifications_sel!=nil
       @notifications_sel.update
@@ -378,6 +380,7 @@ def notifications_load(fc=false, focus_policy: :keep_current)
   @notifications_sel = TableBox.new(notification_columns, notification_rows(@notification_groups), index: @@notification_index, header: p_("Notifications", "Notifications"), quiet: true)
   @notifications_sel.bind_context { |menu| notifications_context(menu) }
   if jump_to_notifications
+    @keep_feed_audio = @feedsel&.mark_item_audio_active(playing_only: true) if @@focus == :feed
     @@focus = :notifications
     @notifications_sel.focus if fc
   elsif fc

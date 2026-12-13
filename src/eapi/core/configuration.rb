@@ -113,6 +113,7 @@ Configuration.bgsounds = load_configuration_boolean("Interface", "BGSounds", tru
 Configuration.linewrapping = load_configuration_boolean("Interface", "LineWrapping", true)
 Configuration.hidewindow = load_configuration_boolean("Interface", "HideWindow", false)
 Configuration.showwindowonincomingcall = load_configuration_boolean("Interface", "ShowWindowOnIncomingCall", false)
+Configuration.incominggroupcalls = load_configuration_choice("Interface", "IncomingGroupCalls", [:notification, :ring], :notification)
 Configuration.synctime = load_configuration_boolean("Advanced", "SyncTime", true)
 Configuration.saytimeperiod = load_configuration_choice("Clock", "SayTimePeriod", [:hourly, :half_hourly, :quarter_hourly], :hourly)
 Configuration.saytimetype = load_configuration_choice("Clock", "SayTimeType", [:none, :voice_and_sound, :voice_only, :sound_only], :voice_and_sound)
