@@ -2742,6 +2742,23 @@ end
 def chat
 @chat.dup
 end
+def start_group_ringback(call_id)
+  @encoder_mutex.synchronize do
+    return if @closing || !@voip.connected || Conference.channel.call_id != call_id || Configuration.soundthemeactivation == false
+    return if @transmitters.any? { |uid, peer| uid != @voip.uid && !peer.username.casecmp?(@username) }
+
+    calling_play
+    if @callingplayer
+      @group_ringback_deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + ConferenceCalls::Connection::INVITATION_TIMEOUT
+      @group_ringback_id = call_id
+      calling_stop if @closing
+    end
+  end
+end
+def update_group_ringback(call_id)
+  return unless @group_ringback_id
+  calling_stop if call_id != @group_ringback_id || !@voip.connected || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= @group_ringback_deadline
+end
 def calling_play(peer=nil)
 @expected_peer=peer
 calling_stop
@@ -2759,6 +2776,7 @@ log(2, "Conference: calling sound: "+$!.to_s+" "+$@.to_s)
 play_sound("calling") rescue nil
 end
 def calling_stop
+@group_ringback_id=nil
 if @callingplayer!=nil
 @callingplayer.close rescue nil
 @callingplayer=nil
