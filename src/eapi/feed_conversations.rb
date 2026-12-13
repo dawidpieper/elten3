@@ -8,6 +8,18 @@
 module EltenAPI
   # Notification preferences are local to the signed-in account on this installation.
   module FeedConversations
+    SORT_KEYS = { feed: "FeedSort", conversation: "FeedConversationSort" }.freeze
+
+    def self.ascending?(scope)
+      LocalConfig[SORT_KEYS.fetch(scope), "descending", type: :string] == "ascending"
+    end
+
+    def self.set_sort(scope, order)
+      SORT_KEYS.each do |view, key|
+        LocalConfig[key] = order if scope == :all || scope == view
+      end
+    end
+
     def self.muted?(id, user: EltenAPI::Structs::Session.name)
       LocalConfig["MutedFeedConversations:#{user.to_s.downcase}", type: :array_of_numerics].include?(id)
     end
@@ -50,13 +62,13 @@ module EltenAPI
         @expanded[feed.conversation_id] = false
       end
 
-      def rebuild(messages)
+      def rebuild(messages, ascending: false)
         groups = messages.select { |feed| feed.message != "" || feed.audio_url != "" }.group_by(&:conversation_id)
         @expandable.clear
         @representatives = {}
-        @rows = groups.keys.sort.reverse.flat_map do |id|
-          group = groups[id].sort_by(&:id).reverse
-          representative = group.find { |feed| feed.id == id } || group.last
+        @rows = groups.keys.sort.flat_map do |id|
+          group = groups[id].sort_by!(&:id)
+          representative = group.find { |feed| feed.id == id } || group.first
           @representatives[id] = representative
           group.select do |feed|
             next true if feed.equal?(representative) || !Common::FeedMessage.mentions_user?(feed.message, @user)
@@ -64,6 +76,8 @@ module EltenAPI
             @expanded[id]
           end
         end
+        @rows.reverse! unless ascending
+        @rows
       end
 
       def index_for(feed)

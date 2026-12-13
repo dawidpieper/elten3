@@ -757,7 +757,7 @@ def refresh_feed_list(force: false)
     end
     @@feed_id = selected_id if selected_id
     selected_id ||= @@feed_id
-    rows = @feed_conversations.rebuild(records.values)
+    rows = @feed_conversations.rebuild(records.values, ascending: EltenAPI::FeedConversations.ascending?(:feed))
     set_feed_rows(rows, rows.map { |feed| feed_option(feed) }, records, selected_id)
     @feed_audio_status = configure_feed_list_audio(@feedsel, @feeds, previous_status: @feed_audio_status)
     @feed_language = language.dup
@@ -914,7 +914,8 @@ dialog_close
   end
   menu.option(p_("Main", "Publish to a feed"), nil, "n") {feed_new}
   end
-  end
+  feed_sort_menu(menu, feed)
+end
 def feed_new(users=[], response=0)
   compose_feed(users, response)
 end
