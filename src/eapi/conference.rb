@@ -275,7 +275,8 @@ def self.configuration_signature
   {
     :soundcard => Configuration.soundcard.to_s,
     :microphone => Configuration.microphone.to_s,
-    :usedenoising => Configuration.usedenoising
+    :usedenoising => Configuration.usedenoising,
+    :denoisingstrength => Configuration.usedenoising == :never ? nil : Configuration.denoisingstrength
   }
 end
 

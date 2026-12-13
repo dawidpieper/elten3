@@ -200,8 +200,7 @@ module Audio
     private
 
     def build_output_channel(source_channel)
-      function = Bass.optional_fiddle(Bass::BASSFX, "BASS_FX_TempoCreate", [Bass::F_UINT, Bass::F_UINT], Bass::F_UINT)
-      channel = function.call(source_channel, Bass::BASS_STREAM_DECODE | Bass::BASS_SAMPLE_FLOAT).to_i
+      channel = Bass.create_tempo_stream(source_channel, Bass::BASS_STREAM_DECODE | Bass::BASS_SAMPLE_FLOAT)
       raise UnsupportedOperation, "BASS_FX tempo processing is unavailable" if channel == 0
       if Bass::BASS_ChannelSetAttribute.call(channel, @attribute, @value).to_i == 0
         Bass.free_stream(channel)

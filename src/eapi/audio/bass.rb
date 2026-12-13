@@ -106,6 +106,8 @@ module Bass
   BASS_ATTRIB_TEMPO_FREQ = 0x10002
   BASS_ATTRIB_TEMPO_OPTION_USE_QUICKALGO = 0x10012
   BASS_ATTRIB_TEMPO_OPTION_SEQUENCE_MS = 0x10013
+  BASS_ATTRIB_TEMPO_OPTION_SEEKWINDOW_MS = 0x10014
+  BASS_ATTRIB_TEMPO_OPTION_OVERLAP_MS = 0x10015
   BASS_BFX_CHANALL = -1
   BASS_FX_BFX_ROTATE = 0x10000
   BASS_FX_BFX_PEAKEQ = 0x10004
@@ -205,6 +207,7 @@ module Bass
   BASS_FXSetParameters = Fiddle::Function.new(BASSDLL["BASS_FXSetParameters"], [F_UINT, F_PTR], F_INT, BASS_ABI)
   BASS_FXSetPriority = optional_fiddle(BASSDLL, "BASS_FXSetPriority", [F_UINT, F_INT], F_INT)
   BASS_FX_GetVersion = optional_fiddle(BASSFX, "BASS_FX_GetVersion", [], F_UINT)
+  BASS_FX_TempoCreate = optional_fiddle(BASSFX, "BASS_FX_TempoCreate", [F_UINT, F_UINT], F_UINT)
   BASS_Mixer_StreamCreate = Fiddle::Function.new(BASSMIX["BASS_Mixer_StreamCreate"], [F_UINT, F_UINT, F_UINT], F_UINT, BASS_ABI)
   BASS_Mixer_StreamAddChannel = Fiddle::Function.new(BASSMIX["BASS_Mixer_StreamAddChannel"], [F_UINT, F_UINT, F_UINT], F_INT, BASS_ABI)
   BASS_Mixer_ChannelRemove = Fiddle::Function.new(BASSMIX["BASS_Mixer_ChannelRemove"], [F_UINT], F_INT, BASS_ABI)
@@ -611,24 +614,17 @@ module Bass
     end
     
     def self.test
-      filename=EltenPath.join(ENV['WINDIR'], "Media", "tada.wav")
-      h=create_file_stream_from_path(filename, 0, BASS_STREAM_DECODE)
-      if h==0
-        return false
-      end
-      begin
-              bass_FX_TempoCreate ||= Bass.optional_fiddle(BASSFX, "BASS_FX_TempoCreate", [F_UINT, F_UINT], F_UINT)
-                      ch = bass_FX_TempoCreate.call(h, 0)
-         if ch==0
-        BASS_StreamFree.call(h)
-           return false
-      end             
-                    rescue Exception
-                      BASS_StreamFree.call(h)
-                      return false
-                                            end
-                      BASS_StreamFree.call(h)
-      return true
+      filename = EltenPath.join(ENV['WINDIR'], "Media", "tada.wav")
+      source = create_file_stream_from_path(filename, 0, BASS_STREAM_DECODE)
+      return false if source == 0
+
+      channel = create_tempo_stream(source)
+      channel != 0
+    rescue StandardError
+      false
+    ensure
+      BASS_StreamFree.call(channel) if channel && channel != 0
+      BASS_StreamFree.call(source) if source && source != 0
     end
     
     def self.record_prepare
@@ -712,6 +708,18 @@ module Bass
     clear_memory_stream_data
   end
 
+  def self.create_tempo_stream(source, flags = 0)
+    channel = BASS_FX_TempoCreate.call(source, flags)
+    return 0 if channel == 0
+
+    sequence, seek_window, overlap = Configuration.timestretchquality == :speech ? [28, 20, 10] : [41, 24, 12]
+    BASS_ChannelSetAttribute.call(channel, BASS_ATTRIB_TEMPO_OPTION_USE_QUICKALGO, 0)
+    BASS_ChannelSetAttribute.call(channel, BASS_ATTRIB_TEMPO_OPTION_SEQUENCE_MS, sequence)
+    BASS_ChannelSetAttribute.call(channel, BASS_ATTRIB_TEMPO_OPTION_SEEKWINDOW_MS, seek_window)
+    BASS_ChannelSetAttribute.call(channel, BASS_ATTRIB_TEMPO_OPTION_OVERLAP_MS, overlap)
+    channel
+  end
+
   def self.create_stream_channel(filename, pos = 0, stream = nil, tries = 10)
     pos = pos.to_i
     flags = 256
@@ -729,8 +737,7 @@ module Bass
       return [0, 0]
     end
     if Configuration.usefx == true
-      @@BASS_FX_TempoCreate ||= Bass.optional_fiddle(BASSFX, "BASS_FX_TempoCreate", [F_UINT, F_UINT], F_UINT)
-      channel = @@BASS_FX_TempoCreate.call(source, 0)
+      channel = create_tempo_stream(source)
       return [source, source] if channel == 0
       [source, channel]
     else
@@ -746,8 +753,7 @@ module Bass
     return [0, 0] if source == 0
     return [source, source] if Configuration.usefx != true
 
-    @@BASS_FX_TempoCreate ||= Bass.optional_fiddle(BASSFX, "BASS_FX_TempoCreate", [F_UINT, F_UINT], F_UINT)
-    channel = @@BASS_FX_TempoCreate.call(source, 0)
+    channel = create_tempo_stream(source)
     return [source, channel] if channel != 0
 
     BASS_StreamFree.call(source)

@@ -513,6 +513,12 @@ def make_window
     def load_advanced
           setting_category(p_("Settings", "Advanced"))
     make_setting(p_("Settings", "Enable FX effects"), :bool, "Advanced", "UseFX")
+    make_setting(p_("Settings", "Noise reduction strength"),
+      [p_("Settings", "Standard"), p_("Settings", "Stronger")],
+      "Advanced", "DenoisingStrength", ["standard", "stronger"])
+    make_setting(p_("Settings", "Quality when speeding up or slowing down playback"),
+      [p_("Settings", "Default"), p_("Settings", "Speech / podcast")],
+      "Advanced", "TimeStretchQuality", ["default", "speech"])
     make_setting(p_("Settings", "Use bilinear HRTF interpolation"), :bool, "Advanced", "UseBilinearHRTF")
     make_setting(p_("Settings", "Allow peer-to-peer connections"), :bool, "Advanced", "AllowP2P")
     make_setting(p_("Settings", "Disable concurrent requests (HTTP/2)"), :bool, "Advanced", "DisableHTTP2")

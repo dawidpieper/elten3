@@ -526,10 +526,6 @@ class TempoSoundAttribute < SoundAttribute
     raise UnsupportedOperation, "Tempo envelopes are not supported by the offline renderer" if envelope != nil
     Audio::BassTempoSource.new(source, :attribute => ID, :value => value)
   end
-
-  def prepare
-    attached_sound.__send__(:prepare_tempo_attribute)
-  end
 end
 
 class PitchSoundAttribute < SoundAttribute
@@ -1714,13 +1710,6 @@ class Sound
     Bass::BASS_ChannelIsSliding.call(target, attribute.id) != 0
   end
 
-  def prepare_tempo_attribute
-    return if !opened? || @tempo_prepared_channel == @channel
-    Bass::BASS_ChannelSetAttribute.call(@channel, Bass::BASS_ATTRIB_TEMPO_OPTION_SEQUENCE_MS, 60)
-    Bass::BASS_ChannelSetAttribute.call(@channel, Bass::BASS_ATTRIB_TEMPO_OPTION_USE_QUICKALGO, 1)
-    @tempo_prepared_channel = @channel
-  end
-
   def ensure_slide_event_registration
     return false if closed?
     if @slide_event_id == nil
@@ -1843,7 +1832,6 @@ class Sound
     @processing_channel = 0
     @processing_frequency = nil
     @processing_channels = 0
-    @tempo_prepared_channel = nil
     @info_values = nil
     reset_effect_playback_state
   end
