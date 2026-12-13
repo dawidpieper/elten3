@@ -3929,6 +3929,13 @@ refresh
 return $scene=(@scene || Scene_Forum.new(@thread, @param, @cat, @query, @threadclass, @tag)) if @form==nil
     loop do
       loop_update
+      if @thread_playback_id && @form.index < @posts.size * POST_FIELDS &&
+          keyboard_binding_pressed?([:space, :shift], first: true) &&
+          current_speechsequence&.id == @thread_playback_id &&
+          speech_output.pause_supported? && (speech_actived || speech_output.paused?)
+        speech_togglepause
+        next
+      end
       @form.update
       if @closed_thread_reply_button != nil && @closed_thread_reply_button.pressed?
         @noteditable = false
@@ -4225,6 +4232,7 @@ loop do
     return if @posts == nil
     signature_mode = effective_forum_signature_mode
     like_count_sound = forum_like_count_sound
+    pause_tip = p_("Forum", "Press Shift+Space to pause or resume thread playback.") if @threadclass.forum.type != 2 && speech_output.pause_supported?
     for i in 0...@posts.size
       post = @posts[i]
       index = i * POST_FIELDS if index == -1 and @param == -3 and @query.is_a?(Struct_Forum_SearchQuery) and post.post.downcase.include?(@query.phrase.downcase) && @query.phrase_in.include?(:content)
@@ -4239,6 +4247,7 @@ loop do
       label+=" (#{p_("Forum", "Banned")})" if post.banned
       label+=" (#{p_("Forum", "Account archived")})" if post.archived
       post_field = EditBox.new(label, type: flags, text: "", quiet: true)
+      post_field.add_tip(pause_tip) if pause_tip
       update_post_field(post_field, post, signature_mode, post_index: i, like_count_sound: like_count_sound)
       post_field.audio_url = post.audio_url if post.respond_to?(:audio_url) && post.audio_url.to_s != ""
       @fields.push(post_field, nil, nil, question_display_button(post))
@@ -4672,7 +4681,7 @@ if post.edited && !post.locked
     end
     if @form.index < @posts.size * POST_FIELDS
       if @type!=2
-      menu.option(p_("Forum", "Listen to the thread")) {
+      menu.option(p_("Forum", "Listen to the thread"), nil, ";") {
         separator = LocalConfig["ForumThreadPostSeparator", @type != 0, type: :bool]
         if @type == 0 && speech_indexes_supported?
           parts = []
@@ -4682,7 +4691,7 @@ if post.edited && !post.locked
             end
             parts << "#{post.author}\r\n#{post.post}\r\n#{post.date}\r\n\r\n"
           end
-          speak(EltenAPI::SpeechSequence.new(parts), limit: 0)
+          @thread_playback_id = speak(EltenAPI::SpeechSequence.new(parts), limit: 0)&.id
         else
           cur = @form.index / POST_FIELDS - 1
           started = false
