@@ -66,9 +66,8 @@ module EltenAPI
         groups = messages.select { |feed| feed.message != "" || feed.audio_url != "" }.group_by(&:conversation_id)
         @expandable.clear
         @representatives = {}
-        @rows = groups.keys.sort.flat_map do |id|
-          group = groups[id].sort_by!(&:id)
-          representative = group.find { |feed| feed.id == id } || group.first
+        @rows = groups.flat_map do |id, group|
+          representative = group.find { |feed| feed.id == id } || group.min_by(&:id)
           @representatives[id] = representative
           group.select do |feed|
             next true if feed.equal?(representative) || !Common::FeedMessage.mentions_user?(feed.message, @user)
@@ -76,6 +75,7 @@ module EltenAPI
             @expanded[id]
           end
         end
+        @rows.sort_by!(&:id)
         @rows.reverse! unless ascending
         @rows
       end
