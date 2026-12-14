@@ -22,10 +22,15 @@ module EltenAPI
       nvda != nil && nvda.respond_to?(:check) && nvda.check
     end
 
-    def braille_output
+    def control_braille_output
+      return JAWS if defined?(JAWS) && JAWS.braille_enabled?
       nvda = nvda_output
       return nvda if nvda != nil && nvda.respond_to?(:check) && nvda.check && nvda.respond_to?(:braille_alert)
-      SpeechOutput.list.find { |o| o != nvda && o.braille_supported? && o.respond_to?(:usable?) && o.usable? }
+      nil
+    end
+
+    def braille_output
+      control_braille_output || SpeechOutput.list.find { |o| o != nvda_output && o.braille_supported? && o.respond_to?(:usable?) && o.usable? }
     end
 
     def braille_check?
@@ -268,12 +273,15 @@ end
 
   # Stops the speech
   def speech_stop(audio=true)
+    clear_speech_queue
+    speech_output.stop
+  end
+
+  def clear_speech_queue
     @@notification_queue = nil
     Programs.emit_event(:speech_stop)
-        $speech_wait=false
+    $speech_wait=false
     @@current_speechsequence = @@sequence_output = nil
-      speech_output.stop
-  
   end
   
   # Waits for a speech to finish reading of the previous message

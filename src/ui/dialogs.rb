@@ -416,7 +416,7 @@ def close_dialog_output
     @@dialogvoice=nil
   end
   play_sound("dialog_close")
-  NVDA.braille("") if defined?(NVDA) && NVDA.check
+  control_braille_output&.braille("")
 end
 
 def modal_interaction_open

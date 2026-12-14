@@ -362,6 +362,19 @@ class JAWS < SpeechOutput
       enqueue([:stop], true)
     end
 
+    # JAWS handles Shift itself. A break in its audio must not start another
+    # fragment, even if a SayString call is still in flight.
+    def interrupt
+      @mutex.synchronize do
+        return false unless @speaking
+
+        invalidate_sequence
+        @speaking = false
+        @ready.signal
+        true
+      end
+    end
+
     def deactivate
       @mutex.synchronize do
         invalidate_sequence
@@ -429,6 +442,10 @@ class JAWS < SpeechOutput
       utterance = sequence = nil
       while (command = next_command(!utterance.nil?, sequence))
         begin
+          if sequence && !current?(sequence[:generation])
+            utterance = sequence = nil
+            next if command == :tick
+          end
           if command == :tick
             if connected_session != @backend.session
               @mutex.synchronize do
@@ -688,9 +705,14 @@ class JAWS < SpeechOutput
       @dispatcher.stop
     end
 
+    def interrupt
+      @dispatcher.interrupt
+    end
+
     def deactivate
       @gestures.clear
       @dispatcher.deactivate
+      clear_braille if @control || @braille_deadline
     end
 
     def speaking?

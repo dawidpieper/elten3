@@ -5,18 +5,18 @@
 # Run with Ruby 4 on Windows. The fake COM server exists only in this process.
 require_relative "../src/eapi/speechoutput"
 require_relative "../src/eapi/speech"
+require_relative "../src/eapi/keyboard"
 require_relative "../src/eltenlink/__eltenlink"
+require_relative "../src/ui/input"
 require_relative "../src/ui/form"
 require_relative "../src/ui/controls/form_field"
 require_relative "../src/ui/controls/edit_box"
 
 module Configuration
-  def self.voice
-    @voice
-  end
+  def self.keyboardscheme = :default
 
-  def self.voice=(voice)
-    @voice = voice
+  class << self
+    attr_accessor :enablebraille, :voice
   end
 end
 
@@ -27,6 +27,35 @@ class Sapi < SpeechOutput
 end
 
 require_relative "../src/platforms/windows/eapi/jaws"
+require_relative "../src/platforms/windows/eapi/jawsbraille"
+
+module Programs
+  def self.emit_event(*) = nil
+end
+
+module EltenWindow
+  class << self
+    attr_accessor :bounds, :events
+    attr_reader :document
+
+    def keyboard_active? = true
+    def activation_input_blocked? = false
+    def keyboard_flags_driven? = false
+    def keyboard_event_driven? = true
+    def keyboard_pressed_implies_held? = false
+    def consume_keyboard_snapshot = ["\0" * 256, @events]
+
+    def braille_view(label, text, selection)
+      @document = [label, text] if text
+      @bounds = selection.sort if selection
+      @bounds
+    end
+
+    def close_braille_view
+      @document = @bounds = nil
+    end
+  end
+end
 
 def assert_equal(expected, actual)
   raise "Expected #{expected.inspect}, got #{actual.inspect}" unless expected == actual
@@ -177,7 +206,7 @@ begin
   expect.call(:speak, "Following", 0)
 
   events = []
-  speech = Object.new.extend(EltenAPI::Speech)
+  speech = Object.new.extend(EltenAPI::Speech).extend(EltenAPI::UI)
   tail = EltenAPI::Speech::SpeechCommands::CustomCommand.new { events << :tail }
   sequence = EltenAPI::Speech::SpeechSequence.new("Plain sequence", tail)
   assert_equal(true, sequence.indexed?)
@@ -250,6 +279,31 @@ begin
   events.clear
   middle = EltenAPI::Speech::SpeechCommands::CustomCommand.new { events << :middle }
   tail = EltenAPI::Speech::SpeechCommands::CustomCommand.new { events << :tail }
+  meter.sound = true
+  speech.send(:speak, EltenAPI::Speech::SpeechSequence.new("Shift", middle, "Never", tail))
+  expect.call(:speak, "Shift", -1)
+  JAWS.speak_text("Also discarded", interrupt: false)
+  sleep(0.1)
+  EltenWindow.events = [[0x10, true], [0x10, false]]
+  speech.send(:key_update)
+  meter.sound = false
+  sleep(0.3)
+  speech.send(:update_speech_sequence)
+  assert_equal(true, EltenAPI::KeyboardState.first_pressed?(0x10))
+  assert_equal(nil, speech.send(:current_speechsequence))
+  assert_equal([nil, nil], JAWS.index)
+  assert_equal(false, JAWS.speaking?)
+  assert_equal(true, fake.events.empty?)
+  assert_equal([], events)
+
+  speech.send(:speak, EltenAPI::Speech::SpeechSequence.new("Slow", middle, "Never"))
+  expect.call(:speak, "Slow", -1)
+  assert_equal(true, JAWS.interrupt)
+  fake.resume << true
+  sleep(0.1)
+  assert_equal([nil, nil], JAWS.index)
+  assert_equal(true, fake.events.empty?)
+
   sequence = EltenAPI::Speech::SpeechSequence.new("One", middle, "Two", tail)
   meter.sound = true
   speech.send(:speak, sequence)
@@ -329,6 +383,38 @@ begin
   assert_equal([], events)
   assert_equal(false, JAWS.indexed_supported?)
   assert_equal(nil, JAWS.speech_wait_status)
+  Configuration.enablebraille = true
+  assert_equal(JAWS, speech.send(:braille_output))
+  document = EltenAPI::Controls::EditBox.new("Reading", type: 3, text: "Zażółć 🙂\nDrugi wiersz\n" + "x" * 70_000)
+  document.index = document.check = document.text_len
+  assert_equal(true, document.update_braille(true))
+  assert_equal(["Reading", document.text], EltenWindow.document)
+  assert_equal([document.text_len + 3] * 2, EltenWindow.bounds)
+  EltenWindow.bounds = [11, 16]
+  assert_equal(true, document.update_braille)
+  assert_equal([9, 14], [document.index, document.check])
+  assert_equal(true, fake.events.empty?)
+  JAWS.braille_alert("Notice", timeout: 0)
+  assert_equal(["Reading", document.text], EltenWindow.document)
+  assert_equal([11, 16], EltenWindow.bounds)
+  password.set_text("Masked")
+  assert_equal(false, password.update_braille(true))
+  password.read_text
+  assert_equal(nil, EltenWindow.document)
+  JAWS.braille("Item")
+  document.blur
+  assert_equal(["", "Item"], EltenWindow.document)
+  Configuration.enablebraille = false
+  JAWS.update_braille_timeout
+  assert_equal(nil, EltenWindow.document)
+  Configuration.voice = "SAPI test"
+  Configuration.enablebraille = true
+  assert_equal(nil, speech.send(:braille_output))
+  assert_equal(false, document.update_braille(true))
+  Configuration.voice = "JAWS"
+  Configuration.enablebraille = false
+  assert_equal(true, fake.events.empty?)
+
   JAWS.speak_text("Recover")
   expect.call(:speak, "Recover", -1)
   meter.sound = true
@@ -341,7 +427,7 @@ begin
   expect.call(:uninitialize)
   assert_equal(worker, worker.join(7))
   assert_equal(true, fake.events.empty?)
-  puts "JAWS COM mock passed (reading gestures, speech, queue, interrupt, stop, fallback, cleanup, untracked and tracked indexes)."
+  puts "JAWS mock passed (reading gestures, braille, Shift, Ctrl, queue, fallback, cleanup, untracked and tracked indexes)."
 ensure
   fake.resume << true
   JAWS.deactivate

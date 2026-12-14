@@ -168,7 +168,7 @@ module EltenAPI
              label = cell_label
              text += label == "" ? coordinate_label : "#{label}, #{coordinate_label}"
              speak(text, pan: pos) if spk
-             NVDA.braille(text) if defined?(NVDA) && NVDA.check
+             control_braille_output&.braille(text)
            end
 
            def update
