@@ -1233,7 +1233,7 @@ end
 sp += text_utf8(@empty_label==nil ? p_("EAPI_Form", "Empty list") : @empty_label) if @options.size==0
 braille_text=sp if braille_text==""
 lspeak(sp) if spk && sp!=""
-NVDA.braille(braille_text) if defined?(NVDA) && NVDA.check
+control_braille_output&.braille(braille_text)
 end
 
 # Hides a specified item
