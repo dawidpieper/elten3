@@ -374,6 +374,10 @@ focus_blog_list
     @resume_posts = true
   end
 
+  def listing_external_blog?(blog)
+    @id.is_a?(Integer) && @owner.to_s.start_with?("[*") && @owner.to_s.casecmp?(blog.to_s)
+  end
+
   def browse_posts
     loop do
       loop_update
@@ -667,7 +671,8 @@ class Scene_Blog_Read
     begin
       blogtemp = EltenLink::Blog.read_post(elten_link, blog: @post.owner, post_id: @post.id)
     rescue EltenLink::Error => error
-      if @scene.is_a?(Scene_Blog_Posts)
+      external_blog = @scene.is_a?(Scene_Blog_Posts) && @scene.listing_external_blog?(@post.owner)
+      if external_blog
         public_uri = EltenLink::Blog.public_post_uri(blog: @post.owner, post_id: @post.id, error: error)
       end
       if public_uri
@@ -678,7 +683,7 @@ class Scene_Blog_Read
         alert(_("Error"))
       end
       unless blogtemp
-        @scene.resume_posts if @scene.is_a?(Scene_Blog_Posts) && @post.owner.to_s.start_with?("[*")
+        @scene.resume_posts if external_blog
         $scene = @scene || Scene_Blog_Main.new(@post.owner)
         return
       end
@@ -855,9 +860,6 @@ if @scene == nil
   end
 end
   def read_public_post(uri)
-    prompt = p_("Blog", "Elten could not load this post. Read it without comments directly from %{site}? The site will see your IP address.")
-    return unless confirm(prompt % { site: uri.host })
-
     raw = read_url(uri.to_s)
     result = EltenLink::Blog.parse_public_post(raw, post_id: @post.id, author: @post.author, date: @post.date)
     alert(p_("Blog", "The post could not be loaded from %{site}.") % { site: uri.host }) unless result
