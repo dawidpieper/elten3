@@ -52,7 +52,7 @@ class Scene_WelcomeWizard
       loop_update
       @form.update
       if key_pressed?(:key_escape)
-        cancel_wizard
+        confirm_finish_wizard(escape: true)
       elsif @back_button != nil && @back_button.pressed?
         previous_page
       elsif @next_button != nil && @next_button.pressed?
@@ -1379,31 +1379,27 @@ class Scene_WelcomeWizard
     end
   end
 
-  def confirm_finish_wizard
-    return unless capture_current_page
-
-    if @page_index < @pages.size - 1
-      prompt = p_("WelcomeWizard", "You have not completed all sections of the wizard; what would you like to do?")
-      options = [
-        p_("WelcomeWizard", "Exit and save changes made so far"),
-        p_("WelcomeWizard", "Exit without saving changes"),
-        p_("WelcomeWizard", "Complete the wizard")
-      ]
-      choice = selector(options, header: prompt, start_index: 0, cancel_index: :cancel, flags: 1)
-      case choice
-      when 0
-        finish_wizard
-      when 1
-        @state.clear
-        $scene = Scene_Main.new
-      end
-    else
-      finish_wizard
+  def confirm_finish_wizard(escape: false)
+    last_page = @page_index == @pages.size - 1
+    if last_page && !escape
+      finish_wizard if capture_current_page
+      return
     end
-  end
 
-  def cancel_wizard
-    confirm(p_("WelcomeWizard", "Exit the setup wizard? Selections waiting for Finish will be discarded. Changes made in a separate screen opened from the wizard, such as the two-factor authentication setup, are not part of these selections and will not be undone.")) do
+    prompt = if last_page
+      p_("WelcomeWizard", "What would you like to do with the selections made in the wizard?")
+    else
+      p_("WelcomeWizard", "You have not completed all sections of the wizard; what would you like to do?")
+    end
+    options = [
+      p_("WelcomeWizard", "Exit and save changes made so far"),
+      p_("WelcomeWizard", "Exit without saving changes"),
+      p_("WelcomeWizard", "Complete the wizard")
+    ]
+    case selector(options, header: prompt, start_index: 0, cancel_index: :cancel, flags: 1)
+    when 0
+      finish_wizard if capture_current_page
+    when 1
       @state.clear
       $scene = Scene_Main.new
     end
@@ -1580,7 +1576,7 @@ class Scene_WelcomeWizard
       lines += ["", p_("WelcomeWizard", "Elten could not check the following information. The wizard will make no changes based on it:"), ""]
       lines += deferred.map { |line| "• #{line}" }
     end
-    lines.push("", p_("WelcomeWizard", "Use Back to review a page, Finish to apply the selections above, or Escape to leave without applying them."))
+    lines.push("", p_("WelcomeWizard", "Use Back to review a page, Finish to apply the selections above, or Escape to choose whether to apply or discard them before leaving."))
     lines.join("\n")
   end
 
