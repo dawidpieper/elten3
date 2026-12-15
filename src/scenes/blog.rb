@@ -664,17 +664,25 @@ class Scene_Blog_Read
     @isowner=(blogowners(post.owner)||"").include?(Session.name)
           end
   def main
-begin
-blogtemp = EltenLink::Blog.read_post(elten_link, blog: @post.owner, post_id: @post.id)
-rescue EltenLink::Error => e
-  if e.code == "blogs.post_not_found"
-    alert(p_("Blog", "The blog post is unavailable. It may have been deleted or you may not have access to it."))
-  else
-    alert(_("Error"))
-  end
-  $scene = @scene || Scene_Blog_Main.new(@post.owner)
-  return
-end
+    begin
+      blogtemp = EltenLink::Blog.read_post(elten_link, blog: @post.owner, post_id: @post.id)
+    rescue EltenLink::Error => error
+      if @scene.is_a?(Scene_Blog_Posts)
+        public_uri = EltenLink::Blog.public_post_uri(blog: @post.owner, post_id: @post.id, error: error)
+      end
+      if public_uri
+        blogtemp = read_public_post(public_uri)
+      elsif error.code == "blogs.post_not_found"
+        alert(p_("Blog", "The blog post is unavailable. It may have been deleted or you may not have access to it."))
+      elsif error.code != "cancelled"
+        alert(_("Error"))
+      end
+      unless blogtemp
+        @scene.resume_posts if @scene.is_a?(Scene_Blog_Posts) && @post.owner.to_s.start_with?("[*")
+        $scene = @scene || Scene_Blog_Main.new(@post.owner)
+        return
+      end
+    end
 if @post.mention!=nil
   EltenLink::Blog.read_mention(elten_link, mention_id: @post.mention.id)
   end
@@ -707,7 +715,7 @@ end
 fdate=""
 comments_count = @posts.size - 1
 if @scene.is_a?(Scene_Blog_Posts) && !@posts.empty?
-  @post.comments = comments_count
+  @post.comments = comments_count unless public_uri
   @post.unread = false
 end
 for i in 0..@posts.size-1
@@ -846,6 +854,16 @@ if @scene == nil
     end
   end
 end
+  def read_public_post(uri)
+    prompt = p_("Blog", "Elten could not load this post. Read it without comments directly from %{site}? The site will see your IP address.")
+    return unless confirm(prompt % { site: uri.host })
+
+    raw = read_url(uri.to_s)
+    result = EltenLink::Blog.parse_public_post(raw, post_id: @post.id, author: @post.author, date: @post.date)
+    alert(p_("Blog", "The post could not be loaded from %{site}.") % { site: uri.host }) unless result
+    result
+  end
+
 def first_unread_comment_field
   entry_index = [@knownposts, 1].max
   entry_index + 2 if entry_index < @posts.size
