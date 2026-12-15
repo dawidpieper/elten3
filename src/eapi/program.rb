@@ -1902,16 +1902,29 @@ module Programs
     end
 
     # Uploads an .eltsetup package using the current authenticated EltenLink
-    # session. The EltenLink contract remains the canonical implementation.
-    def upload_package(file, original_filename: nil, uuid: nil, timeout: nil, cancellation_token: nil)
+    # session. Set priority in publication[:branches] for new installs.
+    # The branches argument selects upload targets regardless of their priority.
+    def upload_package(file, original_filename: nil, uuid: nil, timeout: nil, cancellation_token: nil, branches: nil, publication: nil)
       EltenLink::Apps.upload_package(
         EltenLink.client(nil),
         file,
         uuid: uuid,
         original_filename: original_filename,
+        branches: branches,
+        publication: publication,
         timeout: timeout,
         cancellation_token: cancellation_token
       )
+    end
+
+    def publications(uuid: nil)
+      EltenLink::Apps.publications(EltenLink.client(nil), uuid: uuid)
+    end
+
+    # Branch priority is 0 for the main branch and 1-255 for other branches.
+    # Lower numbers win on first install. Changes never switch installed programs.
+    def configure_publication(publication)
+      EltenLink::Apps.configure_publication(EltenLink.client(nil), publication)
     end
 
     def setup_package_info(file)
@@ -2480,8 +2493,48 @@ module Programs
     end
     private :remove_app_storage_path
 
-    def register_app_entry(entry, uuid:, loaded:, installation_source: nil)
+    def installed_branch(record)
+      return nil unless record.is_a?(Hash)
+      case normalize_installation_source(record["installation_source"])
+      when "file" then "local"
+      when "server" then record["branch"]
+      end
+    end
+
+    def restore_default_branches(changes)
+      return false if changes.empty?
+
+      apps = apps_registry["apps"].dup
+      changed = false
+      apps.each do |key, record|
+        next unless record.is_a?(Hash) && record["installation_source"] == "server"
+        branch = changes[record["uuid"].to_s.downcase]
+        next unless branch && installed_branch(record) == branch
+
+        apps[key] = record.merge("branch" => nil, "release_id" => nil)
+        changed = true
+      end
+      changed && save_apps_registry("apps" => apps)
+    end
+
+    def same_release?(remote, digest, release_id)
+      return remote.sha256 == digest if remote.sha256
+      remote.release_id && remote.release_id == release_id
+    end
+
+    def switch_installed_branch(installed, remote)
       registry = apps_registry
+      key = installed.storage_id
+      record = registry["apps"].fetch(key)
+      unless record["uuid"].to_s.casecmp?(remote.id) && same_release?(remote, record["package_sha256"], record["release_id"])
+        raise ProgramError, "Program has changed"
+      end
+      updated = record.merge("installation_source" => "server", "branch" => remote.branch, "release_id" => remote.release_id)
+      raise ProgramError, "Cannot save program branch" unless save_apps_registry("apps" => registry["apps"].merge(key => updated))
+    end
+
+    def register_app_entry(entry, uuid:, loaded:, installation_source: nil, installation_details: nil)
+      registry = { "apps" => apps_registry["apps"].transform_values(&:dup) }
       apps = registry["apps"]
       uuid = uuid.to_s.downcase
       key = registry_storage_id_for_uuid(uuid)
@@ -2499,6 +2552,10 @@ module Programs
       record.delete("entry")
       if record["installation_time"].to_s.to_i <= 0 || uuid_changed
         record["installation_time"] = now
+      end
+      if installation_source != nil || uuid_changed
+        %w[branch release_id package_sha256].each { |field| record.delete(field) }
+        record.merge!(installation_details) if installation_details
       end
       if installation_source != nil
         record["installation_source"] = normalize_installation_source(installation_source)
@@ -2834,6 +2891,9 @@ module Programs
         :registered => record.is_a?(Hash),
         :registry_loaded => record.is_a?(Hash) && record["loaded"] == true,
         :installation_source => installation_source,
+        :branch => installed_branch(record),
+        :release_id => record && record["release_id"],
+        :package_sha256 => record && record["package_sha256"],
         :installation_time => record.is_a?(Hash) ? record["installation_time"].to_s.to_i : 0,
         :update_time => record.is_a?(Hash) ? record["update_time"].to_s.to_i : 0,
         :error => error.to_s
@@ -2900,7 +2960,7 @@ module Programs
       nil
     end
 
-    def load_sig(entry, persist: true, installation_source: nil, raise_errors: false)
+    def load_sig(entry, persist: true, installation_source: nil, installation_details: nil, raise_errors: false)
       Log.info("Loading program #{entry}")
       return true if @@runtimes.key?(entry)
       runtime = nil
@@ -2935,7 +2995,9 @@ module Programs
       if persist
         source = installation_source
         source = "autodetected" if source == nil && registry_record(entry) == nil
-        register_app_entry(entry, uuid: manifest.id, loaded: true, installation_source: source)
+        saved = register_app_entry(entry, uuid: manifest.id, loaded: true, installation_source: source,
+          installation_details: installation_details)
+        raise ProgramError, "Cannot save program installation" if installation_details && !saved
       end
       initialize_program_class(main_class)
       true

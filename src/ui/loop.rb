@@ -214,7 +214,9 @@ end
            elsif d['func']=='premiumpackages'
              update_premiumpackages(d['premiumpackages'].to_s.split(","))
            elsif d['func']=="program_updates"
-             Scene_Programs.request_automatic_update_check(d["session_key"])
+             next unless d["session_key"] == [Session.name, Session.token]
+             Programs.restore_default_branches(d["branch_changes"])
+             Scene_Programs.request_automatic_update_check(d["session_key"]) if d["updates"]
            elsif d['func']=="notifications"
              $main_notifications_changed = true
              Session.notifications_update

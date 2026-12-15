@@ -170,7 +170,9 @@ module EltenLink
     def api_binary_response(method, path, body, headers = {}, params = nil, timeout: DEFAULT_TIMEOUT, cancellation_token: nil)
       raise_if_cancelled!(cancellation_token)
       params = params.is_a?(Hash) ? params.dup : {}
-      self.class.session_auth_params.each { |key, value| params[key] = value if params[key] == nil }
+      unless self.class.headers_have_auth?(headers)
+        self.class.session_auth_params.each { |key, value| params[key] = value if params[key] == nil }
+      end
       request_path = self.class.append_query(path, params)
       safe_request_path = self.class.redacted_path(request_path)
       response = nil
@@ -247,8 +249,8 @@ module EltenLink
       ::EltenAPI::HTTPClient.readurl(url, method, body, headers, data, cancellation_token: cancellation_token, &block)
     end
 
-    def e_download_file(source, destination, data=nil, cancellation_token: nil, &block)
-      ::EltenAPI::HTTPClient.downloadfile(source, destination, data, cancellation_token: cancellation_token, &block)
+    def e_download_file(source, destination, data=nil, cancellation_token: nil, headers: {}, &block)
+      ::EltenAPI::HTTPClient.downloadfile(source, destination, data, headers: headers, cancellation_token: cancellation_token, &block)
     end
 
     def e_server_verify

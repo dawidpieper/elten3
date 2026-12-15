@@ -401,12 +401,12 @@ module EltenAPI
         end
       end
 
-      def downloadfile(source, destination, data=nil, redirects=0, cancellation_token: nil, &block)
+      def downloadfile(source, destination, data=nil, redirects=0, cancellation_token: nil, headers: {}, &block)
         Thread.new do
           Thread.current.report_on_exception = false
           begin
-            result = downloadfile_sync(source, destination, data, redirects, cancellation_token: cancellation_token, &block)
-            safe_call(block, result, data) if result.is_a?(Integer)
+            result = downloadfile_sync(source, destination, data, redirects, headers: headers, cancellation_token: cancellation_token, &block)
+            safe_call(block, result, data) if result.is_a?(Integer) || result == :error
           rescue Exception => e
             log_error("downloadfile worker error: #{format_exception(e)}") unless cancelled?(data, cancellation_token)
             safe_call(block, :error, data)
@@ -1245,7 +1245,7 @@ module EltenAPI
         nil
       end
 
-      def downloadfile_sync(source, destination, data=nil, redirects=0, cancellation_token: nil, &block)
+      def downloadfile_sync(source, destination, data=nil, redirects=0, cancellation_token: nil, headers: {}, &block)
         raise "Too many redirects" if redirects > MAX_REDIRECTS
         raise_if_cancelled!(cancellation_token)
         uri = URI.parse(source)
@@ -1257,7 +1257,7 @@ module EltenAPI
         end
         raise_if_cancelled!(cancellation_token)
         if uri.scheme == "https"
-          ctx = OpenSSL::SSL::SSLContext.new
+          ctx = headers.empty? ? OpenSSL::SSL::SSLContext.new : TLS.client_context
           ssl = OpenSSL::SSL::SSLSocket.new(socket, ctx)
           ssl.sync_close = true
           ssl.hostname = uri.host if ssl.respond_to?(:hostname=)
@@ -1268,9 +1268,10 @@ module EltenAPI
           "User-Agent" => user_agent,
           "Connection" => "close",
           "Accept-Encoding" => "identity, chunked, *;q=0"
-        }, nil)
+        }.merge(headers), nil)
         response = read_http1_head(io)
         location = header_value(response[:headers], "Location")
+        return :error if location && !headers.empty?
         return downloadfile_sync(uri.merge(location).to_s, destination, data, redirects + 1, cancellation_token: cancellation_token, &block) if location != nil
         status = response[:status].to_i
         return :error if status < 200 || status >= 300
@@ -1306,6 +1307,7 @@ module EltenAPI
         end
         response = http1_request_uri(uri, method.to_s.upcase, body_data, request_headers, data, cancellation_token)
         if response[:redirect] != nil
+          raise "Unexpected authenticated redirect" if header_value(headers, "X-Elten-Token")
           return readurl_sync(uri.merge(response[:redirect]).to_s, method, body, headers, data, redirects + 1,
             cancellation_token: cancellation_token, accept_json_errors: accept_json_errors)
         end
@@ -1330,7 +1332,7 @@ module EltenAPI
         end
         raise_if_cancelled!(cancellation_token)
         if uri.scheme == "https"
-          ctx = OpenSSL::SSL::SSLContext.new
+          ctx = header_value(headers, "X-Elten-Token") ? TLS.client_context : OpenSSL::SSL::SSLContext.new
           ssl = OpenSSL::SSL::SSLSocket.new(socket, ctx)
           ssl.sync_close = true
           ssl.hostname = uri.host if ssl.respond_to?(:hostname=)
