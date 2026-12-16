@@ -4,89 +4,94 @@
 # Elten is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details. 
 # You should have received a copy of the GNU General Public License along with Elten. If not, see <https://www.gnu.org/licenses/>. 
 
+module BlogTreeNavigation
+  def enter_from_blog_tree
+    @from_blog_tree = true
+    self
+  end
+
+  private
+
+  def focus_blog_list
+    announce_header = !@from_blog_tree
+    @from_blog_tree = false
+    @sel.focus(announce_header: announce_header)
+  end
+
+  def return_to_blog_parent(scene)
+    scene.enter_from_blog_tree if scene.is_a?(BlogTreeNavigation)
+    $scene = scene
+  end
+end
+
 class Scene_Blog
+  include BlogTreeNavigation
+
   def initialize(index=0)
     index=0 if index==6
     @index=index
-    end
+  end
+
   def main
-        @sel = ListBox.new([p_("Blog", "Managed blogs"),p_("Blog", "Recently updated blogs"),p_("Blog", "Frequently updated blogs"),p_("Blog", "Frequently commented blogs"),p_("Blog", "Followed blogs"), p_("Blog", "Blogs popular with my friends"), p_("Blog", "Open an external WordPress blog"), p_("Blog", "Followed blog posts"), p_("Blog", "Received mentions"), p_("Blog", "Blogs library")],header: p_("Blog", "Blogs"),index: @index)
-  unless Session.logged?
-    @sel.disable_item(0)
-    @sel.index=1
-    @sel.disable_item(4)
-    @sel.disable_item(5)
-    @sel.disable_item(7)
-    @sel.disable_item(8)
-  @sel.disable_item(9)
+    @sel = ListBox.new([p_("Blog", "Managed blogs"),p_("Blog", "Recently updated blogs"),p_("Blog", "Frequently updated blogs"),p_("Blog", "Frequently commented blogs"),p_("Blog", "Followed blogs"), p_("Blog", "Blogs popular with my friends"), p_("Blog", "Open an external WordPress blog"), p_("Blog", "Followed blog posts"), p_("Blog", "Received mentions"), p_("Blog", "Blogs library")],header: p_("Blog", "Blogs"),index: @index)
+    unless Session.logged?
+      [0, 4, 5, 7, 8, 9].each { |index| @sel.disable_item(index) }
     end
-    @sel.focus
+    focus_blog_list
     loop do
-    loop_update
-    @sel.update
-    update
-    break if $scene != self
+      loop_update
+      @sel.update
+      update
+      break if $scene != self
     end
   end
+
   def update
     if key_pressed?(:key_escape)
-            $scene = Scene_Main.new
+      $scene = Scene_Main.new
+      return
     end
     if key_pressed?(:key_enter) or key_pressed?(:key_right)
-     case @sel.index
-     when 0
-       $bloglistindex=0
-      $scene = Scene_Blog_List.new(Session.name)
-      when 1
-        $bloglistindex=0        
-        $scene = Scene_Blog_List.new
-        when 2
-        $bloglistindex=0        
-        $scene = Scene_Blog_List.new(1)
-        when 3
-        $bloglistindex=0        
-        $scene = Scene_Blog_List.new(2)
-        when 4
-          $bloglistindex=0
-        $scene = Scene_Blog_List.new(3)
-        when 5
-                    $bloglistindex=0
-        $scene = Scene_Blog_List.new(4)
-        when 6
-          u=input_text(p_("Blog", "Type blog address"), flags: 0, text: "", escapable: true)
-          if u!=nil
-            u.gsub!(/http(s?)\:\/\//, "")
-            u.delete!("/")
-                        r="[*"+u+"]"
-         $bloglistindex=0
-                        $scene = Scene_Blog_List.new(5, self, r)
-                      end
-        when 7
-          if requires_premiumpackage("courier")
-          $scene = Scene_Blog_Posts.new(Session.name,"FOLLOWED")
-          end
-          when 8
-          if requires_premiumpackage("courier")
-            $scene = Scene_Blog_Posts.new(Session.name,"MENTIONED")
-            end
-          when 9
-            $bloglistindex=0        
-        $scene = Scene_Blog_List.new(8, nil, :library)
-   end
-   end
+      @index = @sel.index
+      case @index
+      when 0
+        $scene = Scene_Blog_List.new(Session.name, self).enter_from_blog_tree
+      when 1..5
+        $scene = Scene_Blog_List.new(@index - 1, self).enter_from_blog_tree
+      when 6
+        address = input_text(p_("Blog", "Type blog address"), flags: 0, text: "", escapable: true)
+        if address
+          address.gsub!(/http(s?)\:\/\//, "")
+          address.delete!("/")
+          $scene = Scene_Blog_List.new(5, self, "[*#{address}]")
+        else
+          @sel.focus
+        end
+      when 7, 8
+        if requires_premiumpackage("courier")
+          filter = @index == 7 ? "FOLLOWED" : "MENTIONED"
+          $scene = Scene_Blog_Posts.new(Session.name, filter, parent: self).enter_from_blog_tree
+        end
+      when 9
+        $scene = Scene_Blog_List.new(8, self, :library).enter_from_blog_tree
+      end
     end
+  end
 end
 
 class Scene_Blog_Main
+  include BlogTreeNavigation
+
   def initialize(owner=Session.name,categoryselindex=0,scene=nil,check=false)
     @owner=owner
     @categoryselindex = categoryselindex
     @postselindex = 0
-    @isowner=(blogowners(owner)||"").include?(Session.name)
     @check=check
-    $blogreturnscene=scene
-    end
+    @scene=scene
+  end
+
   def main
+    @isowner = (blogowners(@owner) || []).include?(Session.name)
     if @check==true    
 begin
 exist = EltenLink::Blog.exists?(elten_link, blog: @owner)
@@ -100,8 +105,7 @@ if !exist
     $scene = Scene_Blog_Create.new
   else
     alert(p_("Blog", "The blog cannot be found."))
-    $scene=$blogreturnscene
-    $scene=Scene_Main.new if $scene==nil
+    $scene = @scene || Scene_Main.new
     end
   return
 end
@@ -114,13 +118,20 @@ rescue EltenLink::Error
   return
 end
 @blogname=blogname=blogtemp.name
+index = @sel ? @sel.index : @categoryselindex
+selected_category = @categories[index-1] if @categories && index.positive?
 @categories = []
 for c in blogtemp.categories
   @categories.push(c)  if @isowner or c.posts>0
 end
 sel = [[p_("Blog", "All posts"), nil]] + @categories.map{|c|[c.name, c.posts.to_s]}
-@sel = TableBox.new([nil, p_("Blog", "Posts")], sel, index: @categoryselindex, header: blogname, quiet: false)
-  @sel.bind_context{|menu|context(menu)}
+if selected_category
+  restored = @categories.index { |category| category.id == selected_category.id }
+  index = restored + 1 if restored
+end
+@sel = TableBox.new([nil, p_("Blog", "Posts")], sel, index: index.clamp(0, sel.size - 1), header: blogname, quiet: true)
+@sel.bind_context{|menu|context(menu)}
+focus_blog_list
 loop do
   loop_update
   @sel.update
@@ -130,26 +141,25 @@ loop do
 end
 def update
   if key_pressed?(:key_escape) or (key_pressed?(:key_left) and !key_held?(0x10))
-    $scene=$blogreturnscene    
-    $scene = Scene_Main.new if $scene==nil
+    return return_to_blog_parent(@scene || Scene_Main.new)
   end
   if key_pressed?(:key_enter) or (key_pressed?(:key_right) and !key_held?(0x10))
     bopen
-            end
-            end
-            def bopen
-              c=0
-              c=@categories[@sel.index-1].id if @sel.index>0
-      $scene = Scene_Blog_Posts.new(@owner,c,@sel.index)
-                end
+  end
+end
+
+def bopen
+  category = @sel.index.zero? ? 0 : @categories[@sel.index - 1].id
+  $scene = Scene_Blog_Posts.new(@owner, category, @sel.index, parent: self).enter_from_blog_tree
+end
   def categorynew
                           name = ""
       name = input_text(p_("Blog", "Category name"),flags: 0,text: "",escapable: true)         while name == ""
     if name != nil
 begin
             category_id = EltenLink::Blog.create_category(elten_link, blog: @owner, name: name)
-rescue EltenLink::Error
-  alert(_("Error"))
+rescue EltenLink::Error => error
+  alert(error.wordpress_reason || error.code || _("Error"))
 else
   alert(p_("Blog", "The category has been created."))
   @sel.rows.push([name,"0"])
@@ -169,8 +179,8 @@ def categoryrename
     if name != nil
 begin
       EltenLink::Blog.rename_category(elten_link, blog: @owner, category_id: @categories[@sel.index-1].id, name: name)
-rescue EltenLink::Error
-  alert(_("Error"))
+rescue EltenLink::Error => error
+  alert(error.wordpress_reason || error.code || _("Error"))
 else
   alert(p_("Blog", "The category has been renamed."))
   @sel.rows[@sel.index][0]=name
@@ -185,8 +195,8 @@ def categorydelete
           confirm(p_("Blog", "Are you sure you want to delete category %{category}?")%{ :category => @categories[@sel.index-1].name}) {
             begin
               EltenLink::Blog.delete_category(elten_link, blog: @owner, category_id: @categories[@sel.index-1].id)
-            rescue EltenLink::Error
-        alert(_("Error"))
+            rescue EltenLink::Error => error
+        alert(error.wordpress_reason || error.code || _("Error"))
 else
       alert(p_("Blog", "Category deleted"))
       @categories.delete_at(@sel.index-1)
@@ -235,7 +245,12 @@ if !confirm(p_("Blog", "You do not have a blog. Do you want to create one?"))
   return
 end
 end
-name = input_text(p_("Blog", "Type a blog name"),flags: 0,text: "",escapable: true)
+name = ""
+loop do
+  name = input_text(p_("Blog", "Type a blog name"),flags: 0,text: name,escapable: true)
+  break if name == nil || !name.strip.empty?
+  alert(p_("Blog", "The blog name cannot be empty."))
+end
 if name == nil
     $scene = @scene
   return
@@ -245,30 +260,62 @@ speech_wait
 $blogownerstime=0
 begin
 blog_id = EltenLink::Blog.create_blog(elten_link, name: name, shared: @shared)
-rescue EltenLink::Error
-  alert(_("Error"))
+rescue EltenLink::Error => error
+  alert(error.wordpress_reason || error.code || _("Error"))
   $scene = @scene
   return
 end
 alert(p_("Blog", "The blog has been created."))
 speech_wait
-$scene=Scene_Blog_Options.new(blog_id, @scene)
+if @shared || show_introduction
+  $scene = Scene_Blog_Options.new(blog_id, @scene)
+else
+  $scene = @scene
+end
+  end
+
+  def show_introduction
+    information = EditBox.new(p_("Blog", "Getting started with your blog"), type: EditBox::Flags::ReadOnly | EditBox::Flags::MultiLine, text: p_("Blog", "Your blog uses WordPress, the software that publishes your posts as a website. You can write posts and manage your blog in Elten. You do not need to configure WordPress to start blogging.\n\nA domain is your blog's web address. Your blog already has one; you can change it in the blog settings. The settings also contain My WordPress account, where you can find your WordPress username and set a separate password, and a link to the WordPress admin panel. That panel opens in your browser and offers additional website settings."))
+    configure = Button.new(p_("Blog", "Configure blog"))
+    back = Button.new(p_("Blog", "Go to blog list"))
+    form = Form.new([information, configure, back])
+    configure_blog = false
+    configure.on(:press) do
+      configure_blog = true
+      form.resume
+    end
+    back.on(:press) { form.resume }
+    form.accept_button = back
+    form.cancel_button = back
+    form.wait
+    configure_blog
   end
 end
 
 class Scene_Blog_Posts
+  include BlogTreeNavigation
+
   SORT_POSTS_BY_BLOG = "blog"
   SORT_POSTS_BY_DATE = "date"
-  def initialize(owner,id,categoryselindex=0,postselindex=0,search=nil,page=0)
+  def initialize(owner,id,categoryselindex=0,postselindex=0,search=nil,page=0, parent: nil)
     @owner=owner
     @id = id
     @categoryselindex = categoryselindex
     @postselindex = postselindex
     @search=search
-    @topage=page
-    @isowner=(@id.is_a?(Integer)&&(blogowners(owner)||"").include?(Session.name))
-    end
+    @page = [page, 1].max
+    @parent = parent
+  end
+
   def main
+    @isowner = @id.is_a?(Integer) && (blogowners(@owner) || []).include?(Session.name)
+    resume = @resume_posts
+    @resume_posts = false
+    if resume && @sel && @id.is_a?(Integer)
+      update_post_rows
+      focus_blog_list
+      return browse_posts
+    end
     @mentions=[]
     if @id=="MENTIONED" or @id=="NEWMENTIONED"
       begin
@@ -287,19 +334,10 @@ class Scene_Blog_Posts
                     @mentions.push(mention)
                   end
       end
-        id = @id
-        id=0 if @id==-1
-        @page=1
-        @post = []
-        @sel = TableBox.new(["", p_("Blog", "Author"), p_("Blog", "Comments")], [], index: 0, header: "")
-if @topage==0
-        load_posts(@page)
-      else
-        for i in 1..@topage
-          load_posts(i)
-        end
-        @page=@topage
-        end
+    index = @sel ? @sel.index : @postselindex
+    selected = @post[index] if @post
+    @sel = TableBox.new(["", p_("Blog", "Author"), p_("Blog", "Comments")], [], index: 0, header: "")
+    return unless reload_post_pages
 if @post.size==0 and @id=="NEW"
   alert(p_("Blog", "No new comments on your blog."))
   $scene=Scene_Notifications.new
@@ -317,52 +355,104 @@ if @post.size==0 and @id=="NEW"
   $scene=Scene_Notifications.new
   return
 end
-@sel.index=@postselindex
-@sel.focus
+if selected
+  restored = @post.index do |post|
+    post.id == selected.id && post.owner == selected.owner && post.mention&.id == selected.mention&.id
+  end
+  index = restored if restored
+end
+@sel.index = index.clamp(0, [@sel.rows.size - 1, 0].max)
+focus_blog_list
 @sel.on(:move) {play_sound("file_audio", volume: 50, pitch: 50, pan: @sel.lpos) if @post[@sel.index]!=nil && (@post[@sel.index].audio || @post[@sel.index].audio_url.to_s!="")}
 @sel.trigger(:move)
+@sel.add_tip(p_("Blog", "Press Shift+Enter on Load more to load up to ten pages at once."))
 @sel.bind_context{|menu|context(menu)}
-loop do
-  loop_update
-  @sel.update
-  update
-  break if $scene != self
+    browse_posts
   end
-end
-def update
-  if key_pressed?(:key_escape) or (key_pressed?(:key_left) and !key_held?(0x10))
-    if @id!=-1
-    if @id == "NEW" or @id == "NEWFOLLOWED" or @id=="NEWFOLLOWEDBLOGS"
-      $scene = Scene_Notifications.new
-      elsif @id == "FOLLOWED"
-      $scene = Scene_Blog.new(7)
-      elsif @id == "MENTIONED"
-      $scene = Scene_Blog.new(8)
-      else
-    $scene = Scene_Blog_Main.new(@owner,@categoryselindex,$blogreturnscene)
+
+  def resume_posts
+    @resume_posts = true
   end
-else
-  $scene=Scene_Blog_List.new
-  end
-  end
-  if key_pressed?(:key_enter) or (key_pressed?(:key_right) and !key_held?(0x10))
-      bopen
+
+  def browse_posts
+    loop do
+      loop_update
+      @sel.update
+      update
+      break if $scene != self
     end
   end
-  def load_posts(page)
+
+def update
+  if key_pressed?(:key_escape) or (key_pressed?(:key_left) and !key_held?(0x10))
+    return return_to_blog_parent(@parent) if @parent
+    parent = case @id
+    when "NEW", "NEWFOLLOWED", "NEWFOLLOWEDBLOGS", "NEWMENTIONED"
+      Scene_Notifications.new
+    when "FOLLOWED" then Scene_Blog.new(7)
+    when "MENTIONED" then Scene_Blog.new(8)
+    when -1 then Scene_Blog_List.new
+    else Scene_Blog_Main.new(@owner, @categoryselindex)
+    end
+    return return_to_blog_parent(parent)
+  end
+  if key_pressed?(:key_enter) or (key_pressed?(:key_right) and !key_held?(0x10))
+      bopen(key_held?(0x10) ? 10 : 1)
+    end
+  end
+  def reload_post_pages
+    @post = []
+    1.upto(@page) do |page|
+      load_posts(page)
+      return false if $scene != self
+      break unless @sel.rows.size > @post.size
+    end
+    true
+  end
+
+  def load_posts(page, jump: false)
     id=@id
     id=0 if @id==-1
-    @owner=Session.name if id.to_i.to_s!=id.to_s
+    owner = id.to_i.to_s == id.to_s ? @owner : Session.name
     begin
-    blogtemp = EltenLink::Blog.posts(elten_link, blog: @owner, category_id: id, page: page, search: @search)
-rescue EltenLink::Error
-  alert(_("Error"))
-  $scene = Scene_Main.new
-  return
+      blogtemp = EltenLink::Blog.posts(elten_link, blog: owner, category_id: id, page: page, search: @search)
+    rescue EltenLink::Error
+      alert(_("Error"))
+      $scene = Scene_Main.new unless jump
+      return false
+    end
+    apply_posts(page, blogtemp.posts, blogtemp.more, jump: jump)
+  end
+
+  def load_more_external_posts(count)
+    client = elten_link
+    pages = []
+    begin
+      EltenAPI::Tasks.run(title: p_("Blog", "Loading older posts. Press Escape to cancel.")) do |progress, token|
+        EltenLink::Blog.each_external_post_page(client, blog: @owner, category_id: @id == -1 ? 0 : @id,
+          page: @page + 1, search: @search, count: count, cancellation_token: token) do |result|
+          pages << result
+          progress.update(pages.size, total: result.more ? count : pages.size)
+        end
+      end
+    rescue EltenAPI::Tasks::Cancelled
+      # Keep completed pages just as we do when a later request fails.
+    rescue EltenLink::Error
+      alert(p_("Blog", "Could not load more posts. Try again later."))
+    end
+    return if pages.empty? || $scene != self
+
+    apply_posts(@page + pages.size, pages.flat_map(&:posts), pages.last.more)
+  end
+
+  def apply_posts(page, posts, more, jump: false)
+if jump && posts.empty?
+  alert(p_("Blog", "There are no posts on this page."))
+  return false
 end
-post=nil
-@post = [] if @id == "NEWFOLLOWEDBLOGS"
-for source in blogtemp.posts
+@post = [] if jump
+first_new_index = @post.size
+for source in posts
   post=Struct_Blog_Post.new(source.id)
   post.name = source.name
     post.unread=source.unread
@@ -385,9 +475,18 @@ for source in blogtemp.posts
   @post.push(post)
   end
 end
+first_new = @post[first_new_index]
 if @id == "NEWFOLLOWEDBLOGS" and LocalConfig["BlogPostsSortBy", SORT_POSTS_BY_BLOG, type: :string] == SORT_POSTS_BY_DATE
+  first_new = @post.drop(first_new_index).max_by(&:date)
   @post = @post.sort_by { |p| p.date * -1 }
 end
+@more_posts = more
+update_post_rows
+@page = page
+first_new
+end
+
+  def update_post_rows
 @sel.rows=@post.map{|s|
 tmp=""
 tmp+=s.name
@@ -400,7 +499,7 @@ s.author,
 s.comments.to_s
 ]
 }
-if blogtemp.more
+if @more_posts
   @sel.rows.push([p_("Blog", "Load more"), nil, nil])
 end
 @sel.setcolumn(@sel.column)
@@ -410,21 +509,35 @@ new_status=ListBox.item_status("listbox_itemnew", p_("Blog", "New"), p_("Blog", 
   @sel.set_row_state(i, new_status) if post.unread
 end
 end
-def bopen
-  if @sel.index<@post.size
-  $scene = Scene_Blog_Read.new(@post[@sel.index],@id,@categoryselindex,@sel.index, nil,@page, @search)
-else
-  @page+=1
-  load_posts(@page)
-  @sel.say_option
+
+  def bopen(pages = 1)
+    if @sel.index < @post.size
+      $scene = Scene_Blog_Read.new(@post[@sel.index], @id, @categoryselindex, @sel.index, self, @page, @search)
+    elsif @sel.index < @sel.rows.size
+      if @id.is_a?(Integer) && @owner.to_s.start_with?("[*")
+        first_new = load_more_external_posts(pages)
+      else
+        first_new = nil
+        pages.times do
+          loaded = load_posts(@page + 1)
+          return if $scene != self
+          first_new ||= loaded
+          break unless @more_posts
+        end
+      end
+      return if $scene != self
+      @sel.index = @post.index(first_new) || [@sel.rows.size - 1, 0].max
+      @sel.focus(announce_header: false)
+      @sel.trigger(:move)
+    end
   end
-  end
+
   def postdelete
     confirm(p_("Blog", "Are you sure you want to delete post %{post}?")%{ :post => @post[@sel.index].name}) {
     begin
     EltenLink::Blog.delete_post(elten_link, blog: @owner, post_id: @post[@sel.index].id)
-    rescue EltenLink::Error
-      alert(_("Error"))
+    rescue EltenLink::Error => error
+      alert(error.wordpress_reason || error.code || _("Error"))
     else
       alert(p_("Blog", "Post deleted"))
       @post.delete_at(@sel.index)
@@ -439,13 +552,25 @@ else
     menu.option(p_("Blog", "Select")) {
       bopen
     }
+    if @id.is_a?(Integer)
+      menu.option(p_("Blog", "Go to page")) {
+        page = input_text(p_("Blog", "Page number"), flags: EditBox::Flags::Numbers, text: @page.to_s, escapable: true)
+        next if page.nil? || page.empty?
+        if page.to_i < 1
+          alert(p_("Blog", "Enter a page number greater than zero."))
+        elsif load_posts(page.to_i, jump: true)
+          @sel.index = 0
+          @sel.focus
+        end
+      }
+    end
     if @post.size>0 && @sel.index < @post.size
       if @isowner
     menu.option(p_("Blog", "Edit"), nil, "e") {
-      $scene = Scene_Blog_PostEditor.new(@owner,@post[@sel.index].id,@id,@categoryselindex,@sel.index)
+      $scene = Scene_Blog_PostEditor.new(@owner,@post[@sel.index].id,@id,@categoryselindex,@sel.index, return_scene: self)
     }
     menu.option(p_("Blog", "Move to another blog")) {
-      $scene = Scene_Blog_Post_Move.new(@owner,@id,@post[@sel.index].id,@categoryselindex,@sel.index)
+      $scene = Scene_Blog_Post_Move.new(@owner,@id,@post[@sel.index].id,@categoryselindex,@sel.index, return_scene: self)
     }
     menu.option(_("Delete"), nil, :del) {
       postdelete
@@ -465,7 +590,8 @@ else
       LocalConfig["BlogPostsSortBy"] = SORT_POSTS_BY_BLOG
       info = p_("Blog", "Posts sorted by blog.")
     end
-    load_posts(@page)
+    next unless reload_post_pages
+    @sel.index = @sel.index.clamp(0, [@sel.rows.size - 1, 0].max)
     alert(info)
     }
     end # if @id=="NEWFOLLOWEDBLOGS"
@@ -498,8 +624,9 @@ else
             @sel.focus
             break
           end
-          if (key_pressed?(:key_enter) or key_pressed?(:key_space)) and form.index == 2
-            selections = lst_users.multiselections()
+          if btn_mentionOK.pressed? || main_shortcut_pressed?(:enter)
+            selections = lst_users.multiselections
+            next if selections.empty?
             begin
               selected_users = selections.map { |index| users[index] }
               EltenLink::Blog.send_mentions(elten_link, users: selected_users, message: form.fields[1].text, blog: @post[@sel.index].owner, post_id: @post[@sel.index].id)
@@ -544,7 +671,7 @@ else
   end
 if @isowner and @id != "NEW" and @id != "FOLLOWED" and @id != "NEWFOLLOWED"
   menu.option(p_("Blog", "New post"), nil, "n") {
-$scene = Scene_Blog_PostEditor.new(@owner,0,@id,@categoryselindex)
+$scene = Scene_Blog_PostEditor.new(@owner,0,@id,@categoryselindex, return_scene: self)
 }
 end
         end
@@ -609,6 +736,10 @@ end
 @fields = []
 fdate=""
 comments_count = @posts.size - 1
+if @scene.is_a?(Scene_Blog_Posts) && !@posts.empty?
+  @post.comments = comments_count
+  @post.unread = false
+end
 for i in 0..@posts.size-1
 field_index=(i==0?i:(i+2))
 @fields[field_index] = EditBox.new(@posts[i].author,type: EditBox::Flags::MultiLine|EditBox::Flags::ReadOnly|EditBox::Flags::HTML,text: format(@posts[i], i, comments_count),quiet: true)
@@ -652,6 +783,7 @@ else
   else
     $scene = @scene
     end
+  return
 end
 if Session.logged?
   @comment_field = EditBox.new(p_("Blog", "Your comment"), type: EditBox::Flags::MultiLine, text: @comment_field&.text.to_s, quiet: true)
@@ -672,7 +804,7 @@ else
   @fields.push(nil)
   end
 @fields.push(Button.new(p_("Blog", "Return")))
-@postcur=@knownposts+2 if @first_unread && @knownposts<@posts.size
+@postcur = first_unread_comment_field || 0 if @first_unread
 @form = Form.new(@fields,index: @postcur,quiet: true)
 if @comments==0
   @form.fields[-3]=nil
@@ -685,11 +817,14 @@ loop do
   loop_update
   @form.update
   update
-  if @form.fields[@form.fields.size-4]!=nil and @form.fields[@form.fields.size-4].text!="" and @form.fields[@form.fields.size-3]==nil
-    @form.fields[@form.fields.size-3]=Button.new(p_("Blog", "Send"))
-  elsif @form.fields[@form.fields.size-4]!=nil and @form.fields[@form.fields.size-4].text=="" and @form.fields[@form.fields.size-3]!=nil
-    @form.fields[@form.fields.size-3]=nil
+  comment_field = @form.fields[-4]
+  if comment_field
+    if comment_field.text_len.zero?
+      @form.fields[-3] = nil if @form.fields[-3]
+    else
+      @form.fields[-3] ||= Button.new(p_("Blog", "Send"))
     end
+  end
   break if $scene != self
   end
 end
@@ -709,8 +844,9 @@ def update
     end
     begin
       comment_status = EltenLink::Blog.create_comment(elten_link, blog: @post.owner, post_id: @post.id, content: txt)
-    rescue EltenLink::Error
-      alert(_("Error"))
+    rescue EltenLink::Error => error
+      reason = error.wordpress_reason || error.code || error.message
+      alert(p_("Blog", "Could not create the comment: %{error}") % { error: reason })
     else
       @comment_field.set_text("")
       @comment_draft&.sent
@@ -727,18 +863,24 @@ if (key_pressed?(:key_enter) or key_pressed?(:key_space)) and @form.index == @fo
   return if !confirm_comment_discard
   @form.fields[0]
   txt = @form.fields[0].text
-    $scene = Scene_Blog_PostEditor.new(@post.owner,@post.id,@category,@categoryselindex,@postselindex)
+    $scene = Scene_Blog_PostEditor.new(@post.owner,@post.id,@category,@categoryselindex,@postselindex, return_scene: (@scene if @scene.is_a?(Scene_Blog_Posts)))
     end
   if key_pressed?(:key_escape) or ((key_pressed?(:key_enter) or key_pressed?(:key_space)) and @form.index == @form.fields.size - 1)
   if confirm_comment_discard
 if @scene == nil
     $scene = Scene_Blog_Posts.new(@post.owner,@category,@categoryselindex,@postselindex, @search, @page)
   else
+    @scene.resume_posts if @scene.is_a?(Scene_Blog_Posts)
     $scene = @scene
     end
     end
   end
 end
+def first_unread_comment_field
+  entry_index = [@knownposts, 1].max
+  entry_index + 2 if entry_index < @posts.size
+end
+
 def confirm_comment_discard
   @comment_draft == nil || @comment_draft.close
 end
@@ -821,9 +963,9 @@ def context(menu)
       @form.index=@postcur=@form.fields.size-5
       @form.focus
     }
-    if @knownposts<@posts.size
+    if (field = first_unread_comment_field)
         m.option(p_("Blog", "Go to first unread comment"), nil, "u") {
-      @form.index=@postcur=@knownposts+2
+      @form.index=@postcur=field
       @form.focus
     }
     end
@@ -837,8 +979,13 @@ def context(menu)
     if ind>0 and @isowner
     menu.option(p_("Blog", "Delete this comment")) {
          confirm(p_("Blog", "Are you sure you want to delete this comment?")) {
+         begin
          EltenLink::Blog.comment_delete(elten_link, blog: @post.owner, comment_id: @posts[ind].id)
+         rescue EltenLink::Error => error
+           alert(p_("Blog", "Could not delete the comment: %{error}") % { error: error.message })
+         else
          main
+         end
          }
     }
     end
@@ -912,8 +1059,9 @@ def context(menu)
         @form.focus
         break
       end
-      if (key_pressed?(:key_enter) or key_pressed?(:key_space)) and form.index == 2
-        selections = lst_users.multiselections()
+      if btn_mentionOK.pressed? || main_shortcut_pressed?(:enter)
+        selections = lst_users.multiselections
+        next if selections.empty?
         begin
           selected_users = selections.map { |index| users[index] }
           EltenLink::Blog.send_mentions(elten_link, users: selected_users, message: form.fields[1].text, blog: @post.owner, post_id: @post.id)
@@ -934,19 +1082,20 @@ end
 
 
 class Scene_Blog_List
+  include BlogTreeNavigation
+
   def initialize(type=0, scene=nil, blog=nil)
     @type=type
     @scene=scene
     @blog=blog
     end
   def main
+index = @sel&.index || 0
 @sel = TableBox.new([nil,nil,p_("Blog", "Author"), p_("Blog", "Posts"), p_("Blog", "Comments"), p_("Blog", "Last post")],[],index: 0,header: p_("Blog", "Blogs list"))
 @sel.bind_context{|menu|context(menu)}
-refresh
-@sel.index=$bloglistindex||0
-@sel.index=0 if @sel.index>=@sel.options.size
-@sel.focus
-$bloglistindex=0
+refresh(index)
+return if $scene != self
+focus_blog_list
 loop do
   loop_update
   @sel.update
@@ -956,21 +1105,19 @@ loop do
 end
 def update
   if key_pressed?(:key_escape) or (!key_held?(0x10)&&key_pressed?(:key_left))
-    if @scene==nil
-    t=0
-    t=@type+1 if @type.is_a?(Integer)
-    $scene = Scene_Blog.new(t)
-  else
-    $scene=@scene
-    end
+    parent = @scene || Scene_Blog.new(@type.is_a?(Integer) ? @type + 1 : 0)
+    return return_to_blog_parent(parent)
   end
-      if (key_pressed?(:key_enter) or key_pressed?(:key_right)) && !key_held?(0x10) and @blogs.size>0
-     $bloglistindex = @sel.index
-        $scene = Scene_Blog_Main.new(@blogs[@sel.index].id,0,$scene)
-      end
-    end
+  if (key_pressed?(:key_enter) || key_pressed?(:key_right)) && !key_held?(0x10) && !@blogs.empty?
+    open_blog
+  end
+end
+
+def open_blog
+  $scene = Scene_Blog_Main.new(@blogs[@sel.index].id, 0, self).enter_from_blog_tree
+end
+
 def blogfollowers
-  $bloglistindex = @sel.index
              $scene = Scene_Blog_Followers.new(@blogs[@sel.index].id,$scene)
 end
 def blogcoworkers
@@ -1016,8 +1163,8 @@ def blogdelete
     confirm(p_("Blog", "All posts written on this blog will be lost. Are you sure you want to continue?")) {
   begin
   EltenLink::Blog.delete_blog(elten_link, blog: @blogs[@sel.index].id)
-  rescue EltenLink::Error
-    alert(_("Error"))
+  rescue EltenLink::Error => error
+    alert(error.wordpress_reason || error.code || _("Error"))
     return
   end
   alert(p_("Blog", "Blog deleted"))
@@ -1025,7 +1172,8 @@ def blogdelete
   }
   } 
 end
-def refresh
+def refresh(index = @sel.index)
+selected = @blogs[index] if @blogs
 @blogs=[]
   sel = []
   if @blog==:library
@@ -1090,7 +1238,7 @@ sel.push([b.name, b.description, b.id[2..-2], nil, nil, nil])
    end
    knownlanguages = Session.languages.split(",").map{|lg|lg.upcase}
 items=blogtemp.size
-if @scene!=nil && items==0
+if @scene && !@scene.is_a?(Scene_Blog) && items==0
   alert(p_("Blog", "No blogs found"))
   $scene=@scene
   return
@@ -1121,6 +1269,11 @@ end
 end
 @sel.rows=sel
 @sel.reload
+if selected
+  restored = @blogs.index { |blog| blog.id == selected.id }
+  index = restored if restored
+end
+@sel.index = index.clamp(0, [@blogs.size - 1, 0].max)
 end
 def addlib(blog)
     langs=[]
@@ -1164,18 +1317,17 @@ if blog.elten
 b.each{|u| menu.useroption(u)}
 end
 menu.option(p_("Blog", "Open")) {
-  $bloglistindex = @sel.index
-        $scene = Scene_Blog_Main.new(@blogs[@sel.index].id,0,$scene)
+  open_blog
 }
 menu.option(p_("Blog", "Show all posts"), nil, :shift_enter) {
-$bloglistindex = @sel.index
-$scene = Scene_Blog_Posts.new(@blogs[@sel.index].id,-1,0,0)
+  $scene = Scene_Blog_Posts.new(@blogs[@sel.index].id, -1, parent: self).enter_from_blog_tree
 }
 menu.option(p_("Blog", "Search"), nil, "f") {
 phrase = input_text(p_("Blog", "Enter text to search"), flags: 0, text: "", escapable: true)
 if phrase!=nil
-$bloglistindex = @sel.index
-$scene = Scene_Blog_Posts.new(@blogs[@sel.index].id,-1,0,0,phrase)
+  $scene = Scene_Blog_Posts.new(@blogs[@sel.index].id, -1, 0, 0, phrase, parent: self)
+else
+  @sel.focus
 end
 }
 if blog.elten
@@ -1194,17 +1346,17 @@ if b.include?(Session.name)
     confirm(p_("Blog", "Are you sure you want to stop contributing to this blog?")) {
     begin
       EltenLink::Blog.leave_coworkers(elten_link, blog: @blogs[@sel.index].id)
-    rescue EltenLink::Error
-      alert(_("Error"))
+    rescue EltenLink::Error => error
+      alert(error.wordpress_reason || error.code || _("Error"))
     else
     alert(p_("Blog", "Blog left"))
   end
-  $scene=Scene_Blog_List.new(@type, @scene)
+    refresh
+    @sel.focus if $scene == self
     }
     }
     end
       menu.option(p_("Blog", "Recategorize")) {
-  $bloglistindex = @sel.index
   $scene = Scene_Blog_Recategorize.new(@blogs[@sel.index].id,$scene)
   }
   if b[0]==Session.name
@@ -1290,22 +1442,15 @@ confirm(p_("Blog", "All posts on this blog will be marked as read. Do you want t
 end
 end
 menu.option(p_("Blog", "Create new blog"), nil, "n") {
-can=true
-begin
-b=EltenLink::Blog.managed(elten_link)
-rescue EltenLink::Error
-      alert(_("Error"))
-      $scene=Scene_Main.new
-      can=false
-    else
-      can=false if b.size>0 && !requires_premiumpackage("scribe")
-    end
-    if can==true
-$bloglistindex = @sel.index
-$scene=Scene_Blog_Create.new(true, $scene)
-else
-  alert(p_("Blog", "You cannot create more blogs"))
+  begin
+    managed = EltenLink::Blog.managed(elten_link)
+  rescue EltenLink::Error
+    alert(_("Error"))
+    next
   end
+  next if !managed.empty? && !requires_premiumpackage("scribe")
+
+  $scene = Scene_Blog_Create.new(true, $scene)
 }
 if !@type.is_a?(String)
 if Session.languages.size>0
@@ -1362,8 +1507,8 @@ class Scene_Blog_Profile
         if j['display_name']!=""
         begin
         EltenLink::Blog.profile_set(elten_link, profile: j)
-        rescue EltenLink::Error
-          alert(_("Error"))
+        rescue EltenLink::Error => error
+          alert(error.wordpress_reason || error.code || _("Error"))
         else
           alert(_("Saved"))
                             speech_wait
@@ -1397,8 +1542,8 @@ class Scene_Blog_Profile
         if nps!=nil and rps!=nil
 begin
 EltenLink::Blog.profile_change_password(elten_link, elten_password: ps, wordpress_password: rps)
-rescue EltenLink::Error
-  alert(_("Error"))
+rescue EltenLink::Error => error
+  alert(error.wordpress_reason || error.code || _("Error"))
 else
   alert(_("Saved"))
 end
@@ -1502,7 +1647,8 @@ end
 end
 
 class Scene_Blog_Post_Move
-  def initialize(owner,category,post,categoryselindex=0,postselindex=0)
+  def initialize(owner,category,post,categoryselindex=0,postselindex=0, return_scene: nil)
+    @return_scene = return_scene
     @owner=owner
     @category=category
     @post=post
@@ -1530,8 +1676,8 @@ class Scene_Blog_Post_Move
         if @form.fields[2].pressed?
 begin
 EltenLink::Blog.move_post(elten_link, blog: @owner, post_id: @post, destination: @blogids[@form.fields[0].index], move_type: @form.fields[1].index)
-rescue EltenLink::Error
-  alert(_("Error"))
+rescue EltenLink::Error => error
+  alert(error.wordpress_reason || error.code || _("Error"))
 else
   alert(p_("Blog", "The post has been moved."))
 end
@@ -1540,7 +1686,7 @@ break
           end
         break if key_pressed?(:key_escape) or @form.fields[3].pressed?
                   end
-    $scene = Scene_Blog_Posts.new(@owner,@category,@categoryselindex,@postselindex)
+    $scene = @return_scene || Scene_Blog_Posts.new(@owner,@category,@categoryselindex,@postselindex)
   end
 end
 
@@ -1646,8 +1792,8 @@ def apply_settings
   begin
     EltenLink::Blog.options_set(elten_link, blog: @blog, options: j)
     @changed=false
-  rescue EltenLink::Error
-    alert(_("Error"))
+  rescue EltenLink::Error => error
+    alert(error.wordpress_reason || error.code || _("Error"))
   end
   end
 def make_window
@@ -1803,8 +1949,8 @@ def load_others
   make_setting(p_("Blog", "Open WordPress admin panel in my browser"), :custom, Proc.new{
 begin
 bt=EltenLink::Blog.domain_info(elten_link, blog: @blog)
-rescue EltenLink::Error
-      alert(_("Error"))
+rescue EltenLink::Error => error
+      alert(error.wordpress_reason || error.code || _("Error"))
       return $scene=Scene_Main.new
 else
   d="https://"+bt.domain+"/wp-admin"
@@ -1961,8 +2107,8 @@ class Scene_Blog_Tags
     if tagname!=nil
       begin
       tagid=EltenLink::Blog.tag_create(elten_link, blog: @owner, name: tagname)
-      rescue EltenLink::Error
-        alert(_("Error"))
+      rescue EltenLink::Error => error
+        alert(error.wordpress_reason || error.code || _("Error"))
       else
         @tags.push(Struct_Blog_Tag.new(tagid.to_i))
         @tags.last.name=tagname
@@ -2008,19 +2154,47 @@ class Scene_Blog_Tags
     end
   
 class Scene_Blog_PostEditor
-  def initialize(owner,post=0,category=0,categoryselindex=0,postselindex=0)
+  def initialize(owner,post=0,category=0,categoryselindex=0,postselindex=0, return_scene: nil)
+    @return_scene = return_scene
   @owner=owner
   @post=post
   @category = category
 @categoryselindex = categoryselindex
 @postselindex = postselindex
   end
+  def show_publish_error(message, error)
+    code = error.respond_to?(:code) ? error.code.to_s : ""
+    details = error.message.to_s.strip
+    details = error.class.to_s if details == ""
+    details += " (#{code})" if code != "" && !details.include?(code)
+    wordpress_reason = error.wordpress_reason if error.is_a?(EltenLink::Error)
+    diagnostic = [wordpress_reason, details].compact.join(" - ")
+    trace = Array(error.backtrace).first(8).join("\n")
+    Log.warning("Blog publishing failed: #{error.class}: #{diagnostic}\n#{trace}")
+    alert(message % { error: wordpress_reason || details })
+  rescue StandardError => display_error
+    Log.warning("Blog publishing error reporting failed: #{display_error.class}: #{display_error.message}")
+    alert(_("Error"))
+  end
   def main
     resetdate=false
+    audio_draft_key=Digest::SHA256.hexdigest("#{@owner.to_s.downcase}:#{@post.to_i}")[0, 24]
+    audio_directory=Dirs.temp
+    if @post==0
+      begin
+        account_key=Digest::SHA256.hexdigest(Session.name.to_s.downcase)
+        audio_directory=EltenPath.join(Dirs.eltendata, "drafts", account_key, "blog_post_audio")
+        FileUtils.mkdir_p(audio_directory)
+      rescue StandardError => error
+        Log.warning("Cannot prepare persistent blog audio draft directory: #{error.class}: #{error.message}")
+        audio_directory=Dirs.temp
+      end
+    end
+    audio_draft_path=EltenPath.join(audio_directory, "audioblogpost-#{audio_draft_key}.opus")
     begin
     bt = EltenLink::Blog.categories(elten_link, blog: @owner)
-    rescue EltenLink::Error
-      alert(_("Error"))
+    rescue EltenLink::Error => error
+      show_publish_error(p_("Blog", "The post editor could not load categories. Details: %{error}"), error)
       speech_wait
       return $scene=Scene_Main.new
     end
@@ -2033,8 +2207,8 @@ class Scene_Blog_PostEditor
     end
         begin
         bt = EltenLink::Blog.tags_list(elten_link, blog: @owner)
-    rescue EltenLink::Error
-      alert(_("Error"))
+    rescue EltenLink::Error => error
+      show_publish_error(p_("Blog", "The post editor could not load tags. Details: %{error}"), error)
       speech_wait
       return $scene=Scene_Main.new
     end
@@ -2049,7 +2223,7 @@ class Scene_Blog_PostEditor
 edt_title = EditBox.new(p_("Blog", "Post title"),text: "",quiet: true),
 lst_editor = ListBox.new([p_("Blog", "Rich-text editor"), p_("Blog", "Source editor (HTML and WordPress shortcodes)")], header: p_("Blog", "Editor")),
 edt_post = EditBox.new(p_("Blog", "Post"), type: EditBox::Flags::MultiLine|EditBox::Flags::HTML|EditBox::Flags::Formattable,text: "",quiet: true),
-btn_audio = OpusRecordButton.new(p_("Blog", "Audio content"), EltenPath.join(Dirs.temp, "audioblogpost.opus"), max_bitrate: 128),
+btn_audio = OpusRecordButton.new(p_("Blog", "Audio content"), audio_draft_path, max_bitrate: 128),
 lst_categories = ListBox.new(@categories.map{|c|c.name},header: p_("Blog", "Post categories"),index: 0,flags: ListBox::Flags::MultiSelection),
 lst_tags = ListBox.new(@tags.map{ |t| t.name}, header: p_("Blog", "Post tags"), index: 0, flags: ListBox::Flags::MultiSelection),
 lst_visibility = ListBox.new([p_("Blog", "Show to everyone"),p_("Blog", "Show to Elten users only")],header: p_("Blog", "Visibility")),
@@ -2064,6 +2238,10 @@ lst_tags.bind_context{|menu|
 menu.option(p_("Blog", "Add tag to this post"), nil, "n") {
 tagname=input_text(p_("Blog", "Tag to add"), flags: 0, text: "", escapable: true)
 if tagname!=nil
+tagname=tagname.strip
+if tagname==""
+  alert(p_("Blog", "Enter a tag name."))
+else
 tagindex=-1
 for i in 0...@tags.size
   if @tags[i].name.downcase==tagname.downcase
@@ -2075,8 +2253,9 @@ if tagindex==-1 and confirm(p_("Blog", "This tag does not exist. Do you want to 
   tagid=-1
   begin
     tagid=EltenLink::Blog.tag_create(elten_link, blog: @owner, name: tagname).to_i
-  rescue EltenLink::Error
-    tagid=-1
+    alert(p_("Blog", "The tag could not be created because the server returned an invalid identifier.")) if tagid<=0
+  rescue EltenLink::Error => error
+    show_publish_error(p_("Blog", "The tag could not be created. Details: %{error}"), error)
   end
   if tagid>0
     @tags.push(Struct_Blog_Tag.new(tagid))
@@ -2091,23 +2270,17 @@ if tagindex>=0
   lst_tags.focus
   end
 end
+end
 }
 }
-changed=false
-edt_title.on(:delete) {changed=true}
-edt_title.on(:insert) {changed=true}
-edt_post.on(:delete) {changed=true}
-edt_post.on(:insert) {changed=true}
-edt_excerpt.on(:delete) {changed=true}
-edt_excerpt.on(:insert) {changed=true}
 for i in 0...@categories.size
   lst_categories.selected[i] = true if @categories[i].id == @category
 end
 if @post>0
   begin
   bt=EltenLink::Blog.post_details(elten_link, blog: @owner, post_id: @post)
-  rescue EltenLink::Error
-    alert(_("Error"))
+  rescue EltenLink::Error => error
+    show_publish_error(p_("Blog", "The post could not be loaded for editing. Details: %{error}"), error)
       speech_wait
       return $scene=Scene_Main.new
     end
@@ -2130,7 +2303,7 @@ ph=$1
 ph[0..0]="" if ph[0..0]=="\""
 ph.chop! if ph[-1..-1]=="\""
 ph = EltenLink::Client.absolute_api_url(ph)
-    btn_audio.set_source(ph)
+    btn_audio.set_source(ph, changed: false, needs_upload: false)
     ""
     }
     edt_title.set_text(title)
@@ -2147,7 +2320,7 @@ ph = EltenLink::Client.absolute_api_url(ph)
     end
     if @post == 0
       @draft = Draft.new(@owner.to_s.downcase, config_key: "BlogPostsDrafts", collection: "blog_post_drafts",
-        empty: proc { |data| %w[text title excerpt].all? { |field| data[field].to_s == "" } })
+        empty: proc { |data| %w[text title excerpt].all? { |field| data[field].to_s == "" } && data["audio"] != true })
       data = @draft.restore({ "text" => "" }, editor: true)
       edt_title.set_text(data.fetch("title", ""))
       edt_excerpt.set_text(data.fetch("excerpt", ""))
@@ -2165,7 +2338,13 @@ ph = EltenLink::Client.absolute_api_url(ph)
       if data["tags"].is_a?(Array)
         @tags.each_with_index { |tag, index| lst_tags.selected[index] = data["tags"].include?(tag.id) }
       end
-      changed = true if data["text"] != ""
+      if data["audio"] == true
+        if File.file?(audio_draft_path)
+          btn_audio.set_source(audio_draft_path)
+        else
+          alert(p_("Blog", "The audio saved with this draft is no longer available on this device."))
+        end
+      end
     end
     @lasteditor=lst_editor.index
     lst_editor.on(:move) {
@@ -2190,6 +2369,7 @@ if @draft
       "categories" => @categories.each_with_index.select { |_, index| lst_categories.selected[index] }.map { |category, _| category.id },
       "tags" => @tags.each_with_index.select { |_, index| lst_tags.selected[index] }.map { |tag, _| tag.id },
       "private" => lst_visibility.index == 1, "comments" => chk_comments.checked, "schedule" => chk_schedule.checked,
+      "audio" => btn_audio.source == audio_draft_path && File.file?(audio_draft_path),
       "date" => [btn_scheduledate.year, btn_scheduledate.month, btn_scheduledate.day, btn_scheduledate.hour, btn_scheduledate.min, btn_scheduledate.sec] }
   }
   @form.focus
@@ -2203,6 +2383,23 @@ else
  @form.hide(btn_scheduledate) 
 end
 }
+editor_state = proc {
+  {
+    "title" => edt_title.text,
+    "text" => lst_editor.index == 0 ? edt_post.text_html : edt_post.text,
+    "editor" => lst_editor.index,
+    "excerpt" => edt_excerpt.text,
+    "categories" => @categories.each_with_index.select { |_, index| lst_categories.selected[index] }.map { |category, _| category.id },
+    "tags" => @tags.each_with_index.select { |_, index| lst_tags.selected[index] }.map { |tag, _| tag.id },
+    "private" => lst_visibility.index,
+    "comments" => chk_comments.checked,
+    "schedule" => chk_schedule.checked,
+    "date" => [btn_scheduledate.year, btn_scheduledate.month, btn_scheduledate.day, btn_scheduledate.hour, btn_scheduledate.min, btn_scheduledate.sec],
+    "audio_source" => btn_audio.source,
+    "audio_changed" => btn_audio.source_changed?
+  }
+}
+original_editor_state = editor_state.call
 loop do
   loop_update
   #if btn_audio.empty?
@@ -2214,7 +2411,11 @@ loop do
     #end
   @form.update
   if key_pressed?(:key_escape) or btn_cancel.pressed?
-    if @draft ? @draft.close(detach: false) : (!changed || confirm(p_("Blog", "Are you sure you want to cancel creating this post?")))
+    if @draft ? @draft.close(detach: false) : (editor_state.call == original_editor_state || confirm(p_("Blog", "Are you sure you want to cancel creating this post?")))
+      if @draft && @draft.last_close_action == :saved
+        alert(p_("Blog", "The draft has been saved. To continue editing it, open the new post editor for this blog again."))
+        break
+      end
       break if btn_audio.delete_audio==true
   end
   end
@@ -2224,6 +2425,9 @@ loop do
     if chk_schedule.checked
       if btn_scheduledate.year==0
         alert(p_("Blog", "Publication date not set"))
+        suc=false
+        @form.index=btn_scheduledate
+        btn_scheduledate.focus
         else
             tim=Time.local(btn_scheduledate.year, btn_scheduledate.month, btn_scheduledate.day, btn_scheduledate.hour, btn_scheduledate.min, btn_scheduledate.sec)
             if tim.to_i<=Time.now.to_i
@@ -2254,52 +2458,94 @@ if suc
   date_value=Time.now.to_i if date_value==nil && resetdate
   excerpt = nil
   excerpt = edt_excerpt.text if edt_excerpt.text!="" || @post>0
-  audio=btn_audio.get_recording_file(true)
-  if audio==nil
-    content = changed ? text : nil
+  audio_url = btn_audio.uploaded_source
+  audio_source = btn_audio.source
+  if audio_source != nil && audio_url == nil && btn_audio.source_needs_upload?
     begin
-      if @post>0
-        EltenLink::Blog.update_post(elten_link, blog: @owner, post_id: @post, title: edt_title.text, content: content, excerpt: excerpt, categories: cats, tags: tagids, private: lst_visibility.index, comments: chk_comments.checked, date: date_value)
-      else
-        EltenLink::Blog.create_post(elten_link, blog: @owner, title: edt_title.text, content: content, excerpt: excerpt, categories: cats, tags: tagids, private: lst_visibility.index, comments: chk_comments.checked, date: date_value)
-      end
-    rescue EltenLink::Error
-      alert(_("Error"))
-      next
-    end
-  else
-   alert(p_("Blog", "Please wait..."))
-        fl=File.binread(audio).to_s.b
-        if fl.byteslice(0, 4)!='OggS'
-          alert(_("Error"))
-          return $scene=Scene_Main.new
+      audio=btn_audio.get_recording_file(true)
+      raise IOError, "Audio encoder did not return a file" if audio==nil
+      invalid_audio=false
+      File.open(audio, "rb") do |file|
+        if file.read(4)!="OggS"
+          invalid_audio=true
         end
-    begin
-      audio_url = EltenLink::Blog.upload_audio(elten_link, blog: @owner, data: fl)
-      if audio_url.to_s == ""
-        alert(_("Error"))
+      end
+      if invalid_audio
+        alert(p_("Blog", "The selected audio file is not a valid Ogg Opus file."))
+        @draft&.autosave
+        @form.index=btn_audio
+        btn_audio.focus
         next
       end
-      audio_content = %Q([audio src="#{audio_url}"][/audio])
-      content = [text.to_s, audio_content].reject { |part| part.to_s.strip == "" }.join("\n\n")
-      if @post>0
-        EltenLink::Blog.update_post(elten_link, blog: @owner, post_id: @post, title: edt_title.text, content: content, excerpt: excerpt, categories: cats, tags: tagids, private: lst_visibility.index, comments: chk_comments.checked, date: date_value)
-      else
-        EltenLink::Blog.create_post(elten_link, blog: @owner, title: edt_title.text, content: content, excerpt: excerpt, categories: cats, tags: tagids, private: lst_visibility.index, comments: chk_comments.checked, date: date_value)
+      client = elten_link
+      audio_url = Tasks.run(title: p_("Blog", "Uploading audio. Press Escape to cancel."), show_after: 0, cancellable: true) do |_progress, cancellation_token|
+        File.open(audio, "rb") do |file|
+          EltenLink::Blog.upload_audio(client, blog: @owner, data: file, cancellation_token: cancellation_token)
+        end
       end
-    rescue EltenLink::Error
-      alert(_("Error"))
+      if audio_url.to_s == ""
+        alert(p_("Blog", "The server did not return an address for the uploaded audio."))
+        @draft&.autosave
+        @form.index=btn_audio
+        btn_audio.focus
+        next
+      end
+      btn_audio.mark_uploaded_source(audio_url)
+    rescue Tasks::Cancelled
+      alert(p_("Blog", "Audio upload cancelled. The recording is still available in the editor."))
+      @draft&.autosave
+      @form.index=btn_audio
+      btn_audio.focus
+      next
+    rescue EltenLink::Error => error
+      show_publish_error(p_("Blog", "The audio could not be uploaded. Details: %{error}"), error)
+      @draft&.autosave
+      @form.index=btn_audio
+      btn_audio.focus
+      next
+    rescue StandardError => error
+      show_publish_error(p_("Blog", "The audio could not be prepared. Details: %{error}"), error)
+      @draft&.autosave
+      @form.index=btn_audio
+      btn_audio.focus
       next
     end
-      end
-        @draft.sent if @draft
-        alert(p_("Blog", "The post has been added."))
+  elsif audio_source != nil && audio_url == nil
+    audio_url = audio_source
+  end
+  content = nil
+  text_changed = @post==0 ? text.to_s!="" : text!=original_editor_state["text"]
+  if text_changed || btn_audio.source_changed?
+    audio_content = audio_url == nil ? nil : %Q([audio src="#{audio_url}"][/audio])
+    content = [text.to_s, audio_content].reject { |part| part.to_s.strip == "" }.join("\n\n")
+  end
+  begin
+    if @post>0
+      EltenLink::Blog.update_post(elten_link, blog: @owner, post_id: @post, title: edt_title.text, content: content, excerpt: excerpt, categories: cats, tags: tagids, private: lst_visibility.index, comments: chk_comments.checked, date: date_value)
+    else
+      EltenLink::Blog.create_post(elten_link, blog: @owner, title: edt_title.text, content: content, excerpt: excerpt, categories: cats, tags: tagids, private: lst_visibility.index, comments: chk_comments.checked, date: date_value)
+    end
+  rescue EltenLink::Error => error
+    show_publish_error(p_("Blog", "The post could not be published. Details: %{error}"), error)
+    @draft&.autosave
+    next
+  rescue StandardError => error
+    show_publish_error(p_("Blog", "The post could not be published. Details: %{error}"), error)
+    @draft&.autosave
+    next
+  end
+        draft_deleted = @draft == nil || @draft.sent(show_error: false)
+        if draft_deleted
+          alert(p_("Blog", "The post has been published."))
+        else
+          alert(p_("Blog", "The post has been published, but its saved draft could not be deleted. If the old draft appears again, discard it instead of publishing it a second time."))
+        end
         btn_audio.delete_audio(true)
         break
       end
       end
   end
-    $scene = Scene_Blog_Posts.new(@owner,@category,@categoryselindex,@postselindex)
+    $scene = @return_scene || Scene_Blog_Posts.new(@owner,@category,@categoryselindex,@postselindex)
   ensure
     @draft&.detach
   end
@@ -2380,8 +2626,8 @@ if suc
     def assign(comment, status)
       begin
       EltenLink::Blog.comment_assign(elten_link, blog: @blog, comment_id: comment.id, status: status)
-      rescue EltenLink::Error
-        alert(_("Error"))
+      rescue EltenLink::Error => error
+        alert(error.wordpress_reason || error.code || _("Error"))
       end
     refresh
     @sel.say_option
@@ -2389,8 +2635,9 @@ if suc
       def deletecomment(comment)
       begin
       EltenLink::Blog.comment_delete(elten_link, blog: @blog, comment_id: comment.id)
-      rescue EltenLink::Error
-        alert(_("Error"))
+      rescue EltenLink::Error => error
+        alert(p_("Blog", "Could not delete the comment: %{error}") % { error: error.message })
+        return
       end
     refresh
     play_sound("editbox_delete")
@@ -2499,8 +2746,8 @@ class Scene_Blog_Domain
   def main
     begin
     bt=EltenLink::Blog.domain_info(elten_link, blog: @blog)
-    rescue EltenLink::Error
-      alert(_("Error"))
+    rescue EltenLink::Error => error
+      alert(error.wordpress_reason || error.code || _("Error"))
       return $scene=Scene_Main.new
     end
     @trname=bt.suggested
@@ -2606,8 +2853,8 @@ if externalchangecheck(dom)==false
 end
 begin
 EltenLink::Blog.domain_change(elten_link, blog: @blog, domain: dom)
-rescue EltenLink::Error
-  alert(_("Error"))
+rescue EltenLink::Error => error
+  alert(error.wordpress_reason || error.code || _("Error"))
   return false
 else
   alert(p_("Blog", "Blog domain changed"))

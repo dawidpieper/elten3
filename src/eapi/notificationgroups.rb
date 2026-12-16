@@ -4,6 +4,7 @@
 module NotificationGroups
   NOTIFICATION_TYPE_ORDER = %w[
     message
+    messagegroupcall
     followedthread
     followedforum
     mention
@@ -12,12 +13,16 @@ module NotificationGroups
     forumpostreportresolved
     friend
     birthday
+    noteshare
+    calendar
+    tasks
     followedblog
     blogcomment
     followedblogpost
     blogfollower
     blogmention
     groupinvitation
+    grouprole
     mtr
     app
     program_updates
@@ -32,15 +37,55 @@ module NotificationGroups
     def virtual?
       virtual == true
     end
+
+    def local?
+      virtual? && app_notification != nil && app_notification.local?
+    end
   end
 
   @@virtual_notification_revoked = {}
   @@virtual_notification_groups = []
+  @@missed_call_groups = {}
   @@virtual_notification_seen_at = {}
   @@virtual_notification_mutex = Mutex.new
 
   def self.default_notification_type_order
     NOTIFICATION_TYPE_ORDER.dup
+  end
+
+  def self.group_message?(payload)
+    payload.is_a?(Hash) && payload["receiver"].to_s.start_with?("[")
+  end
+
+  def self.group_call_title(payload)
+    return unless payload.is_a?(Hash)
+    group = payload["groupname"].to_s.gsub(/[\r\n\t]+/, " ").strip
+    caller = payload["caller"].to_s
+    return if group.empty? || caller.empty?
+
+    p_("Notifications", "%{user} started a voice call in %{group}.") % { user: caller, group: group }
+  end
+
+  def self.note_share_title(payload)
+    return unless payload.is_a?(Hash)
+    owner = payload["owner"].to_s
+    name = payload["name"].to_s.gsub(/[\r\n\t]+/, " ").strip
+    return if owner.empty? || name.empty?
+
+    p_("Notifications", "%{owner} shared the note “%{name}” with you.") % { owner: owner, name: name }
+  end
+
+  def self.group_role_title(payload)
+    return unless payload.is_a?(Hash)
+    group = payload["groupname"].to_s.gsub(/[\r\n\t]+/, " ").strip
+    return if group.empty?
+
+    case payload["role"]
+    when "moderator"
+      p_("Notifications", "You now have moderator privileges in the group %{group}.") % { group: group }
+    when "administrator"
+      p_("Notifications", "You now have administrator privileges in the group %{group}.") % { group: group }
+    end
   end
 
   def self.notification_type_key(cat)
@@ -61,8 +106,42 @@ module NotificationGroups
 
   def self.virtual_notification_groups
     @@virtual_notification_mutex.synchronize do
-      @@virtual_notification_groups.map(&:dup)
+      (@@virtual_notification_groups + @@missed_call_groups.values).map(&:dup)
     end
+  end
+
+  def self.add_missed_call(caller)
+    return if caller.to_s.empty?
+    helper = Object.new.extend(NotificationGroups)
+    key = "virtual:missed_call:#{caller.to_s.downcase}"
+    @@virtual_notification_mutex.synchronize do
+      previous = @@missed_call_groups.delete(key)
+      count = if previous && !@@virtual_notification_revoked[key]
+        previous.payload["count"].to_i + 1
+      else
+        1
+      end
+      @@virtual_notification_revoked.delete(key)
+      @@missed_call_groups[key] = NotificationGroup.new(
+        key: key,
+        cat: "calls",
+        category: helper.send(:p_, "EAPI_UI", "Unanswered calls"),
+        date: Time.now.to_i,
+        revoked: false,
+        ids: [],
+        payload: { "count" => count },
+        payloads: [],
+        fallback_text: helper.send(:p_, "Notifications", "Missed call from %{user}") % { user: caller },
+        virtual: true,
+        action: Proc.new { helper.send(:insert_scene, Scene_CallHistory.new, true) }
+      )
+      while @@missed_call_groups.size > NOTIFICATION_HISTORY_LIMIT
+        oldest_key, = @@missed_call_groups.shift
+        @@virtual_notification_revoked.delete(oldest_key)
+      end
+    end
+    $main_notifications_changed = true
+    Session.notifications_update
   end
 
   def self.refresh_virtual_notifications(updates)
@@ -76,7 +155,17 @@ module NotificationGroups
   end
 
   def self.clear_virtual_notifications
-    store_virtual_notification_groups([])
+    had_calls = @@virtual_notification_mutex.synchronize do
+      present = !@@missed_call_groups.empty?
+      @@missed_call_groups.each_key { |key| @@virtual_notification_revoked.delete(key) }
+      @@missed_call_groups.clear
+      present
+    end
+    changed = store_virtual_notification_groups([])
+    if had_calls && !changed
+      $main_notifications_changed = true
+      Session.notifications_update
+    end
   end
 
   def self.store_virtual_notification_groups(groups)
@@ -107,9 +196,9 @@ module NotificationGroups
 
     Programs.local_entries.filter_map do |entry|
       build_id = EltenLink::System.normalize_build_id(entry.build_id)
-      next if entry.id.to_s.empty? || build_id == nil
+      next if entry.id.to_s.empty? || build_id == nil || entry.branch == "local"
 
-      { "id" => entry.id.to_s, "build_id" => build_id }
+      { "id" => entry.id.to_s, "build_id" => build_id, "branch" => entry.branch }
     end
   rescue Exception => e
     Log.warning("Installed programs update snapshot failed: #{e.class}: #{e.message}")
@@ -283,7 +372,28 @@ module NotificationGroups
   end
 
   def collect_virtual_notification_groups
-    NotificationGroups.virtual_notification_groups
+    groups = NotificationGroups.virtual_notification_groups
+    Programs::LocalNotifications.list(include_revoked: true).each do |notification|
+      group = NotificationGroup.new(
+        key: notification.id,
+        cat: "app",
+        category: notification.program.name.to_s,
+        date: notification.created_at,
+        revoked: notification.revoked?,
+        ids: [],
+        payload: {},
+        payloads: [],
+        event_count: 1,
+        virtual: true,
+        program_class: notification.program,
+        app_notification: notification,
+        presentation: notification.presentation
+      )
+      group.action = action_for(group.cat, group.payload, group: group)
+      group.label = group_label(group)
+      groups << group
+    end
+    groups
   end
 
   def installed_program_update_payload
@@ -298,7 +408,7 @@ module NotificationGroups
     virtual_groups.to_a.each_with_object([]) do |group, result|
       next unless group.virtual?
 
-      group.revoked = virtual_notification_revoked?(group.key)
+      group.revoked = group.local? ? group.app_notification.revoked? : virtual_notification_revoked?(group.key)
       group.label = group_label(group)
       result << group if include_revoked == true || !group.revoked
     end
@@ -309,7 +419,11 @@ module NotificationGroups
   end
 
   def revoke_virtual_notification(group)
-    @@virtual_notification_revoked[group.key.to_s] = true
+    if group.local?
+      return false unless group.app_notification.revoke
+    else
+      @@virtual_notification_revoked[group.key.to_s] = true
+    end
     group.revoked = true
     $main_notifications_changed = true
     Session.notifications_update if defined?(Session)
@@ -346,7 +460,7 @@ module NotificationGroups
     end
     return nil if app_updates.empty?
 
-    key = "virtual:update:programs:#{app_updates.map { |app| "#{app.id}:#{app.build_id.to_s}" }.sort.join("|")}"
+    key = "virtual:update:programs:#{app_updates.map { |app| [app.id, app.branch, app.build_id].compact.join(":") }.sort.join("|")}"
     names = app_updates.map { |app| app.name.to_s }.reject(&:empty?)
     payload = {
       "count" => app_updates.size,
@@ -357,6 +471,7 @@ module NotificationGroups
           "name" => app.name.to_s,
           "version" => app.version.to_s,
           "build_id" => app.build_id,
+          "branch" => app.branch,
           "current_build_id" => app.current_build_id
         }
       end
@@ -461,8 +576,14 @@ module NotificationGroups
       else
         ["message", message_participant(payload)].join(":")
       end
+    when "messagegroupcall"
+      [cat, payload["groupid"], payload["call_id"]].join(":")
     when "followedthread", "followedforum", "followedforumpost"
       ["forum", payload["threadid"].to_i].join(":")
+    when "calendar"
+      ["calendar", payload["event"].to_i, payload["starttime"].to_i].join(":")
+    when "tasks"
+      ["tasks", payload["task"].to_i, payload["plantime"].to_i].join(":")
     when "forumthreadoffer"
       thread_id = payload["threadid"].to_i
       thread_id > 0 ? [cat, thread_id].join(":") : [cat, notification.id.to_i].join(":")
@@ -503,6 +624,8 @@ module NotificationGroups
     case cat.to_s
     when "message"
       p_("Notifications", "Messages")
+    when "messagegroupcall"
+      p_("Notifications", "Group voice calls")
     when "followedthread"
       p_("Notifications", "Followed threads")
     when "followedforum"
@@ -521,6 +644,12 @@ module NotificationGroups
       p_("Notifications", "Contacts")
     when "birthday"
       p_("Notifications", "Birthdays")
+    when "noteshare"
+      p_("Notifications", "Shared notes")
+    when "calendar"
+      p_("Notifications", "Calendar reminders")
+    when "tasks"
+      p_("Notifications", "Task reminders")
     when "followedblog"
       p_("Notifications", "Followed blogs")
     when "blogcomment"
@@ -533,6 +662,8 @@ module NotificationGroups
       p_("Notifications", "Blog mentions")
     when "groupinvitation"
       p_("Notifications", "Group invitations")
+    when "grouprole"
+      p_("Notifications", "Group roles")
     when "mtr"
       p_("Notifications", "Online monitors")
     when "app"
@@ -552,6 +683,8 @@ module NotificationGroups
     case cat.to_s
     when "message"
       message_title(payload, count: count, payloads: payloads)
+    when "messagegroupcall"
+      NotificationGroups.group_call_title(payload)
     when "followedthread"
       followed_thread_title(payload, count: count, payloads: payloads)
     when "followedforum"
@@ -580,8 +713,22 @@ module NotificationGroups
       contact_title(payload, payloads: payloads)
     when "birthday"
       birthday_title(payload, payloads: payloads)
+    when "noteshare"
+      NotificationGroups.note_share_title(payload)
+    when "calendar"
+      time = Time.at(payload["starttime"].to_i)
+      time = EltenLink::TimeZones.local(payload["timezone"], time) if payload["all_day"]
+      p_("Notifications", "Calendar reminder: %{event}, %{time}") % {
+        event: payload["name"].to_s, time: format_date(time, payload["all_day"] == true, false)
+      }
+    when "tasks"
+      p_("Notifications", "Task reminder: %{task}, %{date}") % {
+        task: payload["name"].to_s, date: payload["date"].to_s
+      }
     when "groupinvitation"
       group_invitation_title(payload, payloads: payloads)
+    when "grouprole"
+      NotificationGroups.group_role_title(payload)
     when "mtr"
       monitor_title(payload, count: count, payloads: payloads)
     when "program_updates"
@@ -918,6 +1065,14 @@ module NotificationGroups
     case cat.to_s
     when "message"
       Proc.new { open_message(payload) }
+    when "messagegroupcall"
+      id = payload["groupid"].to_s
+      if id.start_with?("[")
+        Proc.new do
+          scene = messages_grouped_by_subject? ? Scene_Messages.new(id, close_to_main: true) : Scene_Messages.new(user: id, close_to_main: true)
+          insert_scene(scene, true, return_to_main: true)
+        end
+      end
     when "followedthread", "followedforum", "followedforumpost", "mention"
       Proc.new { open_forum_thread(payload, cat.to_s) }
     when "forumthreadoffer"
@@ -937,8 +1092,25 @@ module NotificationGroups
       Proc.new { insert_scene(Scene_Users_AddedMeToContacts.new(true, Scene_Main.new), true, return_to_main: true) }
     when "birthday"
       Proc.new { open_birthday(payload) }
+    when "noteshare"
+      note_id = payload["noteid"].to_i
+      Proc.new { insert_scene(Scene_Notes.new(note_id: note_id), true, return_to_main: true) } if note_id.positive?
+    when "calendar"
+      Proc.new do
+        time = Time.at(payload["starttime"].to_i)
+        time = EltenLink::TimeZones.local(payload["timezone"], time) if payload["all_day"]
+        insert_scene(Scene_Calendar.new(payload["calendar"].to_i, time.to_date,
+          event_id: payload["event"].to_i, occurrence_start: payload["starttime"].to_i), true, return_to_main: true)
+      end
+    when "tasks"
+      Proc.new do
+        insert_scene(Scene_Tasks.new(payload["project"].to_i, :all,
+          task_id: payload["task"].to_i), true, return_to_main: true)
+      end
     when "groupinvitation"
       Proc.new { insert_scene(Scene_Forum.new(nil, nil, 4), true) }
+    when "grouprole"
+      Proc.new { insert_scene(Scene_Forum.new(nil, nil, 5), true, return_to_main: true) }
     when "app"
       return nil if group == nil || group.program_class == nil || group.app_notification == nil
       return nil if group.presentation == nil || group.presentation.action == nil
@@ -984,8 +1156,7 @@ module NotificationGroups
   end
 
   def message_participant(payload)
-    receiver = payload["receiver"].to_s
-    return receiver if receiver.start_with?("[")
+    return payload["receiver"].to_s if NotificationGroups.group_message?(payload)
 
     payload["sender"].to_s
   end
@@ -1004,7 +1175,8 @@ module NotificationGroups
       post_id = payload["postid"].to_i
       query = ["followedthread", "followedforumpost"].include?(cat.to_s) ? :first_unread : (post_id > 0 ? post_id : "")
       mention = forum_mention_from_payload(payload) if cat.to_s == "mention" && post_id > 0
-      insert_scene(Scene_Forum_Thread.new(thread_id, -13, 0, query, mention, Scene_Main.new), true, return_to_main: true)
+      scene = Scene_Forum_Thread.new(thread_id, -13, 0, query, mention, Scene_Main.new, show_mention_on_open: !mention.nil?)
+      insert_scene(scene, true, return_to_main: true)
     else
       insert_scene(Scene_Forum.new, true, return_to_main: true)
     end
@@ -1071,6 +1243,7 @@ module NotificationGroups
 
   def open_notification_group(group)
     return false if group == nil
+    return false if group.local? && !Programs::LocalNotifications.include?(group.app_notification)
 
     if group.action != nil
       group.action.call
@@ -1104,10 +1277,12 @@ module NotificationGroups
   end
 
   def revoke_all_notification_groups(groups=nil)
-    EltenLink::Notifications.revoke_all(elten_link, app_uuids: Programs.notification_app_uuids)
-    EltenAPI::NotificationService.revoke_active_notifications
     groups.to_a.each do |group|
       revoke_virtual_notification(group) if group.virtual? && !group.revoked
+    end
+    if groups == nil || groups.any? { |group| !group.virtual? && !group.revoked && !group.ids.empty? }
+      EltenLink::Notifications.revoke_all(elten_link, app_uuids: Programs.notification_app_uuids)
+      EltenAPI::NotificationService.revoke_active_notifications
     end
     $main_notifications_changed = true
     Session.notifications_update if defined?(Session)

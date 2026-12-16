@@ -11,12 +11,11 @@ class Scene_Conference
   def self.channel_target(id)
     { "type" => "channel", "id" => id.to_i }
   end
-  def initialize(timeout=nil, prefocus=0, target=nil)
+  def initialize(timeout=nil, prefocus=0, target=nil, expected_peer: nil)
+    @expected_peer=expected_peer
     @timeout=timeout
     @prefocus=prefocus
     @target=target
-    @call_mutex=Mutex.new
-    @call_id=nil
     if channel_target?(@target) && Conference.opened? && Conference.channel.id!=0 && (($scenes && $scenes[0].is_a?(Scene_Conference)) || $scene.is_a?(Scene_Conference))
       speak(p_("Conference", "You are already connected to another channel."))
     end
@@ -55,7 +54,7 @@ class Scene_Conference
     st_conference.add_tip(p_("Conference", "Use Shift+Left/Right Arrow to rotate"))
                         lst_users.bind_context{|menu|
     if lst_users.options.size>0
-      user=Conference.channel.users[lst_users.index]
+      user=Conference.channel.users.find { |entry| entry.id == Array(@lastusers)[lst_users.index] }
       if user!=nil
         if user.waiting==false
       menu.useroption(user.name)
@@ -89,11 +88,12 @@ class Scene_Conference
             end
         end
         end
-      vol=Conference.volume(user.name)
+      volume_target = user.legacy_primary.nil? ? user.name : user.id
+      vol=Conference.volume(volume_target)
       s=p_("Conference", "Mute user")
       s=p_("Conference", "Unmute user") if vol.muted==true
       menu.option(s, nil, "m") {
-            Conference.setvolume(user.name, vol.volume, !vol.muted, vol.chat_muted, vol.streams_muted)
+            Conference.setvolume(volume_target, vol.volume, !vol.muted, vol.chat_muted, vol.streams_muted)
             if !vol.muted
               speak(p_("Conference", "User muted"))
             else
@@ -103,7 +103,7 @@ class Scene_Conference
       s=p_("Conference", "Mute user's chat messages and dice rolls")
       s=p_("Conference", "Unmute user's chat messages and dice rolls") if vol.chat_muted==true
       menu.option(s, nil, "e") {
-            Conference.setvolume(user.name, vol.volume, vol.muted, !vol.chat_muted, vol.streams_muted)
+            Conference.setvolume(volume_target, vol.volume, vol.muted, !vol.chat_muted, vol.streams_muted)
             if !vol.chat_muted
               speak(p_("Conference", "User's chat muted"))
             else
@@ -113,7 +113,7 @@ class Scene_Conference
       s=p_("Conference", "Mute user's streams")
       s=p_("Conference", "Unmute user's streams") if vol.streams_muted==true
       menu.option(s, nil, "w") {
-            Conference.setvolume(user.name, vol.volume, vol.muted, vol.chat_muted, !vol.streams_muted)
+            Conference.setvolume(volume_target, vol.volume, vol.muted, vol.chat_muted, !vol.streams_muted)
             if !vol.streams_muted
               speak(p_("Conference", "User's streams muted"))
             else
@@ -123,14 +123,14 @@ class Scene_Conference
       menu.option(p_("Conference", "Change user volume")) {
       lst_volume = ListBox.new((0..300).to_a.reverse.map{|v|v.to_s+"%"}, header: p_("Conference", "User volume"), index: 300-vol.volume, flags: 0, quiet: false)
       lst_volume.on(:move) {
-      Conference.setvolume(user.name, 300-lst_volume.index, vol.muted, vol.chat_muted, vol.streams_muted)
+      Conference.setvolume(volume_target, 300-lst_volume.index, vol.muted, vol.chat_muted, vol.streams_muted)
       }
       loop {
       loop_update
       lst_volume.update
       break if key_pressed?(:key_enter)
       if key_pressed?(:key_escape)
-        Conference.setvolume(user.name, vol.volume, vol.muted, vol.chat_muted, vol.streams_muted)
+        Conference.setvolume(volume_target, vol.volume, vol.muted, vol.chat_muted, vol.streams_muted)
         break
         end
       }
@@ -150,7 +150,7 @@ end
       loop_update while key_held?(0x20)
       Conference.whisper(0)
       speak(p_("Conference", "Hold the Space bar to whisper to the user")) if Time.now.to_f-t<0.25
-      }
+      } unless user.can_whisper == false
     else
             if Conference.channel.administrators.include?(Session.name)
         menu.option(p_("Conference", "Accept")) {
@@ -181,7 +181,7 @@ end
       if Conference.channel.administrators.include?(Session.name)
         if user.supervisor==nil || user.supervisor==0
                 menu.option(p_("Conference", "Take over this user's stream")) {
-                if requires_premiumpackage("director") && user.name!=Session.name
+                if requires_premiumpackage("director") && user.id!=Conference.userid
       Conference.supervise(user.id)
     end
     }
@@ -193,18 +193,28 @@ end
 end
     end
   end
-      menu.option(p_("Conference", "Invite"), nil, "n") {
+    ch=Conference.channel
+    core=Conference.core
+    menu.option(p_("Conference", "Invite"), nil, "n") {
+      current=Conference.channel
+      next if ch.uuid!=current.uuid
       timeout_break
-user=input_user(p_("Conference", "User to invite"))
-if user!=nil
-  if user_exists(user)
-    invite(user)
-  else
-    alert(p_("Conference", "User not found"))
-    end
-end
-@form.focus
-    }
+      prompt=p_("Conference", "User to invite")
+      case current.invitation_policy
+      when :all
+        user=input_user(prompt)
+      when :list
+        next if current.invitation_users.empty?
+        user=select_action(current.invitation_users, header: prompt)
+      else
+        next
+      end
+      current=Conference.channel
+      if user!=nil && ch.id==current.id && ch.uuid==current.uuid && core==Conference.core
+        invite(user)
+      end
+      @form.focus
+    } if ch.id>0 && (ch.invitation_policy==:all || (ch.invitation_policy==:list && !ch.invitation_users.empty?))
   menu.submenu(p_("Conference", "Conference")) {|menu|context(menu)}
     }
     @close_hook = Conference.on(:close) {@form.resume}
@@ -247,11 +257,13 @@ end
     @users_hook = Conference.on(:update) {
     lastuser=nil
     lastuser=@lastusers[lst_users.index] if @lastusers.is_a?(Array)
-    timeout_break if Conference.channel.users.size>1
+    timeout_break if call_peer_present?
             lst_users.clear_options
         ind=nil
             for u in Conference.channel.users
-          parts=[u.name]
+          duplicate = Conference.channel.users.count { |other| other.name.casecmp?(u.name) } > 1
+          label = duplicate ? p_("Conference", "%{user}, session %{id}") % {user: u.name, id: u.id} : u.name
+          parts=[label]
           if u.supervisor!=nil && u.supervisor!=""
           su=Conference.channel.users.find{|us|us.id==u.supervisor}
           supervisor=""
@@ -262,10 +274,10 @@ end
       parts << EltenAPI::SpeechCommands::SoundCommand.new("listbox_itemfuture", " "+p_("EAPI_Speech", "Future")+" ", "", immediate: true) if u.speech_requested
       s=parts.size==1 ? parts[0] : EltenAPI::SpeechSequence.new(parts)
       lst_users.options.push(s)
-    ind=lst_users.options.size-1 if u.name==lastuser
+    ind=lst_users.options.size-1 if u.id==lastuser
       end
     lst_users.index=ind if ind!=nil
-      @lastusers = Conference.channel.users.map{|u|u.name}
+      @lastusers = Conference.channel.users.map(&:id)
     motd=Conference.channel.motd||""
     if motd!=""
       motdh=Digest::SHA1.hexdigest(motd.to_s)
@@ -340,6 +352,9 @@ if c[2].is_a?(String)
           end
         }
     st_conference.bind_context{|menu|
+    if Conference.channel.id != 0 && Conference.channel.spatialization != 2
+      menu.option(p_("Conference", "Look around"), nil, :l) { look_around }
+    end
     menu.option(p_("Conference", "Read current position"), nil, :q) {speak(Conference.get_coordinates.map{|c|c.to_s}.join(", "))}
     menu.option(p_("Conference", "Read channel size"), nil, :e) {speak([Conference.channel.width, Conference.channel.height].map{|c|c.to_s}.join(", "))}
     menu.submenu(p_("Conference", "Conference")) {|menu|context(menu)}
@@ -367,6 +382,7 @@ if Conference.channel.id==0
 elsif channel_target?(@target)
   speak(p_("Conference", "You are already connected to another channel."))
     end
+    st_conference.add_tip(p_("Conference", "Press L to look around and Ctrl to stop the announcements")) if Conference.channel.spatialization != 2
     @form.wait if Conference.channel.id!=0
     timeout_expired=conference_timeout_expired?
     timeout_break
@@ -375,23 +391,31 @@ elsif channel_target?(@target)
         Conference.close
         end
       end
-      Conference.remove_hook(@waitingchannel_hook)
+  $scene=Scene_Main.new
+ensure
+  speech_stop if @look_around_sequence && current_speechsequence.equal?(@look_around_sequence)
+  Conference.remove_hook(@waitingchannel_hook)
   Conference.remove_hook(@users_hook)
   Conference.remove_hook(@status_hook)
   Conference.remove_hook(@text_hook)
   Conference.remove_hook(@close_hook)
   timeout_break
-  $scene=Scene_Main.new
 end
-def invite(user)
-  begin
-    call_id=EltenLink::Calls.call_user(elten_link, Conference.channel, user)
-    @call_mutex.synchronize {@call_id=call_id}
-  rescue EltenLink::Error => e
-    Log.warning("Call invite failed: #{e.message}")
-    alert(p_("EAPI_UI", "You cannot call this user")) if e.code.to_s == "calls.not_callable"
+def invite(user, direct: false)
+  channel = Conference.channel
+  core = Conference.core
+  call = EltenLink::Calls::Invitation.new(elten_link).invite(channel, user)
+  unless call.current? && Conference.core.equal?(core) && Conference.channel.id == channel.id
+    EltenAPI::ConferenceCalls.finish(call)
+    return false
   end
-    end
+  EltenAPI::ConferenceCalls.track(call, channel.id, user, direct: direct, core: core)
+  true
+rescue EltenLink::Error => e
+  Log.warning("Call invite failed: #{e.message}")
+  alert(e.code == "calls.not_callable" ? p_("EAPI_UI", "You cannot call this user") : _("Error"))
+  false
+end
 def channel_summary(ch)
   name_parts=[ch.name]
   name_parts << EltenAPI::SpeechCommands::SoundCommand.new("listbox_itemclosed", " "+p_("EAPI_Speech", "Closed")+" ", "⣏⣹⠉⢹", immediate: true) if ch.passworded
@@ -429,6 +453,7 @@ def list_channels(user=nil)
       channels.each_with_index{|ch,i|lst_channels.set_row_status(i, "conference_someoneonchannel", "", "") if ch.users.size>0}
       }
       locha.call(@chans)
+      lst_channels.add_tip(p_("Conference", "Use Shift+Up/Down Arrow to move between open, waiting room and password-protected channels"))
       lst_channels.focus
   lst_channels.bind_context{|menu|
   ch=lst_channels.index>=0 ? channels[lst_channels.index] : nil
@@ -509,6 +534,20 @@ when 1
   locha.call(@chans)
         lst_channels.focus
   }
+    if ch.permanent && (ch.groupid==0 || ch.groupid==nil)
+      menu.option(p_("Conference", "Delete channel"), nil, :del) {
+        confirm(p_("Conference", "Are you sure you want to delete channel %{channel}?")%{:channel=>ch.name}) do
+          if Conference.delete_channel(ch.id)
+            play_sound("editbox_delete")
+          else
+            alert(_("Error"))
+          end
+          @chans=get_channelslist
+          locha.call(@chans)
+          lst_channels.focus
+        end
+      }
+    end
     end
   end
   if Conference.channel.id!=0
@@ -554,6 +593,17 @@ when 1
   loop do
     loop_update
     lst_channels.update
+    if key_held?(:key_shift) && !modifier_held?(:main_modifier) && !modifier_held?(:option)
+      direction = -1 if key_pressed?(:key_up)
+      direction = 1 if key_pressed?(:key_down)
+      if direction
+        index = channel_group_target(channels, lst_channels.index, direction)
+        if index
+          lst_channels.index = index
+          lst_channels.say_option
+        end
+      end
+    end
     ch=lst_channels.index>=0 ? channels[lst_channels.index] : nil
     if lst_channels.selected? && ch!=nil
       return if Conference.channel.id==ch.id
@@ -846,18 +896,69 @@ end
     end
     delay(1)
   end
+  def look_around
+    channel = Conference.channel
+    x, y, direction = Conference.get_coordinates
+    angle = direction * Math::PI / 180
+    nearby = channel.users.filter_map do |user|
+      next if user.waiting || user.id == Conference.userid
+      tx, ty = Conference.get_coordinates(user.id)
+      next unless x > 0 && y > 0 && tx > 0 && ty > 0
+      dx, dy = tx - x, ty - y
+      distance = Math.hypot(dx, dy)
+      next if distance > 20
+      lateral = dx * Math.cos(angle) + dy * Math.sin(angle)
+      pan = 50 + 50 * (lateral / 8.0).clamp(-1, 1)
+      [distance, user.name, pan]
+    end
+    if nearby.empty?
+      alert(p_("Conference", "No participants nearby"))
+      return
+    end
+    nearby.sort_by!{|distance, name, _pan| [distance, name]}
+    indexed = Configuration.soundthemeactivation && speech_indexes_supported?
+    parts = nearby.flat_map do |distance, name, pan|
+      steps = distance.round
+      label = np_("Conference", "%{name}, %{count} step", "%{name}, %{count} steps", steps) % {name: name, count: steps}
+      if indexed
+        cue = EltenAPI::SpeechCommands::CustomCommand.new do
+          play_sound("listbox_focus", pan: pan, pitch: distance > 15 ? 75 : 100)
+        end
+        [cue, label + "\r\n"]
+      else
+        direction = if pan < 50
+          p_("Conference", "left")
+        elsif pan > 50
+          p_("Conference", "right")
+        else
+          p_("Conference", "centre")
+        end
+        [p_("Conference", "%{participant}, %{direction}") % {participant: label, direction: direction} + "\r\n"]
+      end
+    end
+    @look_around_sequence = EltenAPI::SpeechSequence.new(parts)
+    speak(@look_around_sequence, limit: 0)
+  end
+
   def get_channelslist
     Conference.update_channels
 if Conference.channels==[]
     Conference.update_channels
   end
-  chans=Conference.channels.dup
-  ret=chans.sort{|a,b|
-  s=b.users.size<=>a.users.size
-  s=a.id<=>b.id if s==0
-  s
-  }
-return ret
+  Conference.channels.sort_by{|ch| [channel_access_group(ch), -ch.users.size, ch.id]}
+end
+
+def channel_access_group(channel)
+  return 2 if channel.passworded
+  channel.waiting_type > 0 ? 1 : 0
+end
+
+def channel_group_target(channels, index, direction)
+  return if index < 0 || !channels[index]
+  starts = channels.each_index.select{|i| i == 0 || channel_access_group(channels[i]) != channel_access_group(channels[i - 1])}
+  return if starts.size < 2
+  group = starts.rindex{|i| i <= index}
+  starts[(group + direction) % starts.size]
 end
 def chanobjects
   objs=Conference.channel.objects.deep_dup
@@ -908,129 +1009,171 @@ sel.focus
   loop_update
   end
   def getobject
-    begin
-      objs=EltenLink::ConferenceResources.list(elten_link)
-    rescue EltenLink::Error => e
-      Log.warning("Conference resources list failed: #{e.message}")
-      objs=[]
-      alert(_("Error"))
-    end
-    form=Form.new([
-    lst_objects=ListBox.new(objs.map{|o|o['name']}, header: p_("Conference", "Available objects")),
-    lst_position = ListBox.new([p_("Conference", "Here"), p_("Conference", "Everywhere")], header: p_("Conference", "Object position")),
-    btn_ok = Button.new(p_("Conference", "Place object")),
+    objs = []
+    lst_objects = ListBox.new([], header: p_("Conference", "Available objects"), keys: [])
+    btn_upload = Button.new(p_("Conference", "Upload new sound"))
+    lst_position = ListBox.new([p_("Conference", "Here"), p_("Conference", "Everywhere")], header: p_("Conference", "Object position"))
+    btn_ok = Button.new(p_("Conference", "Place object"))
     btn_cancel = Button.new(_("Cancel"))
-    ], index: 0, silent: false, quiet: true)
-    refr=false
-    lst_objects.bind_context{|menu|
-    if objs.find_all{|o|o['owner']==Session.name}.size<10
-      menu.option(p_("Conference", "Upload new sound")) {
-      if requires_premiumpackage("director")
-      file=get_file(p_("Conference", "Select audio file"), path: EltenPath.with_separator(Dirs.documents), save: false, extensions: [".mp3",".wav",".ogg",".mod",".m4a",".flac",".wma",".opus",".aac",".aiff",".w64"])
-      if file!=nil
-        if File.size(file)>16777216
-          alert(p_("Conference", "This file is too large"))
-          else
-        begin
-          EltenLink::ConferenceResources.add(elten_link, File.basename(file, File.extname(file)), File.binread(file))
-        rescue EltenLink::Error => e
-          Log.warning("Conference resource upload failed: #{e.message}")
-          alert(_("Error"))
-        end
-        refr=true
-        form.resume
-        end
-      else
-        form.focus
-      end
-    end
-    }
-    end
-    if objs.size>0
-      obj=objs[lst_objects.index]
-      if obj['owner']==Session.name && !Conference.channel.objects.map{|o|o.resid}.include?(obj['resid'])
-        menu.option(p_("Conference", "Delete")) {
-        begin
-          EltenLink::ConferenceResources.delete(elten_link, obj['resid'])
-        rescue EltenLink::Error => e
-          Log.warning("Conference resource delete failed: #{e.message}")
+    form = Form.new([lst_objects, btn_upload, lst_position, btn_ok, btn_cancel], index: 0, silent: false, quiet: true)
+    can_upload = false
+    form.hide(btn_upload)
+    update_list = lambda do |uploaded_name = nil, resources: nil|
+      begin
+        resources ||= EltenLink::ConferenceResources.list(elten_link)
+      rescue EltenLink::Error => e
+        Log.warning("Conference resources list failed: #{e.message}")
         alert(_("Error"))
-      else
-        alert(p_("Conference", "Object deleted"))
+        next
       end
-      refr=true
-      form.resume
-      }
+      previous_ids = objs.map{|o| o['resid']}
+      objs = resources
+      lst_objects.update_options(objs.map{|o| o['name']}, keys: objs.map{|o| o['resid']})
+      if uploaded_name
+        matches = objs.each_index.select do |i|
+          obj = objs[i]
+          obj['owner'] == Session.name && obj['name'] == uploaded_name && !previous_ids.include?(obj['resid'])
+        end
+        lst_objects.index = matches.first if matches.one?
+      end
+      can_upload = objs.count{|o| o['owner'] == Session.name} < 10
+      if can_upload
+        form.show(btn_upload)
+      else
+        form.hide(btn_upload)
+      end
+    end
+    update_list.call
+    upload = proc do
+      name = upload_conference_object
+      if name
+        update_list.call(name)
+        form.index = lst_objects
+      end
+      form.focus
+    end
+    btn_upload.on(:press, &upload)
+    lst_objects.bind_context do |menu|
+      menu.option(p_("Conference", "Upload new sound"), &upload) if can_upload
+      obj = objs[lst_objects.index]
+      if obj && obj['owner'] == Session.name && Conference.channel.objects.none?{|o| o.resid == obj['resid']}
+        menu.option(p_("Conference", "Delete")) do
+          begin
+            EltenLink::ConferenceResources.delete(elten_link, obj['resid'])
+            update_list.call(resources: objs.reject { |resource| resource['resid'] == obj['resid'] })
+            alert(p_("Conference", "Object deleted"))
+          rescue EltenLink::Error => e
+            Log.warning("Conference resource delete failed: #{e.message}")
+            alert(_("Error"))
+          end
+          form.focus
         end
       end
-    }
-    form.cancel_button=btn_cancel
-    btn_cancel.on(:press) {form.resume}
-    btn_ok.on(:press) {
-    if objs.size>0
-    return ["$"+objs[lst_objects.index]['resid'], objs[lst_objects.index]['name'], lst_position.index]
-  end
-  form.resume
-    }
+    end
+    form.cancel_button = btn_cancel
+    btn_cancel.on(:press) { form.resume }
+    btn_ok.on(:press) do
+      obj = objs[lst_objects.index]
+      return ["$" + obj['resid'], obj['name'], lst_position.index] if obj
+      form.resume
+    end
     form.wait
-    return getobject if refr
-    return nil
+    nil
+  end
+
+  def upload_conference_object
+    return unless requires_premiumpackage("director")
+    file = get_file(p_("Conference", "Select audio file"), path: EltenPath.with_separator(Dirs.documents), save: false, extensions: [".mp3", ".wav", ".ogg", ".mod", ".m4a", ".flac", ".wma", ".opus", ".aac", ".aiff", ".w64"])
+    return unless file
+    if File.size(file) > 16777216
+      alert(p_("Conference", "This file is too large"))
+      return
+    end
+    name = File.basename(file, File.extname(file))
+    client = elten_link
+    Tasks.run(title: p_("Conference", "Uploading sound. Press Escape to cancel."), show_after: 0) do |_progress, token|
+      File.open(file, "rb") { |input| EltenLink::ConferenceResources.add(client, name, input, cancellation_token: token) }
+    end
+    name
+  rescue Tasks::Cancelled
+    nil
+  rescue SystemCallError
+    alert(p_("Conference", "Could not read the selected sound file."))
+    nil
+  rescue EltenLink::Error => error
+    status = Integer(error.status, exception: false)
+    reason = %w[network_error timeout invalid_json].include?(error.code) ? error.code : "api_error"
+    Log.warning("Conference resource upload failed: #{reason}, status=#{status || "unknown"}")
+    alert(conference_upload_error(error.code, status))
+    nil
+  end
+
+  def conference_upload_error(code, status)
+    case status
+    when 401, 403 then return p_("Conference", "The server denied permission to upload this sound.")
+    when 413 then return p_("Conference", "This file is too large")
+    when 415 then return p_("Conference", "The server does not accept this sound format.")
+    when 400..599 then return p_("Conference", "The server rejected the sound upload.")
+    end
+
+    case code
+    when "timeout" then p_("Conference", "The sound upload timed out.")
+    when "network_error" then p_("Conference", "A network error interrupted the sound upload.")
+    else p_("Conference", "The server could not confirm the sound upload.")
+    end
   end
   def save
-if !Conference.saving?
-tm=Time.now
-nm=sprintf("Conference_%04d%02d%02d%02d%02d.ogg", tm.year, tm.month, tm.day, tm.hour, tm.min)
-            dialog_open
-        form=Form.new([
-        tr_path = FilesTree.new(p_("Conference", "Destination"), path: EltenPath.join(Dirs.user, "Music"), hide_files: true, quiet: true),
-        edt_filename = EditBox.new(p_("Conference", "File name"),type: 0,text: nm,quiet: true),
-        btn_save = Button.new(_("Save")),
-        btn_cancel = Button.new(_("Cancel"))
-        ],index: 0,silent: false,quiet: true)
-        form.cancel_button=btn_cancel
-        btn_cancel.on(:press) {form.resume}
-        btn_save.on(:press) {
-fl=EltenPath.join(tr_path.selected, edt_filename.text)
-fl+=".ogg" if File.extname(fl).downcase!=".ogg"
+    return start_conference_recording(separate: false) unless Conference.saving?
+
+    Conference.end_save
+    delay(2)
+    alert(p_("Conference", "Save completed"))
+  end
+
+  def fullsave
+    return save if Conference.saving?
+
+    start_conference_recording(separate: true)
+  end
+
+  def start_conference_recording(separate:)
+    dialog_open
+    default_directory = EltenPath.join(Dirs.user, "Music")
+    default_directory = Dirs.user unless File.directory?(default_directory)
+    destination = FilesTree.new(p_("Conference", "Destination"), path: default_directory,
+      hide_files: true, remember_directory_as: "ConferenceRecording")
+    name = Time.now.strftime("Conference_%Y%m%d%H%M")
+    name += ".ogg" unless separate
+    name_label = separate ? p_("Conference", "Directory name") : p_("Conference", "File name")
+    filename = EditBox.new(name_label, type: 0, text: name, quiet: true)
+    save_button = Button.new(_("Save"))
+    cancel = Button.new(_("Cancel"))
+    form = Form.new([destination, filename, save_button, cancel], index: 0, silent: false, quiet: true)
+    form.cancel_button = cancel
+    cancel.on(:press) { form.resume }
+    save_button.on(:press) do
+      folder = destination.selected
+      unless File.directory?(folder.to_s)
+        alert(p_("Conference", "The recording destination is unavailable. Choose another folder."))
+        next
+      end
+
+      path = EltenPath.join(folder, filename.text)
+      path += ".ogg" if !separate && File.extname(path).downcase != ".ogg"
+      started = separate ? Conference.begin_fullsave(path) : Conference.begin_save(path)
+      if started
+        destination.remember_directory(folder)
         alert(p_("Conference", "Saving started"))
-Conference.begin_save(fl)
         form.resume
-        }
-form.wait
-          dialog_close
-else
-Conference.end_save
-delay(2)
-alert(p_("Conference", "Save completed"))
-end
-end
-def fullsave
-if !Conference.saving?
-tm=Time.now
-nm=sprintf("Conference_%04d%02d%02d%02d%02d", tm.year, tm.month, tm.day, tm.hour, tm.min)
-            dialog_open
-        form=Form.new([
-        tr_path = FilesTree.new(p_("Conference", "Destination"), path: EltenPath.join(Dirs.user, "Music"), hide_files: true, quiet: true),
-        edt_dirname = EditBox.new(p_("Conference", "Directory name"),type: 0,text: nm,quiet: true),
-        btn_save = Button.new(_("Save")),
-        btn_cancel = Button.new(_("Cancel"))
-        ],index: 0,silent: false,quiet: true)
-        form.cancel_button=btn_cancel
-        btn_cancel.on(:press) {form.resume}
-        btn_save.on(:press) {
-fl=EltenPath.join(tr_path.selected, edt_dirname.text)
-        alert(p_("Conference", "Saving started"))
-Conference.begin_fullsave(fl)
-        form.resume
-        }
-form.wait
-          dialog_close
-else
-Conference.end_save
-delay(2)
-alert(p_("Conference", "Save completed"))
-end
-end
+      else
+        alert(p_("Conference", "Could not start saving the conference. Check the destination folder and file name."))
+      end
+    end
+    form.wait
+  ensure
+    dialog_close
+  end
+
 def generate_pushtotalkkeyslabel
   kb=[]
   ks=Conference.pushtotalk_keys
@@ -1616,25 +1759,10 @@ lst_whitelist.focus
   end
   dialog_close
 end
-def cancel_outgoing_call
-  call_id=@call_mutex.synchronize do
-    if @call_id!=nil
-      id=@call_id
-      @call_id=nil
-      id
-    end
-  end
-  schedule_outgoing_call_cancel(call_id)
-end
-def schedule_outgoing_call_cancel(call_id)
-  return if call_id==nil
-  Thread.new(call_id) do |id|
-    Thread.current.report_on_exception=false
-    begin
-      EltenAPI::EltenSRV.cancel_call(id)
-    rescue Exception
-      Log.error("Call cancel background error: #{$!.class}: #{$!.message}")
-    end
+def call_peer_present?
+  Conference.channel.users.any? do |u|
+    next false if u.waiting || u.id == Conference.userid
+    @expected_peer ? u.name.casecmp?(@expected_peer) : !u.name.casecmp?(Session.name.to_s)
   end
 end
 def start_timeout(seconds)
@@ -1654,7 +1782,7 @@ def start_timeout(seconds)
       end
       !@timeout_cancelled && Process.clock_gettime(Process::CLOCK_MONOTONIC)>=deadline
     end
-    if elapsed && Conference.opened? && Conference.channel.users.size<=1
+    if elapsed && Conference.opened? && !call_peer_present?
       resume_form=@timeout_mutex.synchronize do
         if !@timeout_cancelled
           @timeout_expired=true
@@ -1663,7 +1791,7 @@ def start_timeout(seconds)
           false
         end
       end
-      @form.resume if resume_form
+      @form.resume_for_refresh if resume_form
     end
   rescue Exception
     Log.error("Conference timeout: #{$!.class}: #{$!.message}")
@@ -1684,7 +1812,6 @@ def timeout_break
     end
   end
   thread.join if thread!=nil && thread!=Thread.current
-  cancel_outgoing_call
   end
   def self.custom_diceroll
       d=selector((1..100).to_a.map{|d|p_("Conference", "%{count}-sided")%{:count=>d.to_s}}, header: p_("Conference", "Which dice do you want to roll?"), start_index: @@lastdiceindex, cancel_index: -1, flags: 1)

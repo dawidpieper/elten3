@@ -305,6 +305,10 @@ class FormTimer
   def stop
     @starttime=@monotonic_starttime=nil
   end
+  def remaining
+    return nil if @monotonic_starttime == nil || @completed
+    [@time - (Process.clock_gettime(Process::CLOCK_MONOTONIC) - @monotonic_starttime), 0].max
+  end
   def update
     starttime=@monotonic_starttime
     return if starttime==nil || @completed==true
@@ -559,11 +563,11 @@ end
                   return if !index.is_a?(Integer)
                   @hidden[index]=false
                   end
-                def focus(index=nil,count=nil)
+                def focus(index=nil,count=nil, **field_options)
                   if @fields[@index]!=nil
                     @fields[@index].trigger(:before_focus)
-                  @fields[@index].focus(@index, @fields.size)
-                  @fields[@index].trigger(:focus)
+                    @fields[@index].focus(@index, @fields.size, **field_options)
+                    @fields[@index].trigger(:focus)
                   end
                 end
                 def key_processed(k)

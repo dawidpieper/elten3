@@ -30,11 +30,16 @@ module EltenAPI
   end
 
   def executeprocess(cmdline, _hide = false, tmax = 0, update = true, path = nil)
+    pid = nil
+    completed = false
     pid = run(cmdline, false, path)
     started = Time.now.to_f
     loop do
       done = Process.waitpid(pid, Process::WNOHANG)
-      break if done != nil
+      if done != nil
+        completed = true
+        break
+      end
       if tmax.to_f > 0 && Time.now.to_f - started > tmax.to_f
         Process.kill("TERM", pid) rescue nil
         return -1
@@ -45,6 +50,8 @@ module EltenAPI
     [status ? status.exitstatus.to_i : 0].pack("I")
   rescue Exception
     -1
+  ensure
+    $procs.delete(pid) if completed && pid != nil && $procs != nil
   end
 
   def terminate_process_handle(handle)
@@ -70,11 +77,13 @@ module EltenAPI
       @process_id = @pid
       @stdout_buffer = +"".b
       @stderr_buffer = +"".b
+      @eof_streams = []
+      @fill_lock = Mutex.new
       @cancellation_registration = cancellation_token.on_cancel { terminate } if cancellation_token != nil && cancellation_token.respond_to?(:on_cancel)
     end
 
     def running?
-      return false if @wait_thread == nil
+      return false if @wait_thread == nil || @pid.to_i == 0
       running = @wait_thread.alive?
       release_cancellation unless running
       running
@@ -129,7 +138,6 @@ module EltenAPI
       @stdin.close rescue nil
       @stdout.close rescue nil
       @stderr.close rescue nil
-      @wait_thread.kill rescue nil
       @pid = 0
       true
     end
@@ -144,11 +152,18 @@ module EltenAPI
     end
 
     def fill_buffer(io, buffer)
-      return if io == nil || io.closed?
-      loop do
-        chunk = io.read_nonblock(4096, exception: false)
-        break if chunk == :wait_readable || chunk == nil
-        buffer << chunk.to_s.b
+      @fill_lock.synchronize do
+        return if io == nil || io.closed? || @eof_streams.include?(io)
+        return unless io.wait_readable(0)
+        loop do
+          chunk = io.read_nonblock(4096, exception: false)
+          break if chunk == :wait_readable
+          if chunk == nil
+            @eof_streams << io
+            break
+          end
+          buffer << chunk.to_s.b
+        end
       end
     rescue Exception
     end

@@ -1,3 +1,5 @@
+require "securerandom"
+
 # A part of Elten - EltenLink / Elten Network desktop client.
 # Copyright (C) 2014-2026 Dawid Pieper
 
@@ -60,6 +62,7 @@ module EltenLink
       def create_blog(client, name:, shared: false, description: nil)
         data = client.api_data("POST", "/api/v1/blogs", clean_hash(
           "blogname" => name,
+          "operation" => SecureRandom.uuid,
           "shared" => truth_param(shared),
           "description" => description
         ))
@@ -86,13 +89,35 @@ module EltenLink
         data["ids"].to_a.map(&:to_i)
       end
 
-      def posts(client, blog:, category_id: nil, page: nil, search: nil)
+      def posts(client, blog:, category_id: nil, page: nil, search: nil, cancellation_token: nil)
         data = client.api_data("GET", "/api/v1/blogs/#{blog.to_s.urlenc}/posts", clean_hash(
           "category" => category_id,
           "page" => page,
           "search" => search
-        ))
+        ), cancellation_token: cancellation_token)
         BlogPostsResult.new(posts: parse_post_summaries(data["posts"]), more: truthy?(data["more"]))
+      end
+
+      def each_external_post_page(client, blog:, category_id:, page:, search:, count:, cancellation_token:)
+        delay = nil
+        count.times do |offset|
+          cancellation_token.raise_if_cancelled!
+          cancellation_token.sleep(delay) if delay
+          begin
+            result = posts(client, blog: blog, category_id: category_id, page: page + offset, search: search,
+                           cancellation_token: cancellation_token)
+          rescue Error => error
+            # Retry one rate-limited GET per batch, then space out the remaining pages.
+            raise if delay || error.code != "blogs.wordpress_error"
+            raise unless error.details.is_a?(Hash) && error.details["wordpress_status"] == 429
+
+            delay = 2
+            cancellation_token.sleep([delay, error.retry_after.to_f].max)
+            retry
+          end
+          yield result
+          break unless result.more
+        end
       end
 
       def create_post(client, blog:, title:, content: nil, excerpt: nil, categories: nil, tags: nil, private: false, comments: true, date: 0)
@@ -123,13 +148,17 @@ module EltenLink
         true
       end
 
-      def upload_audio(client, blog:, data:)
+      def upload_audio(client, blog:, data:, timeout: nil, cancellation_token: nil)
+        body = data.respond_to?(:read) ? data : data.to_s.b
+        datasize = body.respond_to?(:size) ? body.size : body.bytesize
         payload = client.api_binary_data(
           "POST",
           "/api/v1/blogs/#{blog.to_s.urlenc}/posts/audio",
-          data.to_s.b,
+          body,
           { "Content-Type" => "application/octet-stream" },
-          { "datasize" => data.to_s.b.bytesize }
+          { "datasize" => datasize },
+          timeout: timeout,
+          cancellation_token: cancellation_token
         )
         audio = payload["audio"]
         return "" unless audio.is_a?(Hash)
@@ -265,7 +294,7 @@ module EltenLink
       end
 
       def move_post(client, blog:, post_id:, destination:, move_type:)
-        client.api_data("POST", "/api/v1/blogs/#{blog.to_s.urlenc}/posts/#{post_id.to_i}/move", { "destination" => destination, "movetype" => move_type })
+        client.api_data("POST", "/api/v1/blogs/#{blog.to_s.urlenc}/posts/#{post_id.to_i}/move", { "destination" => destination, "movetype" => move_type, "operation" => SecureRandom.uuid })
         true
       end
 

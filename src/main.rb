@@ -128,6 +128,7 @@ rescue Exception => error
   Log.error("Critical exception occurred, terminating!")
   fail
             ensure
+            Scene_Programs.stop_automatic_updates if defined?(Scene_Programs)
             EltenAPI::Scheduler.shutdown(:client_shutdown) if defined?(EltenAPI::Scheduler)
             Programs::Extensions.shutdown(:client_shutdown) if defined?(Programs::Extensions)
             if $immediateexit!=true
@@ -136,6 +137,7 @@ rescue Exception => error
   NVDA.join if defined?(NVDA)
   NVDA.destroy if defined?(NVDA)
     EltenAPI::InvisibleInterface.stop if defined?(EltenAPI::InvisibleInterface)
+    SteamAudio.close_resources if defined?(SteamAudio)
     Audio3DEffect.free if defined?(Audio3DEffect)
     EltenAPI::Conference.shutdown if defined?(EltenAPI::Conference)
     EltenLink.close if defined?(EltenLink)
@@ -143,7 +145,7 @@ rescue Exception => error
     FileCache.get_caches.each{|a|a.save}
     Log.debug("Closing processes")
   if $procs!=nil  
-  for o in $procs
+  for o in $procs.dup
 terminate_process_handle(o)
     end
   end

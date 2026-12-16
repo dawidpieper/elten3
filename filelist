@@ -63,6 +63,7 @@ src/eltenlink/polls.rb
 src/eltenlink/messages.rb
 src/eltenlink/blog.rb
 src/eltenlink/notes.rb
+src/eltenlink/time_zones.rb
 src/eltenlink/calendars.rb
 src/eltenlink/tasks.rb
 src/eltenlink/forum_template.rb
@@ -113,6 +114,13 @@ src/eapi/audio/format.rb
 src/eapi/audio/source.rb
 src/eapi/audio/sound.rb
 src/eapi/audio/soundpool.rb
+src/eapi/audio/spatial.rb
+src/eapi/audio/steamaudio.rb
+src/eapi/audio/steamaudio/native.rb
+src/eapi/audio/steamaudio/simulation.rb
+src/eapi/audio/steamaudio/spatial_renderer.rb
+src/eapi/audio/spatial_emitter.rb
+src/eapi/audio/spatial_scene.rb
 src/eapi/audio/fx/audio3d.rb
 src/eapi/audio/fx/effects.rb
 src/scenes/debug.rb
@@ -172,10 +180,12 @@ src/eapi/common/media.rb
 src/eapi/common/input.rb
 src/eapi/common/threads.rb
 src/eapi/common/draft.rb
+src/eapi/common/server_data.rb
 src/eapi/common/premium.rb
 src/eapi/common/platform.rb
 src/eapi/common/activity.rb
 src/eapi/common/feed.rb
+src/eapi/feed_conversations.rb
 src/eapi/common/soundthemes.rb
 src/eapi/common/voice.rb
 src/eapi/common/url.rb
@@ -218,6 +228,7 @@ src/ui/controls/tree.rb
 src/ui/controls/table_box.rb
 src/ui/controls/grid_box.rb
 src/ui/controls/calendar_grid.rb
+src/ui/controls/date_field.rb
 src/ui/controls/player.rb
 src/ui/controls/menu.rb
 src/ui/controls/map.rb
@@ -245,9 +256,12 @@ src/eapi/runner.rb
 src/eapi/program_package_metadata.rb
 src/eapi/unsigned_package_builder.rb
 src/eapi/program.rb
+src/eapi/program_notifications.rb
 src/eapi/program_installer.rb
 src/eapi/scheduler.rb
 src/eapi/extensions.rb
 src/eapi/program_settings.rb
+src/eapi/task_timer.rb
+src/eapi/task_timer_prompt.rb
 src/eapi/quickactions.rb
 src/main.rb

@@ -3,20 +3,33 @@
 # Elten is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, version 3.
 
 require "fileutils"
+require "digest"
 
 module Programs
   class << self
     def install_package(file, preferred_program: nil, installation_source: nil, info: nil)
+      installation_source ||= "file"
+      remote = preferred_program if installation_source == "server"
+      digest = Digest::SHA256.file(file).hexdigest
+      if remote.respond_to?(:sha256) && remote.sha256 && remote.sha256 != digest
+        raise ProgramError, "Downloaded package does not match the selected release"
+      end
+      details = { "package_sha256" => digest, "branch" => installation_source == "file" ? "local" : nil }
+      details["branch"] = remote.branch if remote.respond_to?(:branch)
+      details["release_id"] = remote.release_id if remote.respond_to?(:release_id)
+      registration = { installation_source: installation_source, installation_details: details }
       if EltenAppPackage.package?(file)
         package = EltenAppPackage.new(file)
+        verify_remote_manifest!(remote, package.manifest)
         existing = installed_entry_for_install_manifest(package.manifest)
         destination = eltenapp_install_path(file, package.manifest, existing, preferred_program)
-        install_eltenapp_package(file, destination, existing, installation_source: installation_source)
+        install_eltenapp_package(file, destination, existing, **registration)
       else
         info ||= setup_package_info(file)
+        verify_remote_manifest!(remote, info[:manifest])
         existing = installed_entry_for_install_manifest(info[:manifest])
         destination = install_destination_for_info(file, info, existing, preferred_program)
-        install_setup_package(file, destination, existing, info, installation_source: installation_source)
+        install_setup_package(file, destination, existing, info, **registration)
       end
     end
 
@@ -27,6 +40,14 @@ module Programs
     end
 
     private
+
+    def verify_remote_manifest!(remote, manifest)
+      return unless remote
+      unless manifest.id.to_s.casecmp?(remote.id.to_s) &&
+          (normalize_build_id(remote.build_id).nil? || normalize_build_id(remote.build_id) == normalize_build_id(manifest.build_id))
+        raise ProgramError, "Downloaded package does not match the selected program"
+      end
+    end
 
     def extract_setup_package(zip, destination)
       zip_entries(zip).each do |entry|
@@ -41,11 +62,11 @@ module Programs
       end
     end
 
-    def install_setup_package(file, destination, existing_entry = nil, info = nil, installation_source: nil)
+    def install_setup_package(file, destination, existing_entry = nil, info = nil, **registration)
       info ||= setup_package_info(file)
       if info[:single_file]
         return install_setup_single_file_package(file, destination, existing_entry, info,
-          installation_source: installation_source)
+          **registration)
       end
       staging = unique_install_path("staging")
       backups = []
@@ -59,7 +80,7 @@ module Programs
         replaced = true
         entry = EltenPath.relative_from(destination, Dirs.apps)
         activate_installed_entry(entry, existing_entry, destination, backups,
-          installation_source: installation_source)
+          **registration)
       rescue Exception => error
         Log.warning("Program setup installation failed: #{error.class}: #{error.message}")
         rollback_install(destination, backups, existing_entry, replaced)
@@ -69,7 +90,7 @@ module Programs
       end
     end
 
-    def install_setup_single_file_package(file, destination, existing_entry, info, installation_source: nil)
+    def install_setup_single_file_package(file, destination, existing_entry, info, **registration)
       staging = unique_install_path("staging") + ".eltenapp"
       begin
         open_zip(file) do |zip|
@@ -78,7 +99,7 @@ module Programs
           zip_extract(entry, staging)
         end
         install_eltenapp_package(staging, destination, existing_entry,
-          installation_source: installation_source)
+          **registration)
       rescue Exception => error
         Log.warning("Program single-file setup installation failed: #{error.class}: #{error.message}")
         raise
@@ -87,7 +108,7 @@ module Programs
       end
     end
 
-    def install_eltenapp_package(file, destination, existing_entry = nil, installation_source: nil)
+    def install_eltenapp_package(file, destination, existing_entry = nil, **registration)
       backups = []
       replaced = false
       begin
@@ -100,7 +121,7 @@ module Programs
         replaced = true
         entry = EltenPath.relative_from(destination, Dirs.apps)
         activate_installed_entry(entry, existing_entry, destination, backups,
-          installation_source: installation_source)
+          **registration)
       rescue Exception => error
         Log.warning("Program eltenapp installation failed: #{error.class}: #{error.message}")
         rollback_install(destination, backups, existing_entry, replaced)
@@ -117,10 +138,10 @@ module Programs
       FileUtils.mv(staging, destination)
     end
 
-    def activate_installed_entry(entry, existing_entry, _destination, backups, installation_source: nil)
+    def activate_installed_entry(entry, existing_entry, _destination, backups, **registration)
       delete(existing_entry, :reason => :reload) if existing_entry != nil
       delete(entry, :reason => :reload) if existing_entry == nil || existing_entry != entry
-      load_sig(entry, installation_source: installation_source, raise_errors: true)
+      load_sig(entry, **registration, raise_errors: true)
       cleanup_install_backups(backups)
       entry
     end

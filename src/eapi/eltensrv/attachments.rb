@@ -4,6 +4,9 @@
 # Elten is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
 # You should have received a copy of the GNU General Public License along with Elten. If not, see <https://www.gnu.org/licenses/>.
 
+require "fileutils"
+require "tmpdir"
+
 module EltenAPI
   module EltenSRV
     AUDIO_ATTACHMENT_EXTENSIONS = %w[.mp3 .wav .ogg .mid .mod .m4a .flac .wma .opus .aac .aiff].freeze
@@ -40,6 +43,8 @@ module EltenAPI
         player(info.url)
       when :view
         view_text_attachment(info)
+      when :install
+        install_attachment(info)
       end
     end
 
@@ -47,6 +52,8 @@ module EltenAPI
       extension=EltenPath.extname(info.name).downcase
       actions=if AUDIO_ATTACHMENT_EXTENSIONS.include?(extension)
         [[:save, p_("EAPI_Common", "Save")], [:play, p_("EAPI_Common", "Play")]]
+      elsif File.extname(attachment_filename(info.name)).casecmp?(".eltsetup")
+        [[:save, p_("EAPI_Common", "Save")], [:install, p_("Programs", "Install")]]
       elsif TEXT_ATTACHMENT_EXTENSIONS.include?(extension) && info.size!=nil && info.size<=TEXT_ATTACHMENT_VIEW_LIMIT
         [[:save, p_("EAPI_Common", "Save")], [:view, p_("EAPI_Common", "View")]]
       else
@@ -56,16 +63,57 @@ module EltenAPI
       actions[index]&.first
     end
 
+    def install_attachment(info)
+      Dir.mktmpdir("elten-attachment-", Dirs.temp) do |directory|
+        file = EltenPath.join(directory, "package.eltsetup")
+        next unless download_attachment(info, file)
+        name = attachment_filename(info.name).gsub(/[[:cntrl:]]/, " ")
+        Scene_Programs.new.install_setup_file(file, package_name: name)
+      end
+    rescue SystemCallError, IOError => e
+      Log.warning("Temporary program package error: #{e.class}: #{e.message}")
+      alert(_("Error"))
+    end
+
     def save_attachment(info)
       loc=get_file(p_("EAPI_Common", "Where do you want to save this file?"), path: EltenPath.join(Dirs.user, "Documents"), save: true)
       if loc!=nil
         waiting {
-          downloaded=download_file(info.url, EltenPath.join(loc, info.name))
+          downloaded=download_attachment(info, EltenPath.join(loc, attachment_filename(info.name)))
           speak(p_("EAPI_Common", "The attachment has been downloaded.")) if downloaded
         }
       else
         loop_update
       end
+    end
+
+    def attachment_filename(name)
+      filename=EltenPath.basename(name.to_s)
+      ["", ".", ".."].include?(filename) ? "attachment" : filename
+    rescue Exception
+      "attachment"
+    end
+
+    def download_attachment(info, destination)
+      temporary="#{destination}.download-#{$$}-#{Thread.current.object_id}"
+      FileUtils.rm_f(temporary)
+      return false unless download_file(info.url, temporary, use_waiting: true, can_cancel: true, override: true)
+      if info.size!=nil && File.size(temporary)!=info.size.to_i
+        Log.warning("Downloaded attachment size does not match server metadata")
+        alert(_("Error"))
+        return false
+      end
+      if FileTest.exists?(destination) && !confirm(p_("EAPI_Network", "The file already exists. Do you want to overwrite it?"))
+        return false
+      end
+      FileUtils.mv(temporary, destination, force: true)
+      true
+    rescue Exception => e
+      Log.warning("Attachment download failed: #{e.class}: #{e.message}")
+      alert(_("Error"))
+      false
+    ensure
+      FileUtils.rm_f(temporary) if temporary!=nil
     end
 
     def view_text_attachment(info)

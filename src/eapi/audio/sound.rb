@@ -637,6 +637,41 @@ class SoundEffect
     audio
   end
 
+  def process_final(audio, frequency, channels)
+    process(audio, frequency, channels)
+  end
+
+  def self.process_frame(effect, audio, frequency, channels)
+    method = audio.bytesize < frequency * channels * 4 / 50 && effect.respond_to?(:process_final) ? :process_final : :process
+    effect.public_send(method, audio, frequency, channels).to_s.b
+  end
+
+  def tail
+    "".b
+  end
+
+  def tail_duration
+    0.0
+  end
+
+  def self.each_tail(effects, frequency, channels)
+    return enum_for(__method__, effects, frequency, channels) if !block_given?
+    effects.each_with_index do |effect, index|
+      channels = effect.output_channels(channels, frequency) if effect.respond_to?(:output_channels)
+      next if !effect.respond_to?(:tail)
+      loop do
+        audio = effect.tail.to_s.b
+        break if audio.empty?
+        output_channels = channels
+        effects.drop(index + 1).each do |following|
+          audio = process_frame(following, audio, frequency, output_channels)
+          output_channels = following.output_channels(output_channels, frequency) if following.respond_to?(:output_channels)
+        end
+        yield audio if !audio.empty?
+      end
+    end
+  end
+
   def reset
   end
 
@@ -664,6 +699,8 @@ class Sound
   FLOAT_SAMPLE_BYTES = 4
   EFFECT_QUEUE_POLL_SECONDS = FRAME_MILLISECONDS / 2000.0
   INTERACTIVE_EFFECT_BUFFER_SECONDS = FRAME_MILLISECONDS / 1000.0
+  LOW_LATENCY_EFFECT_BUFFER_SECONDS = FRAME_MILLISECONDS * 2 / 1000.0
+  LOW_LATENCY_EFFECT_QUEUE_POLL_SECONDS = 0.005
   PCM_FORMATS = {
     s16le: [0, 2],
     float: [Bass::BASS_SAMPLE_FLOAT, 4],
@@ -848,7 +885,12 @@ class Sound
 
   def effect_buffer=(value)
     @effect_buffer = normalize_effect_buffer(value)
-    @effect_buffer_seconds = @effect_buffer == :interactive ? INTERACTIVE_EFFECT_BUFFER_SECONDS : nil
+    @effect_buffer_seconds = case @effect_buffer
+    when :interactive
+      INTERACTIVE_EFFECT_BUFFER_SECONDS
+    when :low_latency
+      LOW_LATENCY_EFFECT_BUFFER_SECONDS
+    end
   end
 
   def output_device=(device)
@@ -1103,9 +1145,13 @@ class Sound
   end
 
   def effects_latency_ms
-    update_period = [Bass::BASS_GetConfig.call(BASS_CONFIG_UPDATE_PERIOD).to_f, 0.0].max
+    buffer_ms = if @effect_buffer == :low_latency
+      LOW_LATENCY_EFFECT_BUFFER_SECONDS * 1000.0
+    else
+      [Bass::BASS_GetConfig.call(BASS_CONFIG_UPDATE_PERIOD).to_f, 0.0].max
+    end
     effects = @effects_mutex.synchronize { @effects.dup }
-    update_period + effects.sum { |effect| declared_effect_latency_ms(effect) }
+    buffer_ms + effects.sum { |effect| declared_effect_latency_ms(effect) }
   end
 
   def effect_playback_seconds
@@ -1129,15 +1175,20 @@ class Sound
     effect_playback_seconds
   end
 
-  def spatialize(position: nil, interpolation: :bilinear)
+  def spatialize(position: nil, interpolation: :bilinear, hrtf: nil, spatial_blend: 1.0)
     fail(RuntimeError, "Audio3DEffect is unavailable") if !defined?(::Audio3DEffect)
+    if defined?(Audio::SpatialEmitter) && @effects.any? { |effect| effect.is_a?(Audio::SpatialEmitter) }
+      raise ArgumentError, "Sound already belongs to a spatial scene"
+    end
     position = Audio3DEffect::ORIGIN if position == nil
-    if @spatial_effect == nil || !@effects.include?(@spatial_effect)
-      effect = Audio3DEffect.new(position: position, interpolation: interpolation)
+    if @spatial_effect == nil || !@effects.include?(@spatial_effect) || @spatial_effect.hrtf_profile != hrtf
+      effect = Audio3DEffect.new(position: position, interpolation: interpolation, hrtf: hrtf, spatial_blend: spatial_blend)
+      effect_remove(@spatial_effect) if spatial?
       effect_add(effect)
       @spatial_effect = effect
     else
       @spatial_effect.position = position
+      @spatial_effect.spatial_blend = spatial_blend
       @spatial_effect.interpolation = interpolation
     end
     self
@@ -1913,28 +1964,49 @@ class Sound
       end
       if effect_queue_full?(output_frame_bytes, freq, output_channels)
         start_effect_output if @effect_buffer_seconds != nil
-        sleep(EFFECT_QUEUE_POLL_SECONDS)
+        sleep(@effect_buffer == :low_latency ? LOW_LATENCY_EFFECT_QUEUE_POLL_SECONDS : EFFECT_QUEUE_POLL_SECONDS)
         next
       end
       read = Bass::BASS_ChannelGetData.call(read_channel, buffer, frame_bytes)
       if read.to_i <= 0
-        if Bass::BASS_ChannelIsActive.call(read_channel).to_i == BASS_ACTIVE_STOPPED
+        if Bass::BASS_ChannelIsActive.call(read_channel).to_i != BASS_ACTIVE_STOPPED
+          sleep(FRAME_MILLISECONDS / 1000.0)
+          next
+        end
+        audio = @effects_mutex.synchronize do
+          @effect_tail ||= SoundEffect.each_tail(@effects.reject { |effect| native_effect?(effect) }, freq, source_channels)
+          begin
+            @effect_tail.next
+          rescue StopIteration
+            nil
+          end
+        end
+        if audio == nil
           start_effect_output if @effect_buffer_seconds != nil
           end_effect_output
           @processing_playing = false
+          next
         end
-        sleep(FRAME_MILLISECONDS / 1000.0)
-        next
-      end
-      audio = buffer.byteslice(0, read).to_s.b
-      frame_duration = read.to_f / ([freq, 1].max * [source_channels, 1].max * FLOAT_SAMPLE_BYTES)
-      apply_spatial_automation(effect_output_written_seconds, frame_duration)
-      channels_now = source_channels
-      @effects_mutex.synchronize do
-        @effects.each do |effect|
-          next if native_effect?(effect)
-          audio = effect.process(audio, freq, channels_now).to_s.b
-          channels_now = effect.output_channels(channels_now, freq) if effect.respond_to?(:output_channels)
+      else
+        if @processing_output_ended
+          # BASS replay workaround: rewinding the decoder leaves the separate
+          # push output ended. Stop it before feeding the first new frame so
+          # BASS_StreamPutData can accept samples again.
+          # Remove when Lindar replaces this playback path.
+          Bass::BASS_ChannelStop.call(@playback_channel)
+          @processing_output_started = false
+          reset_effect_playback_state(freq, output_channels)
+        end
+        audio = buffer.byteslice(0, read).to_s.b
+        frame_duration = read.to_f / ([freq, 1].max * [source_channels, 1].max * FLOAT_SAMPLE_BYTES)
+        apply_spatial_automation(effect_output_written_seconds, frame_duration)
+        channels_now = source_channels
+        @effects_mutex.synchronize do
+          @effects.each do |effect|
+            next if native_effect?(effect)
+            audio = SoundEffect.process_frame(effect, audio, freq, channels_now)
+            channels_now = effect.output_channels(channels_now, freq) if effect.respond_to?(:output_channels)
+          end
         end
       end
       if audio.bytesize > 0
@@ -1952,7 +2024,10 @@ class Sound
   end
 
   def reset_effects
-    @effects_mutex.synchronize { @effects.each { |effect| effect.reset if effect.respond_to?(:reset) } }
+    @effects_mutex.synchronize do
+      @effect_tail = nil
+      @effects.each { |effect| effect.reset if effect.respond_to?(:reset) }
+    end
   end
 
   def native_effect?(effect)
@@ -1990,6 +2065,7 @@ class Sound
   end
 
   def reset_effect_playback_state(frequency = nil, channels = nil)
+    @processing_output_ended = false
     bytes_per_second = [frequency.to_i, 0].max * [channels.to_i, 0].max * FLOAT_SAMPLE_BYTES
     @effect_playback_mutex.synchronize do
       @effect_output_bytes_written = 0
@@ -2125,10 +2201,12 @@ class Sound
 
     pending_bytes = effect_pending_bytes
     bytes_per_second = [frequency.to_i, 1].max * [channels.to_i, 1].max * FLOAT_SAMPLE_BYTES
-    update_milliseconds = Bass::BASS_GetConfig.call(BASS_CONFIG_UPDATE_PERIOD).to_i
-    minimum_seconds = ([update_milliseconds, 0].max + FRAME_MILLISECONDS) / 1000.0
-    limit_seconds = [seconds, minimum_seconds].max
-    limit_bytes = [(limit_seconds * bytes_per_second).round, next_frame_bytes.to_i].max
+    if @effect_buffer != :low_latency
+      update_milliseconds = Bass::BASS_GetConfig.call(BASS_CONFIG_UPDATE_PERIOD).to_i
+      minimum_seconds = ([update_milliseconds, 0].max + FRAME_MILLISECONDS) / 1000.0
+      seconds = [seconds, minimum_seconds].max
+    end
+    limit_bytes = [(seconds * bytes_per_second).round, next_frame_bytes.to_i].max
     pending_bytes + next_frame_bytes.to_i > limit_bytes
   rescue Exception
     false
@@ -2141,7 +2219,7 @@ class Sound
   end
 
   def start_effect_output
-    return if @playback_channel.to_i == 0
+    return if @playback_channel.to_i == 0 || @processing_output_ended
     if @processing_output_started
       active = Bass::BASS_ChannelIsActive.call(@playback_channel).to_i
       return if active != BASS_ACTIVE_STOPPED
@@ -2153,9 +2231,13 @@ class Sound
   end
 
   def end_effect_output
-    return true if @playback_channel.to_i == 0
+    return true if @playback_channel.to_i == 0 || @processing_output_ended
+    # BASS_STREAMPROC_END seals the push output until it is reset for replay.
     queued = Bass::BASS_StreamPutData.call(@playback_channel, nil, Bass::BASS_STREAMPROC_END).to_i
-    return true if queued >= 0
+    if queued >= 0
+      @processing_output_ended = true
+      return true
+    end
 
     Log.error("Cannot end Sound effect output: #{Bass.error_name}")
     Bass::BASS_ChannelStop.call(@playback_channel)
@@ -2180,8 +2262,8 @@ class Sound
     return nil if value == nil
 
     preset = value.respond_to?(:to_sym) ? value.to_sym : nil
-    return preset if [:eager, :interactive].include?(preset)
-    raise ArgumentError, "effect_buffer must be nil, :eager, or :interactive"
+    return preset if [:eager, :interactive, :low_latency].include?(preset)
+    raise ArgumentError, "effect_buffer must be nil, :eager, :interactive, or :low_latency"
   end
 
   def configure_effect_buffer(preset, seconds)

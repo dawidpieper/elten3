@@ -31,7 +31,7 @@ module EltenLink
   end
 
   class Message
-    attr_accessor :id, :receiver, :sender, :sender_is_user, :subject, :mread, :marked, :date, :attachments,
+    attr_accessor :id, :receiver, :group_name, :sender, :sender_is_user, :subject, :mread, :marked, :date, :attachments,
       :text, :transcription, :audio_url, :attachments_names, :protected, :polls, :polls_names, :forwardedfrom
 
     def initialize(id = 0)
@@ -56,9 +56,9 @@ module EltenLink
   end
 
   class QuickMessage
-    attr_accessor :id, :sender, :receiver, :group_name, :subject, :text, :audio_url, :forwardedfrom
+    attr_accessor :id, :sender, :receiver, :group_name, :subject, :text, :audio_url, :forwardedfrom, :read
 
-    def initialize(id: 0, sender: "", receiver: "", group_name: "", subject: "", text: "", audio_url: "", forwardedfrom: "")
+    def initialize(id: 0, sender: "", receiver: "", group_name: "", subject: "", text: "", audio_url: "", forwardedfrom: "", read: nil)
       @id = id.to_i
       @sender = sender.to_s
       @receiver = receiver.to_s
@@ -67,6 +67,7 @@ module EltenLink
       @text = text.to_s
       @audio_url = audio_url.to_s
       @forwardedfrom = forwardedfrom.to_s
+      @read = read == true || read == false ? read : nil
     end
   end
 
@@ -97,6 +98,76 @@ module EltenLink
       @more = more
       @name = name
       @can_reply = can_reply
+    end
+  end
+
+  module GroupCalls
+    @mutex = Mutex.new
+    @revision = 0
+
+    class << self
+      def active(group_id)
+        @mutex.synchronize do
+          session
+          @calls[group_id] if @calls
+        end
+      end
+
+      def revision
+        @mutex.synchronize do
+          session
+          @revision
+        end
+      end
+
+      def refresh(client)
+        key = @mutex.synchronize do
+          current = session
+          return unless current && !@calls && !@requested
+          @requested = true
+          current
+        end
+        headers = { "X-Elten-Name" => key.first, "X-Elten-Token" => key.last }
+        client.e_json_request("GET", "/api/v1/messages/group-calls", {}, headers: headers) do |answer, _|
+          begin
+            payload = JSON.parse(answer) if answer.is_a?(String)
+            if payload.is_a?(Hash) && payload["success"] == true && payload["data"].is_a?(Hash)
+              receive(key, payload["data"]["group_calls"], -1)
+            end
+          rescue JSON::ParserError
+          ensure
+            @mutex.synchronize { @requested = false if @session.equal?(key) }
+          end
+        end
+      rescue StandardError => error
+        @mutex.synchronize { @requested = false if @session.equal?(key) }
+        Log.warning("Group call status request failed: #{error.message}")
+      end
+
+      def receive(key, calls, request_id)
+        return unless calls.is_a?(Hash)
+        @mutex.synchronize do
+          return unless key && key == session && request_id >= @request_id
+          return if request_id == -1 && !@session.equal?(key)
+          @request_id = request_id
+          @revision += 1 if @calls != calls
+          @calls = calls
+        end
+      end
+
+      private
+
+      def session
+        key = [Session.name, Session.token] if Session.logged?
+        if @session != key
+          @session = key
+          @calls = nil
+          @requested = false
+          @request_id = -1
+          @revision += 1
+        end
+        @session
+      end
     end
   end
 
@@ -154,6 +225,27 @@ module EltenLink
         parse_messages(client, data, user: "")
       end
 
+      def filtered_search(client, filters, before: nil, limit: 50)
+        params = filters.merge("limit" => limit)
+        params["before"] = before if before
+        data = client.api_data("POST", "/api/v1/search/messages", params)
+        parse_messages(client, data, user: "")
+      end
+
+      def mark_read(client, id)
+        client.api_data("PATCH", "/api/v1/messages/#{id.to_i}", { "read" => 1 })
+      end
+
+      def read_receipts(client, id)
+        receipts = client.api_data("GET", "/api/v1/messages/#{id.to_i}/read-receipts")["receipts"]
+        raise Error, "Missing message read receipts" unless receipts.is_a?(Array)
+
+        receipts.map do |row|
+          time = row["time"].to_i
+          [utf8(row["user"]), time.positive? ? Time.at(time) : nil]
+        end
+      end
+
       def mark_all_read(client, user: nil)
         params = {}
         params["user"] = user if user != nil
@@ -161,18 +253,46 @@ module EltenLink
         true
       end
 
-      def group_users(client, group_id)
-        client.api_data("GET", "/api/v1/messages/group/#{group_id.to_s.urlenc}/users")["users"].to_a.map(&:to_s)
+      def group_details(client, group_id)
+        data = client.api_data("GET", "/api/v1/messages/group/#{group_id.to_s.urlenc}/users")
+        settings = data.fetch("settings", {})
+        {
+          "users" => data.fetch("users").map(&:to_s),
+          "admins" => data.fetch("admins", []).map(&:to_s),
+          "settings" => {
+            "members_can_invite" => truthy?(settings.fetch("members_can_invite", true)),
+            "members_can_rename" => truthy?(settings.fetch("members_can_rename", true))
+          }
+        }
       end
 
-      def save_group(client, name:, users:, group_id: nil, addusers: nil)
-        if group_id == nil
-          client.api_data("POST", "/api/v1/messages/groups", { "name" => name, "users" => users.to_a.join(",") })
+      def group_users(client, group_id)
+        group_details(client, group_id)["users"]
+      end
+
+      def save_group(client, name: nil, users: nil, group_id: nil, addusers: nil)
+        if group_id
+          params = {}
+          params["name"] = name unless name.nil?
+          params["add_users"] = addusers.join(",") unless addusers.to_a.empty?
+          client.api_data("PATCH", "/api/v1/messages/group/#{group_id.to_s.urlenc}", params) unless params.empty?
         else
-          client.api_data("PATCH", "/api/v1/messages/group/#{group_id.to_s.urlenc}", { "name" => name, "add_users" => addusers.to_a.join(",") })
+          client.api_data("POST", "/api/v1/messages/groups", { "name" => name, "users" => users.to_a.join(",") })
         end
         clear_conversation_names
         true
+      end
+
+      def update_group_settings(client, group_id, settings)
+        client.api_data("PATCH", "/api/v1/messages/group/#{group_id.to_s.urlenc}/settings", settings)
+      end
+
+      def set_group_administrator(client, group_id, member, administrator)
+        client.api_data("PATCH", "/api/v1/messages/group/#{group_id.to_s.urlenc}/members/#{member.to_s.urlenc}", { "administrator" => administrator })
+      end
+
+      def remove_group_member(client, group_id, member)
+        client.api_data("DELETE", "/api/v1/messages/group/#{group_id.to_s.urlenc}/members/#{member.to_s.urlenc}")
       end
 
       def leave_group(client, group_id)
@@ -250,7 +370,8 @@ module EltenLink
           subject: utf8(data["subject"]),
           text: content_text(data, "message"),
           audio_url: content_audio_url(data),
-          forwardedfrom: utf8(data["forwardedfrom"])
+          forwardedfrom: utf8(data["forwardedfrom"]),
+          read: data["read"]
         )
       end
 
@@ -322,7 +443,8 @@ module EltenLink
           message = Message.new(row["id"].to_i)
           message.sender = utf8(row["sender"])
           message.sender_is_user = truthy?(row["sender_is_user"])
-          message.receiver = message.sender == Session.name ? user : Session.name
+          message.receiver = row.key?("receiver") ? utf8(row["receiver"]) : (message.sender == Session.name ? user : Session.name)
+          message.group_name = utf8(row["group_name"])
           message.subject = utf8(row["subject"])
           message.date = Time.at(row["date"].to_i)
           message.mread = truthy?(row["read"]) ? 1 : 0

@@ -53,7 +53,8 @@ module EltenAPI
         # @param extensions [Array] an array of file extensions to show
         # @param use_sounds [Boolean] play file type sounds while navigating
         # @param handle_file_previews [Boolean] handle file preview keyboard shortcuts
-                def initialize(header="", path: "", hide_files: false, quiet: true, extensions: nil, use_sounds: true, handle_file_previews: true)
+        # @param remember_directory_as [String, nil] stable ID for an explicitly saved directory
+                def initialize(header="", path: "", hide_files: false, quiet: true, extensions: nil, use_sounds: true, handle_file_previews: true, remember_directory_as: nil)
                             $filestrees||={}
                             original_path=EltenPath.normalize(path)
                             path=tree_path_with_separator(path) if path!=""
@@ -64,7 +65,7 @@ module EltenAPI
                               file=""
                               base_path=path
                             end
-                            @id=base_path+"/"+file+":"+((extensions||[]).join(""))+":::"+header
+                            @id=path+":"+((extensions||[]).join(""))+":::"+header
                 @hidefiles=hide_files
         @header=header
         @specialvoices=use_sounds
@@ -76,7 +77,19 @@ module EltenAPI
         @menus=[]
         @preview_sound=nil
         @preview_file=nil
-          if $filestrees[@id]!=nil
+        if remember_directory_as.is_a?(String) && !remember_directory_as.empty?
+          @directory_history_key = "FilesTreeDirectory:#{remember_directory_as}"
+        end
+        if (directory = remembered_directory)
+          parent = EltenPath.dirname(directory)
+          if tree_root_path?(directory)
+            @path, @file = "", directory
+          elsif File.directory?(parent) && File.readable?(parent)
+            @path, @file = tree_path_with_separator(parent), EltenPath.basename(directory)
+          else
+            @path, @file = tree_path_with_separator(directory), ""
+          end
+        elsif @directory_history_key.nil? && $filestrees[@id]!=nil
             f=$filestrees[@id]
             @file=f[1]
             @path=tree_path_with_separator(f[0])
@@ -95,18 +108,37 @@ module EltenAPI
           @handle_file_previews
         end
 
+        # Call after the operation using this directory has been accepted.
+        def remember_directory(directory = selected)
+          return false unless @directory_history_key && File.directory?(directory.to_s)
+
+          LocalConfig[@directory_history_key] = File.expand_path(directory)
+          true
+        end
+
+        def remembered_directory
+          return unless @directory_history_key
+
+          directory = LocalConfig[@directory_history_key, "", type: :string]
+          tree_root_path(directory) if File.directory?(directory) && File.readable?(directory)
+        rescue ArgumentError, SystemCallError
+          nil
+        end
+        private :remembered_directory
+
         # Updates a files tree
       def update(init=false)
 super
-        if @path!="" && !current_directory_available?
-          close_preview
-          @path=""
-          @file=""
-          @sel=nil
-          @refresh=false
-        end
-        if @sel == nil or @refresh == true
-              if @path == ""
+        previous_path = @path
+        if @sel.nil? || @refresh || (!@path.empty? && !current_directory_available?)
+          entries = readable_directory_entries
+          if @path != previous_path
+            close_preview
+            @lastfile = nil
+            @go = false
+            @refresh = false
+          end
+          if @path == ""
           @disks=EltenSystemHelpers.logical_drives
 drive_files=@disks.map{|drive|tree_root_path(drive)}
 @adds=[p_("EAPI_Form", "Desktop"),p_("EAPI_Form", "Documents"),p_("EAPI_Form", "Music")]
@@ -124,7 +156,7 @@ else
   fls=[]
   allowed_exts=nil
   allowed_exts=@exts.map{|e|e.to_s.downcase} if @exts!=nil
-  Dir.each_child(@path) do |entry|
+  entries.each do |entry|
     full=EltenPath.join(@path, entry)
     begin
       if File.directory?(full)
@@ -147,8 +179,8 @@ h=@header if init==true
 @sel.silent=true if @specialvoices
 @sel.focus if @refresh != true
 @files=fls
-@refresh=false
 end
+@refresh=false
 end
 @sel.update
 @file=@files[@sel.index]
@@ -170,40 +202,47 @@ elsif filetype==4
 end
   end
   handle_preview_keys
-  if !raw_key_held?(:key_shift)
-if (key_pressed?(:key_right) or @go == true) and File.directory?(cfile(true))
-  @lastfile=nil
-  @go = false
-    s=true
-        begin
-    Dir.entries(cfile(true)) if s == true
-  rescue Exception
-    s=false
-    retry
-      end
-  if s == true
-        @path=tree_path_with_separator(cfile(true))
-  @file=""
-        @sel=nil
-  end
+  if @path == previous_path && !raw_key_held?(:key_shift)
+    if key_pressed?(:key_right) || @go
+      @go = false
+      enter_directory unless @file.to_s.empty?
     end
-if key_pressed?(:key_left) and @path.size>0
-  p=tree_path_with_separator(@path)
-  if tree_root_path?(p)
-    @file=tree_root_path(p)
-    @path=""
-  else
-    p=EltenPath.normalize(p)
-    p=p[0...-1] if p.end_with?("/")
-    @file=EltenPath.basename(p)
-    parent=EltenPath.dirname(p)
-    @path=parent=="." ? "" : tree_path_with_separator(parent)
+    move_to_parent if key_pressed?(:key_left) && !@path.empty?
   end
-@sel=nil
+  $filestrees[@id] = [@path, @file] unless @directory_history_key
 end
+
+def readable_directory_entries
+  Dir.children(@path) unless @path.empty?
+rescue SystemCallError, IOError
+  move_to_parent
+  retry
 end
-$filestrees[@id]=[@path,@file]
+private :readable_directory_entries
+
+def move_to_parent
+  parent = tree_path_with_separator(EltenPath.dirname(@path))
+  if parent == @path || tree_root_path?(@path)
+    @file = @path
+    @path = ""
+  else
+    @file = EltenPath.basename(@path)
+    @path = parent == "./" ? "" : parent
+  end
+  @sel = nil
 end
+private :move_to_parent
+
+def enter_directory
+  target = cfile(true)
+  Dir.open(target).close
+  self.path = target
+  @file = ""
+  @lastfile = nil
+rescue SystemCallError, IOError
+  nil
+end
+private :enter_directory
 
 def current_directory_available?
   File.directory?(@path)

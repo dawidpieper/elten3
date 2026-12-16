@@ -83,6 +83,9 @@ class Scene_Sounds
 'notification_groupinvitation' => p_("Sounds", "Notification: new invitation to a group"),
 'notification_mention' => p_("Sounds", "Notification: new mention"),
 'notification_message' => p_("Sounds", "Notification: new message"),
+'notification_groupmessage' => p_("Sounds", "Notification: new group message"),
+'notification_call' => p_("Sounds", "Notification: a group voice call has started"),
+'notification_note' => p_("Sounds", "Notification: a note was shared with you"),
 'notification_monitor' => p_("Sounds", "Notification: online monitor"),
 'notification_userjoin' => p_("Sounds", "Notification: a new user joined a conference channel you follow"),
 'conference_someoneonchannel' => p_("Sounds", "Someone on a conference channel"),
@@ -362,9 +365,10 @@ else
   @file=EltenPath.join(Dirs.soundthemes, id+".elsnd")
 end
 end
-fl=File.binread(@file)
 begin
-  EltenLink::SoundThemes.upload(elten_link, id, fl)
+  File.open(@file, "rb") do |input|
+    EltenLink::SoundThemes.upload(elten_link, id, input)
+  end
 rescue EltenLink::Error => e
   Log.warning("Sound theme upload failed: #{e.message}")
       alert(_("Error"))
