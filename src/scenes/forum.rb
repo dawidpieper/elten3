@@ -3872,7 +3872,7 @@ end
 class Scene_Forum_Thread
   include ForumSceneClient
 
-  POST_FIELDS = 4
+  POST_FIELDS = 5
 
   FORUM_SIGNATURE_MODE_KEY = "ForumSignatureMode"
   FORUM_LIKE_COUNT_SOUND_KEY = "ForumLikeCountSound"
@@ -4264,6 +4264,7 @@ loop do
         end
         @fields[-3] = ListBox.new(names, header: p_("Forum", "Polls")) if names.size == post.polls.size
       end
+      @fields << MediaFinders.button(post.post, fallback: i * POST_FIELDS) { @form }
     end
 
     if keep_reply
@@ -4336,6 +4337,7 @@ loop do
   end
 
   def focus_thread_form(index)
+    index -= index % POST_FIELDS if index < @posts.size * POST_FIELDS && @fields[index].nil?
     @form = Form.new(@fields, index: index, quiet: true)
     @form.hide(@fields.size-2) if @threadclass.forum.group.preventattachments
     @form.bind_context(p_("Forum", "Forum")) {|menu|context(menu)}

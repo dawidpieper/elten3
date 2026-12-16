@@ -753,7 +753,6 @@ date = Time.at(@posts[0].date)
   fdate = format_date(date)
   end
 end
-@fields[1]=nil
 @fields[2]=nil
 if @posts[0]!=nil
 if post_has_text?(@posts[0]) && @posts[0].audio_url!=""
@@ -762,21 +761,7 @@ if post_has_text?(@posts[0]) && @posts[0].audio_url!=""
 elsif @posts[0].audio_url!=""
   @fields[0].audio_url = @posts[0].audio_url
   end
-@medias=nil
-if @posts.size>0 and MediaFinders.possible_media?(@posts[0].text)
-  @fields[1] = Button.new(p_("Blog", "Show attached media"))
-  @fields[1].on(:press) {
-  @medias=MediaFinders.get_media(@posts[0].text)
-if @medias.size>0
-  @fields[1]=ListBox.new(@medias.map{|m|m.title},header: p_("Blog", "Media"))
-else
-  @fields[1]=nil
-  @medias=nil
-  end
-  @form.focus
-  loop_update
-  }
-end
+@fields[1] = MediaFinders.button(@posts[0].text) { @form }
 else
   if @scene == nil
     $scene = Scene_Blog_Posts.new(@post.owner,@category,@categoryselindex,@postselindex, @search, @page)
@@ -829,12 +814,6 @@ loop do
   end
 end
 def update
-  if key_pressed?(:key_enter) and @form.index==1 and @medias!=nil
-    @medias[@form.fields[1].index].proceed
-    speech_wait
-    loop_update
-    @form.fields[@form.index].focus
-    end
   if ((key_pressed?(:key_enter) or key_pressed?(:key_space)) and @form.index == @form.fields.size - 3) or (key_pressed?(:key_enter) and key_held?(0x11) and @form.index==@form.fields.size-4)
     @form.fields[@form.fields.size - 4]
     txt = @form.fields[@form.fields.size - 4].text
