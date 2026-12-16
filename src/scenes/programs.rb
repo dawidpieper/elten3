@@ -4,6 +4,7 @@
 # Elten is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details. 
 # You should have received a copy of the GNU General Public License along with Elten. If not, see <https://www.gnu.org/licenses/>. 
 
+require "digest/sha2"
 require "fileutils"
 require "tmpdir"
 require "uri"
@@ -13,6 +14,8 @@ class Scene_Programs
   PROGRAM_LANGUAGE_FILTER_KNOWN_OR_ENGLISH = "known_or_english"
   PROGRAM_LANGUAGE_FILTER_KNOWN = "known"
   PROGRAM_LANGUAGE_FILTER_ALL = "all"
+  AutomaticUpdateDownload = Struct.new(:session, :program, :installed_snapshot, :directory, :file, :token, :thread, :succeeded)
+  private_constant :AutomaticUpdateDownload
 
   def initialize(initial_action=nil, close_after_updates: false)
     @category=initial_action==:updates ? :updates : nil
@@ -20,7 +23,9 @@ class Scene_Programs
     @update_installed=false
     @author=nil
     @positions={}
-    @programs=[]
+    @catalogue={}
+    @branches={}
+    @publication_index={}
     @catalogue_available=false
   end
 
@@ -58,7 +63,7 @@ class Scene_Programs
   end
 
   def category_labels
-    {
+    labels = {
       updates: p_("Programs", "Available updates"),
       installed: p_("Programs", "Installed programs"),
       featured: p_("Programs", "Featured programs"),
@@ -66,6 +71,8 @@ class Scene_Programs
       recent: p_("Programs", "Recently updated programs"),
       authors: p_("Programs", "Programs by author")
     }
+    labels[:publications] = p_("Programs", "My publications") unless @publication_index.empty?
+    labels
   end
 
   def program_list?
@@ -96,6 +103,7 @@ class Scene_Programs
 
   def build_view(announce_header: false)
     labels=category_labels
+    @category=nil if @category==:publications && !labels.key?(:publications)
     if @category==nil
       labels.delete(:updates) if available_updates.empty?
       @items=labels.keys
@@ -114,7 +122,7 @@ class Scene_Programs
     index||=[[position[:index].to_i, @items.size-1].min, 0].max
     empty=if @category==:installed
       p_("Programs", "No programs installed.")
-    elsif !@catalogue_available && @programs.empty?
+    elsif !@catalogue_available && @branches.empty?
       p_("Programs", "The program catalogue is unavailable.")
     elsif @category==:updates
       p_("Programs", "No updates available.")
@@ -125,8 +133,9 @@ class Scene_Programs
       @sel=TableBox.new(
         [p_("Programs", "Name"), p_("Programs", "Description"), p_("Programs", "Installed version"),
           p_("Programs", "Latest version"), p_("Programs", "Active installations"), p_("Programs", "Author"),
-          p_("Programs", "Status")],
-        @items.map{|program|program_row(program)}, index: index, header: header, empty_label: empty, quiet: true
+          p_("Programs", "Status"), p_("Programs", "Branch")],
+        @items.map{|program|program_row(program)}, index: index, column: position[:column].to_i,
+        header: header, empty_label: empty, quiet: true
       )
       @items.each_with_index do |program, row|
         installed=installed_program_for(program)
@@ -136,7 +145,6 @@ class Scene_Programs
           @sel.set_row_status(row, "listbox_itemnew", p_("Programs", "Update available")+":", p_("Programs", "Update available"))
         end
       end
-      @sel.column=position[:column].to_i
     else
       @sel=ListBox.new(options, index: index, header: header, empty_label: empty, quiet: true)
     end
@@ -152,17 +160,140 @@ class Scene_Programs
   end
 
   def refresh_programs
-    @installed=Programs.local_entries
     programs=fetch_server_programs
+    @installed=Programs.local_entries
     @catalogue_available=programs!=nil
-    @programs=programs if programs!=nil
+    set_catalogue(programs || [])
     @refresh=true
     @catalogue_available
   end
 
+  def set_catalogue(programs)
+    @catalogue = programs.select { |app| installable_branch?(app) }.group_by { |app| program_uuid(app) }
+    @branches = @catalogue.transform_values { |apps| apps.select { |app| remote_program_api_compatible?(app) } }
+    changes = {}
+    @installed.each do |installed|
+      next unless installed.installation_source == "server" && installed.branch
+      uuid = program_uuid(installed)
+      next if @catalogue.fetch(uuid, []).any? { |app| app.branch == installed.branch }
+      changes[uuid] = installed.branch if branch_options(installed).any? { |app| app.branch.nil? }
+    end
+    if Programs.restore_default_branches(changes)
+      @installed.each do |installed|
+        next unless changes.key?(program_uuid(installed)) && changes[program_uuid(installed)] == installed.branch
+        installed.branch = installed.release_id = nil
+      end
+    end
+  end
+
+  def installable_branch?(app)
+    return false unless remote_program_platform_compatible?(app)
+    return build_id_present?(app.build_id) || !app.version.to_s.empty? if app.release_id.nil? && app.branch.nil?
+
+    app.release_id.to_i > 0 && build_id_present?(app.build_id)
+  end
+
+  def branch_options(program)
+    @branches.fetch(program_uuid(program), [])
+  end
+
+  def branch_preferences
+    @branch_preferences ||= LocalConfig[branch_preferences_key, type: :hash]
+  end
+
+  def branch_preferences_key
+    "ProgramBranches:#{Session.name.to_s.downcase}"
+  end
+
+  # For new installs, a saved choice wins. Lower numbers take precedence (default branch 0, others 1-255).
+  # A tie for the lowest number returns nil so the user can choose from all compatible builds.
+  def preferred_branch(options)
+    return options.first if options.size <= 1
+
+    preference = branch_preferences[program_uuid(options.first)]
+    chosen = options.find { |app| app.branch == preference }
+    return chosen if chosen
+
+    best = options.min_by(&:branch_priority)
+    best if options.one? { |app| app.branch_priority == best.branch_priority }
+  end
+
+  def remote_program_for(program)
+    options = branch_options(program)
+    installed = installed_program_for(program)
+    return preferred_branch(options) unless installed
+
+    options.find { |app| app.branch == installed.branch }
+  end
+
+  def branch_status(installed)
+    return p_("Programs", "Choose a branch") unless installed
+    return p_("Programs", "Branch unavailable. Updates paused.") if installed.installation_source == "server"
+
+    p_("Programs", "Local program")
+  end
+
+  def branch_name(app)
+    return app.branch_name.empty? ? p_("Programs", "Default") : app.branch_name if app.branch.nil?
+    return app.branch if app.branch_name.empty? || app.branch_name == app.branch
+
+    "#{app.branch_name} (#{app.branch})"
+  end
+
+  def branch_label(installed, remote)
+    return p_("Programs", "Local installation") if installed&.branch == "local"
+    name = remote ? branch_name(remote) : installed&.branch
+    return branch_status(installed) unless name
+
+    p_("Programs", "Branch %{name}") % { name: name }
+  end
+
+  def choose_branch(options, current = nil)
+    return options.first if options.size <= 1
+    labels = options.map { |app| [branch_name(app), app.version, app.branch_description].reject { |s| s.to_s.empty? }.join(", ") }
+    index = selector(labels, header: p_("Programs", "Choose a branch for %{name}") % { name: options.first.name },
+      start_index: options.index(current) || 0, cancel_index: -1)
+    options[index] if index >= 0
+  end
+
+  def change_branch(program, options)
+    installed = installed_program_for(program)
+    current = remote_program_for(program)
+    chosen = choose_branch(options, current)
+    return if !chosen || (installed && chosen == current && installed.branch == chosen.branch)
+
+    if installed
+      message = p_("Programs", "Switch %{name} from version %{old} to %{version} on branch %{branch}? This may install an older version.") %
+        { name: chosen.name, old: installed.version, version: chosen.version, branch: branch_name(chosen) }
+      return unless confirm(message)
+      if Programs.same_release?(chosen, installed.package_sha256, installed.release_id)
+        return unless confirm_unverified_program_install(chosen)
+        Programs.switch_installed_branch(installed, chosen)
+      else
+        return unless install_remote_program(chosen, switching: true)
+      end
+    end
+    # Only an explicit choice overrides publication priorities on future installs.
+    if options.size > 1
+      branch_preferences[program_uuid(chosen)] = chosen.branch
+      LocalConfig[branch_preferences_key] = branch_preferences
+    end
+    @refresh = true
+  rescue StandardError => error
+    show_program_install_error(error)
+  end
+
   def visible_server_programs
-    compatible=@programs.select{|program|remote_program_platform_compatible?(program) || installed_program_for(program)!=nil}
-    filter_server_programs(compatible)
+    representatives = @catalogue.values.map { |options| remote_program_for(options.first) || options.first }
+    filter_server_programs(representatives)
+  end
+
+  def published_programs
+    @publication_index.map do |uuid, entry|
+      options = @branches.fetch(uuid, [])
+      preferred_branch(options) || options.first || @catalogue[uuid]&.first || EltenLink::Apps.package_from(
+        "id" => uuid, "name" => entry["filename"] || uuid, "owner" => entry["owner"])
+    end
   end
 
   def category_programs
@@ -171,6 +302,8 @@ class Scene_Programs
       @installed
     when :updates
       available_updates.map(&:first)
+    when :publications
+      published_programs
     when :featured
       visible_server_programs.select(&:recommended)
     when :authors
@@ -199,18 +332,26 @@ class Scene_Programs
     latest=if remote!=nil
       remote.version.to_s if installed==nil || update_available?(installed, remote)
     elsif @catalogue_available
-      p_("Programs", "Local program")
+      branch_status(installed) if installed
     else
       p_("Programs", "Catalogue unavailable")
     end
+    branch = if !installed && branch_options(program).empty?
+      p_("Programs", "No branch available for installation.")
+    else
+      branch_label(installed, remote)
+    end
     [program.name.to_s, (remote||program).description.to_s, installed&.version&.to_s, latest,
-      remote&.active_installations, server_program_author(remote||program),
-      installed!=nil ? status_label(installed) : p_("Programs", "not installed")]
+      branch_options(program).first&.active_installations, server_program_author(remote||program),
+      installed!=nil ? status_label(installed) : p_("Programs", "not installed"), branch]
   end
 
   def activate_program(program)
     installed=installed_program_for(program)
     remote=remote_program_for(program)
+    return show_program_details(program) if !installed && branch_options(program).empty?
+    remote ||= choose_branch(branch_options(program)) unless installed
+    return if !installed && !remote
     if remote!=nil && (installed==nil || update_available?(installed, remote))
       @refresh=true if install_remote_program(remote)
     elsif openable_program?(installed)
@@ -238,7 +379,13 @@ class Scene_Programs
       installed=installed_program_for(program)
       remote=remote_program_for(program)
       menu.option(p_("Programs", "Open")) { open_program(installed) } if openable_program?(installed)
-      if remote!=nil
+      options = branch_options(program)
+      if options.size > 1
+        menu.option(p_("Programs", "Change branch")) { change_branch(program, options) }
+      elsif installed && !remote && options.one?
+        menu.option(p_("Programs", "Reinstall")) { change_branch(program, options) }
+      end
+      if remote || (!installed && !options.empty?)
         action=if installed==nil
           p_("Programs", "Install")
         elsif update_available?(installed, remote)
@@ -246,19 +393,65 @@ class Scene_Programs
         else
           p_("Programs", "Reinstall")
         end
-        menu.option(action) { @refresh=true if install_remote_program(remote) }
+        menu.option(action) { @refresh=true if install_remote_program(remote || choose_branch(options)) }
       end
       menu.option(p_("Programs", "Details")) { show_program_details(program) }
       repository = program_repository_url(remote, installed)
       menu.option(p_("Programs", "Open source repository")) { platform_open_url(repository) } if repository
-      if installed!=nil
-        installed_context(menu, installed)
-      end
+      installed_context(menu, installed) if installed
+      publication_context(menu, program)
+    end
+    if Session.logged?
+      menu.option(p_("Programs", "Publish a new program"), nil, "n") { manage_publication(:new) }
     end
     menu.option(p_("Programs", "Install from file"), nil, "I") { install_from_file }
     menu.option(p_("Programs", "Check for updates")) { check_updates }
     server_program_language_filter_menu(menu) { @refresh=true }
     menu.option(p_("Programs", "Refresh"), nil, "r") { refresh_programs }
+  end
+
+  def publication_context(menu, program)
+    uuid = program_uuid(program)
+    entry = @publication_index[uuid]
+    return unless entry
+
+    if entry["publish"]
+      menu.option(p_("Programs", "Publish a new version"), nil, "p") { manage_publication(:publish, uuid) }
+    end
+    menu.option(p_("Programs", "Branches")) { manage_publication(:branches, uuid) }
+    if entry["owner"] == Session.name
+      menu.option(p_("Programs", "Program access")) { manage_publication(:users, uuid) }
+      menu.option(p_("Programs", "Collaborators")) { manage_publication(:team, uuid) }
+      if entry["delete_revision"]
+        menu.option(p_("Programs", "Remove this program from the server")) do
+          remove_publication(uuid, program.name, entry["delete_revision"])
+        end
+      end
+    end
+    menu.option(p_("Programs", "Copy UUID")) do
+      Clipboard.text = uuid
+      alert(_("Copied"))
+    end
+  end
+
+  def remove_publication(uuid, name, revision)
+    question = p_("Programs", "Remove %{name} from the server? This cannot be undone. Installed copies will be kept.")
+    return unless confirm(question % { name: name })
+
+    EltenLink::Apps.delete_publication(elten_link, uuid, revision: revision)
+    alert(p_("Programs", "Program removed from the server."))
+    refresh_programs
+  rescue EltenLink::Error => error
+    alert(p_("Programs", "Cannot remove the program from the server. %{error}") % { error: error.message })
+    refresh_programs if Publications::RELOAD_ERRORS.include?(error.code)
+  end
+
+  def manage_publication(action, uuid = nil)
+    if Publications.new.run(action, uuid)
+      refresh_programs
+    else
+      @refresh = true
+    end
   end
 
   def installed_context(menu, program)
@@ -381,6 +574,11 @@ class Scene_Programs
   def show_program_details(program)
     installed=installed_program_for(program)
     remote=remote_program_for(program)
+    if !installed && branch_options(program).empty?
+      lines = [program.name, server_program_author(program), program_uuid(program),
+        p_("Programs", "No branch available for installation.")]
+      return display_text(lines.join("\n"), header: p_("Programs", "Program details"))
+    end
     lines=[
       p_("Programs", "Name: %{name}")%{name: program.name.to_s},
       p_("Programs", "Author: %{author}")%{author: server_program_author(remote||program)},
@@ -390,6 +588,8 @@ class Scene_Programs
       p_("Programs", "Platforms: %{platforms}")%{platforms: Array(program.platforms).join(", ")},
       p_("Programs", "Size: %{size}")%{size: format_size(program.size)}
     ]
+    lines << branch_label(installed, remote)
+    lines << remote.branch_description if remote && !remote.branch_description.empty?
     repository = program_repository_url(remote, installed)
     lines.push(p_("Programs", "Source repository: %{url}") % { url: repository }) if repository
     description=(remote||program).description.to_s
@@ -401,7 +601,7 @@ class Scene_Programs
       count=remote.active_installations
       lines.push(p_("Programs", "Active installations (last 7 days): %{count}")%{count: count==nil ? p_("Programs", "Unknown") : count})
     elsif @catalogue_available
-      lines.push(p_("Programs", "Local program"))
+      lines.push(branch_status(installed)) if installed
     else
       lines.push(p_("Programs", "The program catalogue is unavailable."))
     end
@@ -589,43 +789,165 @@ class Scene_Programs
        end
      end
 
-     def self.start_login_update_check
-       @login_update_task&.cancel
-       @login_update_task = nil
-       return unless load_configuration_boolean("Updates", "AutoUpdatePrograms", false)
-
-       @login_update_session = [Session.name, Session.token]
-       @login_update_task = EltenAPI::Tasks.start do |token|
-         EltenLink::Apps.list(EltenLink::Client.new, cancellation_token: token)
+     def self.request_automatic_update_check(session = [Session.name, Session.token])
+       return unless Session.logged? && session == [Session.name, Session.token]
+       if @automatic_update_session != session
+         cancel_automatic_update_check
+         @automatic_update_session = session
        end
-     rescue EltenAPI::Tasks::Busy => error
-       Log.warning("Cannot start program update check: #{error.message}")
-     end
-
-     def self.finish_login_update_check
-       return unless @login_update_task
-       unless Session.logged? && @login_update_session == [Session.name, Session.token]
-         @login_update_task.cancel
-         @login_update_task = nil
+       unless automatic_updates_enabled?(session)
+         cancel_automatic_update_check
          return
        end
-       outcome = @login_update_task.take
-       return unless outcome
-       @login_update_task = nil
-       if outcome.error
-         Log.warning("Automatic program update check failed: #{outcome.error.message}")
-         return
-       end
-       return unless load_configuration_boolean("Updates", "AutoUpdatePrograms", false)
-
-       new.install_login_updates(outcome.value)
+       downloading = @automatic_update_download && !@automatic_update_download.token.cancelled?
+       @automatic_update_requested = true unless @automatic_update_task || downloading || !Array(@automatic_update_programs).empty?
      end
 
-     def install_login_updates(programs)
-       @programs = programs
+     def self.cancel_automatic_update_check
+       @automatic_update_task&.cancel
+       @automatic_update_task = nil
+       @automatic_update_snapshots = nil
+       @automatic_update_download&.token&.cancel
+       @automatic_update_programs = []
+       @automatic_update_requested = false
+     end
+
+     def self.stop_automatic_updates
+       cancel_automatic_update_check
+       download = @automatic_update_download
+       if download
+         thread = download.thread
+         if thread && !thread.join(1)
+           thread.kill
+           thread.join
+         end
+         cleanup_automatic_update_download
+       end
+       @automatic_update_session = nil
+     end
+
+     def self.automatic_updates_enabled?(session)
+       Session.logged? && session == [Session.name, Session.token] &&
+         load_configuration_boolean("Updates", "AutoUpdatePrograms", false)
+     end
+
+     def self.automatic_updates_ready?(session)
+       automatic_updates_enabled?(session) && Thread.current == $mainthread && $currentthread == $mainthread &&
+         !$scene.is_a?(Scene_Programs) && ([$scene] + Array($scenes)).none? { |scene| scene.is_a?(Program) || Programs.runtime_for(scene) != nil } &&
+         Programs.current_runtime == nil &&
+         !modal_interaction_active? && !call_window_active? && !scene_restart_requested?
+     end
+
+     def self.finish_automatic_update_check
+       return if @automatic_update_processing
+       @automatic_update_processing = true
+       begin
+         cancel_automatic_update_check unless automatic_updates_enabled?(@automatic_update_session)
+         if (download = @automatic_update_download)
+           return if download.thread.alive?
+           current = !download.token.cancelled? && automatic_updates_enabled?(download.session)
+           return if current && !automatic_updates_ready?(download.session)
+           begin
+             new.install_automatic_update(download) if current
+           ensure
+             cleanup_automatic_update_download
+           end
+           return
+         end
+         return unless automatic_updates_ready?(@automatic_update_session)
+         if @automatic_update_task
+           outcome = @automatic_update_task.take
+           return unless outcome
+           @automatic_update_task = nil
+           snapshots = @automatic_update_snapshots
+           @automatic_update_snapshots = nil
+           if outcome.error
+             Log.warning("Automatic program update check failed: #{outcome.error.message}")
+             return
+           end
+           @automatic_update_programs = new.automatic_program_updates(outcome.value, snapshots)
+         elsif !Array(@automatic_update_programs).empty?
+           program, snapshot = @automatic_update_programs.shift
+           start_automatic_update_download(program, snapshot) if new.automatic_update_snapshot(program) == snapshot
+         elsif @automatic_update_requested
+           @automatic_update_requested = false
+           @automatic_update_snapshots = new.automatic_program_snapshots
+           @automatic_update_task = EltenAPI::Tasks.start do |token|
+             EltenLink::Apps.list(EltenLink::Client.new, os: Programs.platform_target, branches: true, cancellation_token: token)
+           end
+         end
+       rescue EltenAPI::Tasks::Busy => error
+         Log.warning("Cannot start program update check: #{error.message}")
+       ensure
+         @automatic_update_processing = false
+       end
+     end
+
+     def self.start_automatic_update_download(program, installed_snapshot)
+       token = EltenAPI::Tasks::CancellationToken.new
+       directory = Dir.mktmpdir(["elten-program-", ""], Dirs.temp)
+       download = AutomaticUpdateDownload.new(@automatic_update_session, program, installed_snapshot, directory, nil, token)
+       @automatic_update_download = download
+       download.file = EltenPath.join(directory, Programs.remote_package_filename(program))
+       download.thread = EltenLink::Client.new.e_download_file(EltenLink::Apps.package_url(program), download.file,
+         headers: EltenLink::Apps.download_headers(program), cancellation_token: token) do |result, _data|
+         download.succeeded = true if result.is_a?(Integer)
+       end
+     rescue StandardError => error
+       Log.warning("Automatic program download failed: #{error.class}: #{error.message}")
+       cleanup_automatic_update_download
+     end
+
+     def self.cleanup_automatic_update_download
+       download = @automatic_update_download
+       return if download == nil || download.thread&.alive?
+       begin
+         FileUtils.remove_entry(download.directory) if File.directory?(download.directory)
+       rescue StandardError => error
+         Log.warning("Automatic program package cleanup failed: #{error.class}: #{error.message}")
+       ensure
+         @automatic_update_download = nil
+       end
+     end
+
+     def automatic_program_snapshots
+       Programs.local_entries.each_with_object({}) do |installed, snapshots|
+         next if installed.installation_source != "server" || program_uuid(installed) == ""
+         snapshots[program_uuid(installed)] = automatic_program_snapshot(installed)
+       end
+     end
+
+     def automatic_program_snapshot(installed)
+       [normalize_build_id(installed.build_id), installed.version.to_s, installed.installation_source, installed.realpath.to_s,
+         installed.branch, installed.release_id]
+     end
+
+     def automatic_program_updates(programs, snapshots)
+       @installed = Programs.local_entries.select do |entry|
+         snapshots[program_uuid(entry)] == automatic_program_snapshot(entry)
+       end
+       set_catalogue(programs)
+       available_updates.map { |installed, remote| [remote, automatic_program_snapshot(installed)] }
+     end
+
+     def automatic_update_snapshot(program)
        @installed = Programs.local_entries
-       updates = available_updates.select { |installed, _remote| installed.installation_source == "server" }
-       install_updates(updates) unless updates.empty?
+       installed = installed_program_for(program)
+       return unless installed != nil && installed.installation_source == "server" && update_available?(installed, program)
+       automatic_program_snapshot(installed)
+     end
+
+     def install_automatic_update(download)
+       return unless automatic_update_snapshot(download.program) == download.installed_snapshot
+       unless download.succeeded && File.file?(download.file)
+         Log.warning("Automatic program download failed for #{download.program.name}")
+         return
+       end
+       Programs.install_package(download.file, preferred_program: download.program, installation_source: "server")
+       setlocale(Configuration.language)
+       Log.info("Automatically updated program #{download.program.name}")
+     rescue StandardError, ScriptError => error
+       Log.warning("Automatic program installation failed: #{error.class}: #{error.message}")
      end
 
      def check_updates
@@ -664,7 +986,10 @@ class Scene_Programs
      end
 
      def fetch_server_programs
-       EltenLink::Apps.list(elten_link)
+       @publication_index = {}
+       EltenLink::Apps.list(elten_link, os: Programs.platform_target, branches: true) do |index|
+         @publication_index = index if Session.logged?
+       end
      rescue EltenLink::Error => e
        Log.warning("Apps list failed: #{e.message}")
        alert(p_("Programs", "The list of programs could not be loaded."))
@@ -675,14 +1000,14 @@ class Scene_Programs
        updates=[]
        @installed.each do |installed|
          next if program_uuid(installed)==""
-         remote=@programs.find{|program| same_program?(installed,program)}
+         remote=remote_program_for(installed)
          updates.push([installed,remote]) if remote!=nil && update_available?(installed,remote)
        end
        updates
      end
 
      def update_available?(installed, remote)
-       return false if installed==nil || remote==nil
+       return false if installed==nil || remote==nil || installed.branch != remote.branch
        return false if !remote_program_api_compatible?(remote) || !remote_program_platform_compatible?(remote)
        if installed.respond_to?(:build_id) && remote.respond_to?(:build_id) && build_id_present?(installed.build_id) && build_id_present?(remote.build_id)
          normalize_build_id(installed.build_id)!=normalize_build_id(remote.build_id)
@@ -705,15 +1030,15 @@ class Scene_Programs
      end
 
      def remote_program_platform_compatible?(program)
-       platforms=Array(program.platforms)
-       !(platforms & ["all", "universal", "*", Programs.platform_family, platform_target]).empty?
+       targets = ["all", "universal", "*", Programs.platform_family, Programs.platform_target]
+       Array(program.platforms).any? { |platform| targets.include?(platform.to_s.strip.downcase) }
      end
 
      def remote_program_api_compatible?(program)
        program!=nil && program.respond_to?(:elten_api_version) && Programs.api_version_compatible?(program.elten_api_version)
      end
 
-     def install_remote_program(program, ask: true, cancellation_token: nil)
+     def install_remote_program(program, ask: true, switching: false, cancellation_token: nil)
        return false if program==nil
        if !remote_program_api_compatible?(program)
          alert(p_("Programs", "This program requires Elten API %{required}. The current Elten API version is %{current}.")%{
@@ -729,7 +1054,7 @@ class Scene_Programs
          return false
        end
        updating=update_available?(installed_program_for(program), program)
-       if ask
+       if ask && !switching
          confirmed=false
          confirm(install_details(program, format_size(program.size), nil, updating: updating)) { confirmed=true }
          return false if !confirmed
@@ -744,8 +1069,9 @@ class Scene_Programs
          tempdir=Dir.mktmpdir(["elten-program-", ""], Dirs.temp)
          tempfile=EltenPath.join(tempdir, Programs.remote_package_filename(program))
          package_url=EltenLink::Apps.package_url(program)
-         downloaded=download_file(package_url, tempfile, can_cancel: true, override: true, cancellation_token: cancellation_token)
-         if !downloaded || !FileTest.exists?(tempfile)
+         downloaded=download_file(package_url, tempfile, can_cancel: true, override: true, cancellation_token: cancellation_token,
+           headers: EltenLink::Apps.download_headers(program))
+         if !downloaded || !File.file?(tempfile)
            cancelled=true
          else
            installed_entry=Programs.install_package(tempfile,
@@ -759,7 +1085,7 @@ class Scene_Programs
          begin
            if tempdir!=nil && File.directory?(tempdir)
              FileUtils.remove_entry(tempdir)
-           elsif tempfile!=nil && FileTest.exists?(tempfile)
+           elsif tempfile!=nil && File.file?(tempfile)
              File.delete(tempfile)
            end
          rescue Exception => e
@@ -781,7 +1107,7 @@ class Scene_Programs
      end
 
      def confirm_unverified_program_install(program)
-       return true if installed_program_for(program)!=nil
+       return true if (entry = installed_program_for(program)) && entry.branch != "local"
        return true if program.respond_to?(:verified?) && program.verified? == true
 
        confirmed=false
@@ -798,6 +1124,10 @@ class Scene_Programs
      def install_from_file
        file=get_file(p_("Programs", "Select program package"), path: EltenPath.with_separator(Dirs.documents), save: false, extensions: [".eltsetup"])
        return if file==nil || file==""
+       install_setup_file(file)
+     end
+
+     def install_setup_file(file, package_name: nil)
        if File.extname(file).downcase!=".eltsetup"
          alert(p_("Programs", "The selected file is not an Elten program package."))
          return
@@ -809,7 +1139,7 @@ class Scene_Programs
          show_program_install_error(e)
          return
        end
-       confirm(install_details(info[:manifest], format_size(info[:size]), File.basename(file))) {
+       confirm(install_details(info[:manifest], format_size(info[:size]), package_name || File.basename(file))) {
          install_package_file(file, info)
        }
      end
@@ -841,6 +1171,7 @@ class Scene_Programs
      def install_details(program, size, package_file=nil, updating: false)
        question=updating ? p_("Programs", "Do you want to update this program?") : p_("Programs", "Do you want to install this program?")
        lines=[question, ""]
+       lines << branch_label(nil, program) if program.respond_to?(:branch_name)
        lines.push(p_("Programs", "Name: %{name}")%{:name=>program.name.to_s}) if program.respond_to?(:name)
        lines.push(p_("Programs", "Description: %{description}")%{:description=>program.description.to_s}) if program.respond_to?(:description) && program.description.to_s!=""
        lines.push(p_("Programs", "Version: %{version}")%{:version=>program.version.to_s}) if program.respond_to?(:version)
@@ -978,10 +1309,6 @@ class Scene_Programs
        (@installed||=Programs.local_entries).find{|entry| same_program?(entry,program)}
      end
 
-     def remote_program_for(program)
-       (@programs||[]).find{|entry| same_program?(entry,program)}
-     end
-
      def remove_program_entry(program, remove_data: false)
        entry=program.respond_to?(:realpath) ? program.realpath : nil
        if entry==nil || entry==""
@@ -998,6 +1325,721 @@ class Scene_Programs
 
   end
   
+class Scene_Programs::Publications
+  RELOAD_ERRORS = %w[apps.publication_changed apps.program_permission_required apps.package_not_found].freeze
+
+  def run(action, uuid = nil)
+    scene = $scene
+    @positions = {}
+    @changed = false
+    if action == :new
+      new_program
+    elsif load_document(uuid)
+      action == :publish ? publish : go(action)
+    end
+
+    while @view && $scene == scene
+      control = @view
+      loop_update
+      break unless $scene == scene
+      next unless control == @view
+
+      control.update
+      next unless control == @view && $scene == scene
+      if key_pressed?(:key_escape) || control.collapsed?
+        back
+      elsif (control.selected? || control.expanded?) && selected
+        open_item(selected)
+      end
+    end
+    @changed
+  end
+
+  private
+
+  def load_document(uuid, required: true)
+    @doc = Programs.publications(uuid: uuid).find { |doc| doc["uuid"] == uuid }
+    if required && !@doc
+      @changed = true
+      @view = nil
+      alert(p_("Programs", "This publication is no longer available."))
+      return false
+    end
+    @assigned = @releases = nil
+    true
+  rescue EltenLink::Error, KeyError => e
+    alert(p_("Programs", "Cannot load publications. %{error}") % { error: e.message })
+    false
+  end
+
+  def reload
+    @changed = true
+    go(*@path) if load_document(@doc["uuid"]) && @view
+  end
+
+  def selected
+    @items[@view.index] if @view.index >= 0
+  end
+
+  def item_key(item)
+    item.is_a?(Hash) ? item.fetch("id") { item["name"] } : item
+  end
+
+  def go(*path, select: nil)
+    if @view
+      column = @view.is_a?(TableBox) ? @view.column : 0
+      @positions[@path] = [item_key(selected), @view.index, column]
+    end
+    if [:team, :users].include?(path.first) && !owner?
+      @changed = true
+      @view = nil
+      return
+    end
+    @access = @doc
+    if path.size == 2
+      @access = @doc["branches"].find { |b| b["id"] == path.last }
+      path.pop unless @access && manage_access?(@access)
+    end
+    @path = path
+    @page = path.size == 2 ? :users : path.first
+    key, index, column = @positions[path]
+    @preferred = select || key
+    @index, @column = index.to_i, column.to_i
+    build_view
+    @view.bind_context { |menu| context(menu) } unless @page == :draft
+    if @items.empty? || [:users, :draft].include?(@page)
+      @view.focus
+    else
+      @view.sayoption
+    end
+  end
+
+  def back
+    if @path.size == 2
+      go(:branches)
+    elsif @draft_file && @page != :draft
+      go(:draft)
+    elsif !@draft_file || confirm(p_("Programs", "Discard this unpublished program and its settings?"))
+      @view = nil
+    end
+  end
+
+  def show(items, header, columns: nil, empty: nil, &row)
+    @items = items
+    index = items.index { |item| item_key(item) == @preferred } if @positions.key?(@path) || @preferred
+    index ||= @index.clamp(0, [items.size - 1, 0].max)
+    options = { index: index, header: header, empty_label: empty, quiet: true }
+    labels = row ? items.map(&row) : items
+    @view = if columns
+      TableBox.new(columns, labels, column: @column, **options)
+    else
+      ListBox.new(labels, **options)
+    end
+  end
+
+  def build_view
+    name = program_name(@doc)
+    sections = { branches: p_("Programs", "Branches"),
+      users: p_("Programs", "Program access"), team: p_("Programs", "Collaborators") }
+    header = [name, sections[@page]].compact.join(", ")
+    case @page
+    when :draft
+      sections[:publish] = p_("Programs", "Publish package")
+      show(sections.keys, p_("Programs", "%{name}, unpublished") % { name: name }) { |item| sections[item] }
+    when :branches
+      show(@doc["branches"], header, columns: [p_("Programs", "Name"), p_("Programs", "Branch ID"),
+        p_("Programs", "Version"), p_("Programs", "Build ID"), p_("Programs", "Status"),
+        p_("Programs", "Platforms"), p_("Programs", "Access"), p_("Programs", "Priority")]) do |branch|
+        file = release_for(branch)
+        [branch["name"], branch["id"] || p_("Programs", "Default branch"), version(file), file&.dig("build_id"),
+          status(branch), file && platforms(file["platforms"]), audience(branch), priority(branch).to_s]
+      end
+    when :users
+      if @access != @doc
+        header = [name, @access["name"], p_("Programs", "Branch access")].join(", ")
+        header += ". " + p_("Programs", "Users also need access to the program.") if restricted?(@doc)
+      end
+      empty = restricted?(@access) ? p_("Programs", "No users added.") : p_("Programs", "Use the context menu to restrict access.")
+      show(Array(@access["users"]), [header, audience(@access)].join(", "), empty: empty)
+    when :team
+      show(@doc.fetch("collaborators", []), header, empty: p_("Programs", "No collaborators."),
+        columns: [p_("Programs", "User"), p_("Programs", "Publishing"), *rights.values]) do |member|
+        [member["name"], publishing_scope(member), *rights.keys.map { |key| member[key] ? _("Yes") : _("No") }]
+      end
+    end
+  end
+
+  def open_item(item)
+    case @page
+    when :draft then item == :publish ? publish : go(item)
+    when :branches then branch_details(item)
+    when :users then usermenu(item)
+    when :team then edit_member(item)
+    end
+  end
+
+  def owner?
+    !@doc["permissions"]
+  end
+
+  def permission?(right)
+    owner? || @doc["permissions"][right]
+  end
+
+  def manage_access?(branch)
+    !branch["id"].nil? && permission?("users") && branch["users"].is_a?(Array)
+  end
+
+  def publisher?(branch)
+    return true if owner?
+
+    targets = @doc["permissions"]["publish"]
+    targets == "all" || targets.include?(branch["id"])
+  end
+
+  def publishable
+    @doc["branches"].select { |b| b["enabled"] && publisher?(b) }
+  end
+
+  def release_for(branch)
+    @releases ||= @doc["releases"].to_h { |file| [file["id"], file] }
+    @releases[branch["release_id"]]
+  end
+
+  def assigned(file)
+    @assigned ||= @doc["branches"].group_by { |b| b["release_id"] }
+    @assigned.fetch(file["id"], [])
+  end
+
+  def assignable?(file)
+    assigned(file).any? { |b| publisher?(b) }
+  end
+
+  def context(menu)
+    item = selected
+    case @page
+    when :branches then branch_menu(menu, item)
+    when :users then access_menu(menu, item)
+    when :team
+      menu.option(p_("Programs", "Add collaborator"), nil, "n") { edit_member }
+      if item
+        menu.option(p_("Programs", "Edit permissions"), nil, "e") { edit_member(item) }
+        menu.option(p_("Programs", "Remove collaborator"), nil, :del) { remove_member(item) }
+        menu.useroption(item["name"])
+      end
+    end
+    menu.option(_("Refresh"), nil, "r") { reload } unless @draft_file
+  end
+
+  def branch_menu(menu, branch)
+    if branch
+      file = release_for(branch)
+      if publisher?(branch)
+        label = @draft_file ? p_("Programs", "Publish package") : p_("Programs", "Publish a new version")
+        menu.option(label, nil, "p") { publish(branch) } if branch["enabled"]
+        release_actions(menu, branch, file)
+      end
+      if owner? && file
+        menu.option(p_("Programs", "Withdraw version")) { set_release(choose_branches(assigned(file), branch), nil) }
+      end
+      if permission?("branches")
+        menu.option(p_("Programs", "Edit branch"), nil, "e") { edit_branch(branch) } if branch["id"]
+        menu.option(branch["enabled"] ? _("Disable") : _("Enable")) { save_branch(branch.merge("enabled" => !branch["enabled"])) }
+      end
+      menu.option(p_("Programs", "Branch access")) { go(:branches, branch["id"]) } if manage_access?(branch)
+      if branch["id"]
+        menu.option(p_("Programs", "Copy branch ID")) { copy(branch["id"]) }
+        menu.option(p_("Programs", "Delete branch"), nil, :del) { delete_branch(branch) } if permission?("branches")
+      end
+    end
+    menu.option(p_("Programs", "Add branch"), nil, "n") { edit_branch } if permission?("branches")
+  end
+
+  def release_actions(menu, branch, file)
+    others = @doc["branches"].select { |b| b["release_id"] != branch["release_id"] && publisher?(b) }
+    sources = others.select { |b| release_for(b) }
+    unless sources.empty?
+      menu.option(p_("Programs", "Assign version from another branch")) { pick_source(branch, sources) }
+    end
+    if file && !others.empty?
+      menu.option(p_("Programs", "Share this version with other branches")) { set_release(choose_branches(others), file) }
+    end
+  end
+
+  def access_menu(menu, user)
+    if restricted?(@access)
+      menu.option(p_("Programs", "Add user"), nil, "n") { add_user }
+      if user
+        menu.option(p_("Programs", "Remove user"), nil, :del) { remove_user(user) }
+        menu.useroption(user)
+      end
+    end
+    if @access.equal?(@doc) && owner?
+      label = restricted?(@doc) ? p_("Programs", "Make public") : p_("Programs", "Restrict access")
+      menu.option(label) { toggle_program_access }
+    end
+  end
+
+  def save(select: nil)
+    changes = JSON.parse(JSON.generate(@doc))
+    yield changes
+    return if changes == @doc
+
+    changes = Programs.configure_publication(changes.except("releases")) unless @draft_file
+    @doc = changes
+    @assigned = @releases = nil
+    @changed = true unless @draft_file
+    go(*@path, select: select) if @view
+    true
+  rescue EltenLink::Error => e
+    publication_error(e)
+  end
+
+  def publication_error(error)
+    alert(p_("Programs", "Could not save the publication. %{error}") % { error: error.message })
+    return if @draft_file || !error.is_a?(EltenLink::Error)
+
+    reload if RELOAD_ERRORS.include?(error.code)
+  end
+
+  def save_branch(branch)
+    save(select: branch["id"]) do |doc|
+      previous = doc["branches"].find { |b| b["id"] == branch["id"] }
+      previous ? previous.replace(branch) : doc["branches"] << branch
+    end
+  end
+
+  def delete_branch(branch)
+    return if branch["id"].nil?
+
+    question = p_("Programs", "Delete branch %{name}?") % { name: branch["name"] }
+    return unless confirm(question + removal_warning([branch]))
+
+    save do |doc|
+      doc["branches"].delete(branch)
+      doc["collaborators"]&.delete_if do |member|
+        member["publish"].delete(branch["id"]) if member["publish"].is_a?(Array)
+        member["publish"].empty? && rights.keys.none? { |key| member[key] }
+      end
+    end
+  end
+
+  def removal_warning(targets)
+    kept = (@doc["branches"] - targets).map { |b| b["release_id"] }
+    lost = @doc["releases"].reject { |file| kept.include?(file["id"]) }
+    return "" if lost.empty?
+
+    "\n" + p_("Programs", "Packages removed from their last branch will be deleted: %{files}") %
+      { files: lost.map { |file| file["filename"] }.join(", ") }
+  end
+
+  def same_build(build_id)
+    id = EltenLink::Apps.normalize_build_id(build_id)
+    return [] unless id
+
+    @doc["releases"].select { |file| EltenLink::Apps.normalize_build_id(file["build_id"]) == id }
+  end
+
+  def replacement_conflict(matches, targets, digest)
+    matches.find do |file|
+      (!digest || file["sha256"] != digest) && targets.any? { |b| b["release_id"] == file["id"] }
+    end
+  end
+
+  def confirm_release(summary, targets, conflict = nil)
+    text = summary.join("\n") + removal_warning(targets)
+    return confirm(text) unless conflict
+
+    warning = p_("Programs", "Build ID %{id} already exists. Users with this Build ID will not detect the update.") %
+      { id: conflict["build_id"] }
+    selector([_("Cancel"), p_("Programs", "Force publication")], header: [warning, text].join("\n"),
+      start_index: 0, cancel_index: 0) == 1
+  end
+
+  def set_release(targets, file)
+    return if targets.nil? || targets.empty?
+
+    if file
+      targets = targets.reject { |b| b["release_id"] == file["id"] }
+      if targets.empty?
+        alert(p_("Programs", "This package is already assigned to the selected branches."))
+        return
+      end
+      conflict = replacement_conflict(same_build(file["build_id"]), targets, file["sha256"])
+      message = p_("Programs", "Assign %{version} to these branches?") % { version: release_label(file) }
+    else
+      message = p_("Programs", "Withdraw the current version from these branches?")
+    end
+    return unless confirm_release([message, *targets.map { |b| branch_label(b) }], targets, conflict)
+
+    ids = targets.map { |b| b["id"] }
+    save do |doc|
+      doc["branches"].each { |b| b["release_id"] = file && file["id"] if ids.include?(b["id"]) }
+    end
+  end
+
+  def change_users(select: nil)
+    save(select: select) do |doc|
+      scope = @path.size == 2 ? doc["branches"].find { |b| b["id"] == @path.last } : doc
+      yield scope
+    end
+  end
+
+  def toggle_program_access
+    question = if restricted?(@doc)
+      public_warning
+    else
+      p_("Programs", "Restrict access to the owner until users are added?")
+    end
+    return unless confirm(question)
+
+    save { |doc| doc["users"] = doc["users"] ? nil : [] }
+  end
+
+  def public_warning
+    p_("Programs", "Remove this restriction and clear its user list? Other access restrictions still apply.")
+  end
+
+  def new_user(existing)
+    user = input_user(p_("Programs", "User name"))
+    return if user.nil? || user.empty?
+    if ["guest", @doc["owner"], *existing].any? { |name| user.casecmp?(name) }
+      alert(p_("Programs", "This user is the owner, a guest or already on the list."))
+      return
+    end
+    user
+  end
+
+  def add_user
+    user = new_user(@access["users"])
+    return unless user
+    if @access != @doc && @doc["users"] && !@doc["users"].include?(user)
+      alert(p_("Programs", "This user will also need access to the program."))
+    end
+    change_users(select: user) { |scope| scope["users"] << user }
+  end
+
+  def remove_user(user)
+    return unless confirm(p_("Programs", "Remove %{user} from this access list?") % { user: user })
+
+    change_users { |scope| scope["users"].delete(user) }
+  end
+
+  def remove_member(member)
+    return unless confirm(p_("Programs", "Remove %{user} as a collaborator?") % { user: member["name"] })
+
+    save { |doc| doc["collaborators"].delete(member) }
+  end
+
+  def copy(value)
+    Clipboard.text = value
+    alert(_("Copied"))
+  end
+
+  def package_file
+    file = get_file(p_("Programs", "Select program package"), path: EltenPath.with_separator(Dirs.documents),
+      save: false, extensions: [".eltsetup"])
+    file unless file.to_s.empty?
+  end
+
+  def read_manifest(file)
+    Programs.setup_package_info(file).fetch(:manifest)
+  rescue StandardError => e
+    alert(p_("Programs", "Cannot read the package. %{error}") % { error: e.message })
+    nil
+  end
+
+  def new_program
+    file = package_file
+    return unless file
+    manifest = read_manifest(file)
+    return unless manifest
+
+    uuid = manifest.id.downcase
+    return unless load_document(uuid, required: false)
+    return publish(file: file) if @doc
+
+    @draft_file = file
+    @doc = { "uuid" => uuid, "name" => manifest.name, "owner" => Session.name, "revision" => 0,
+      "branches" => [{ "id" => nil, "name" => "Default", "description" => "", "users" => nil,
+                       "priority" => 0, "enabled" => true, "release_id" => nil }],
+      "users" => nil, "collaborators" => [], "releases" => [] }
+    go(:draft)
+  end
+
+  def publish(branch = nil, file: nil)
+    branches = publishable
+    if branches.empty?
+      alert(p_("Programs", "No enabled branches available for publishing."))
+      return
+    end
+    file ||= @draft_file || package_file
+    return unless file
+    manifest = read_manifest(file)
+    return unless manifest
+    unless manifest.id.casecmp?(@doc["uuid"])
+      alert(p_("Programs", "This package belongs to another program."))
+      return
+    end
+
+    targets = choose_branches(branches, branch)
+    return unless targets
+    matches = same_build(manifest.build_id)
+    unless matches.empty?
+      digest = Digest::SHA256.file(file).hexdigest
+      existing = matches.find { |release| release["sha256"] == digest }
+      return set_release(targets, existing) if existing && assignable?(existing)
+      conflict = existing ? replacement_conflict(matches, targets, digest) : matches.first
+    end
+
+    summary = [p_("Programs", "Publish %{package}?") % { package: File.basename(file) },
+      manifest.name, p_("Programs", "Version: %{version}") % { version: manifest.version },
+      p_("Programs", "Build ID: %{build}") % { build: manifest.build_id },
+      p_("Programs", "Platforms: %{platforms}") % { platforms: platforms(manifest.platforms) },
+      p_("Programs", "Program access: %{access}") % { access: audience(@doc) }, p_("Programs", "Branches")]
+    summary.concat(targets.map { |b| branch_label(b) })
+    return unless confirm_release(summary, targets, conflict)
+
+    Programs.upload_package(file, uuid: @doc["uuid"], branches: targets.map { |b| b["id"] },
+      publication: @doc.except("releases"))
+    @changed = true
+    alert(p_("Programs", "Package published."))
+    if @draft_file
+      @draft_file = nil
+      @view = nil
+    elsif @view
+      @view = nil unless load_document(@doc["uuid"])
+      go(*@path) if @view
+    end
+  rescue EltenLink::Error, Programs::ProgramError, ArgumentError, SystemCallError => e
+    publication_error(e)
+  end
+
+  def dialog(fields, submit = _("Save"), setup: nil)
+    accept = Button.new(submit)
+    cancel = Button.new(_("Cancel"))
+    form = Form.new([*fields, accept, cancel])
+    form.accept_button = accept
+    form.cancel_button = cancel
+    setup&.call(form)
+    result = nil
+    cancel.on(:press) { form.resume }
+    accept.on(:press) do
+      result = yield
+      form.resume if result
+    end
+    form.wait
+    result
+  end
+
+  def multi_select(header, labels)
+    list = ListBox.new(labels, header: header, flags: ListBox::Flags::MultiSelection)
+    labels.each_index { |i| list.selected[i] = yield(i) }
+    list
+  end
+
+  def choose_branches(branches, initial = nil)
+    return branches if branches.one?
+
+    list = multi_select(p_("Programs", "Select branches"), branches.map { |b| branch_label(b) }) do |i|
+      branches[i] == initial
+    end
+    list.index = branches.index(initial) if initial
+    dialog([list], _("OK")) do
+      if list.multiselections.empty?
+        alert(p_("Programs", "Select at least one branch."))
+        next
+      end
+      branches.values_at(*list.multiselections)
+    end
+  end
+
+  def pick_source(branch, sources)
+    labels = sources.map { |source| [branch_name(source), release_label(release_for(source))].join(", ") }
+    list = ListBox.new(labels, header: p_("Programs", "Select the source branch"))
+    source = dialog([list], _("OK")) { sources[list.index] }
+    set_release([branch], release_for(source)) if source
+  end
+
+  def edit_branch(original = nil)
+    return if original && original["id"].nil?
+
+    id = if original
+      EditBox.new(p_("Programs", "Branch ID"), type: EditBox::Flags::ReadOnly,
+        text: original["id"])
+    else
+      EditBox.new(p_("Programs", "Branch ID, up to 16 letters A-Z, digits or underscores"), max_length: 16)
+    end
+    name = EditBox.new(p_("Programs", "Display name"), text: original&.fetch("name").to_s, max_length: 128)
+    description = EditBox.new(p_("Programs", "Description"), type: EditBox::Flags::MultiLine,
+      text: original&.fetch("description").to_s, max_length: 1024)
+    enabled = CheckBox.new(_("Enabled"), checked: !original || original["enabled"])
+    rank = EditBox.new(p_("Programs", "Installation priority, 1 to 255. Lower values take precedence."),
+      type: EditBox::Flags::Numbers, text: original ? priority(original).to_s : "255", max_length: 3)
+    fields = [id, name, description, enabled, rank]
+    if owner?
+      restricted = CheckBox.new(p_("Programs", "Restrict branch access"), checked: original && restricted?(original))
+      fields << restricted
+    end
+
+    branch = dialog(fields) do
+      key = original ? original["id"] : id.text.strip
+      if !original && (!EltenLink::Apps.valid_branch_id?(key) || @doc["branches"].any? { |b| b["id"] == key })
+        alert(p_("Programs", "Invalid or duplicate branch ID."))
+        next
+      end
+      title = name.text.strip
+      title = key if title.empty? && !original
+      if title.empty?
+        alert(p_("Programs", "Enter a display name."))
+        next
+      end
+      unless rank.text.match?(/\A[0-9]{1,3}\z/) && rank.text.to_i.between?(1, 255)
+        alert(p_("Programs", "Enter a priority between 1 and 255."))
+        next
+      end
+      row = original ? original.dup : { "id" => key, "users" => nil, "release_id" => nil }
+      if restricted
+        next if row["users"] && !restricted.checked && !confirm(public_warning)
+
+        row["users"] = restricted.checked ? Array(row["users"]) : nil
+      end
+      row.merge("name" => title, "description" => description.text.delete("\r"), "enabled" => enabled.checked,
+        "priority" => rank.text.to_i)
+    end
+    save_branch(branch) if branch
+  end
+
+  def rights
+    { "users" => p_("Programs", "Manage branch users"), "tables" => p_("Programs", "Developer access to tables"),
+      "branches" => p_("Programs", "Manage branches") }
+  end
+
+  def publishing_scope(member)
+    targets = member["publish"]
+    return p_("Programs", "All branches") if targets == "all"
+    return _("None") if targets.empty?
+
+    @doc["branches"].select { |b| targets.include?(b["id"]) }.map { |b| b["name"] }.join(", ")
+  end
+
+  def edit_member(original = nil)
+    name = original ? original["name"] : new_user(@doc.fetch("collaborators", []).map { |m| m["name"] })
+    return unless name
+
+    targets = original ? original["publish"] : []
+    modes = [_("None"), p_("Programs", "All branches"), p_("Programs", "Selected branches")]
+    mode = ListBox.new(modes, header: p_("Programs", "Publishing permission for %{user}") % { user: name },
+      index: targets == "all" ? 1 : (targets.empty? ? 0 : 2))
+    ids = @doc["branches"].map { |b| b["id"] }
+    branches = multi_select(modes[2], @doc["branches"].map { |b| branch_name(b) }) do |i|
+      targets == "all" || targets.include?(ids[i])
+    end
+    flags = rights.to_h { |key, label| [key, CheckBox.new(label, checked: original && original[key])] }
+    visibility = proc do |form|
+      mode.on(:move) { mode.index == 2 ? form.show(branches) : form.hide(branches) }
+      mode.trigger(:move)
+    end
+    member = dialog([mode, branches, *flags.values], setup: visibility) do
+      if mode.index == 2 && branches.multiselections.empty?
+        alert(p_("Programs", "Select at least one branch."))
+        next
+      end
+      if mode.index.zero? && flags.values.none?(&:checked)
+        alert(p_("Programs", "Grant at least one permission or remove the collaborator."))
+        next
+      end
+      publish = [[], "all", ids.values_at(*branches.multiselections)][mode.index]
+      flags.transform_values(&:checked).merge("name" => name, "publish" => publish)
+    end
+    return unless member
+
+    save(select: name) do |doc|
+      members = doc["collaborators"] ||= []
+      members[members.index(original) || members.size] = member
+    end
+  end
+
+  def restricted?(row)
+    row.key?("users") ? !row["users"].nil? : row["restricted"]
+  end
+
+  def audience(row)
+    row = @doc if row.key?("id") && row["id"].nil?
+    return _("Unknown") unless row.key?("users") || row.key?("restricted")
+    return p_("Programs", "Public") unless restricted?(row)
+    return p_("Programs", "Owner only") if row["users"] == []
+
+    p_("Programs", "Private")
+  end
+
+  def platforms(values)
+    return _("Unknown") unless values
+    return p_("Programs", "All platforms") if values.empty? || !(values & %w[all universal *]).empty?
+
+    values.join(", ")
+  end
+
+  def status(branch)
+    branch["enabled"] ? _("Enabled") : _("Disabled")
+  end
+
+  def program_name(doc)
+    return doc["name"] if doc["name"]
+
+    main = doc["branches"].find { |b| b["id"].nil? }
+    release = doc["releases"].find { |file| file["id"] == main&.fetch("release_id") }
+    file = doc["releases"].last
+    [release&.dig("name"), file&.dig("name"), file&.dig("filename"), doc["uuid"]].find { |s| !s.to_s.strip.empty? }
+  end
+
+  def version(file)
+    return p_("Programs", "Unpublished") unless file
+
+    file["version"].to_s.empty? ? "##{file["id"]}" : file["version"]
+  end
+
+  def priority(branch)
+    branch["id"].nil? ? 0 : branch.fetch("priority", 255)
+  end
+
+  def branch_name(branch)
+    id = branch["id"] || p_("Programs", "Default branch")
+    [branch["name"], id].uniq.join(", ")
+  end
+
+  def branch_label(branch)
+    file = release_for(branch)
+    [branch_name(branch), version(file), file&.dig("build_id"), status(branch),
+      file && platforms(file["platforms"]), audience(branch)].compact.join(", ")
+  end
+
+  def release_label(file)
+    [version(file), file["build_id"], file["filename"], platforms(file["platforms"])].compact.join(", ")
+  end
+
+  def branch_details(branch)
+    lines = [branch_name(branch), branch["description"], status(branch), audience(branch),
+      p_("Programs", "Installation priority: %{priority}") % { priority: priority(branch) }]
+    lines << p_("Programs", "Users also need access to the program.") if branch["id"] && restricted?(@doc)
+    file = release_for(branch)
+    lines << p_("Programs", "Version: %{version}") % { version: version(file) }
+    if file
+      lines << file["filename"]
+      lines << file["name"]
+      lines << p_("Programs", "Build ID: %{build}") % { build: file["build_id"] } if file["build_id"]
+      lines << p_("Programs", "Platforms: %{platforms}") % { platforms: platforms(file["platforms"]) }
+      lines << p_("Programs", "Author: %{author}") % { author: file["author"] } unless file["author"].to_s.empty?
+      lines << p_("Programs", "Size: %{bytes} bytes") % { bytes: file["size"] } if file["size"]
+      others = assigned(file) - [branch]
+      unless others.empty?
+        lines << p_("Programs", "Also published on: %{branches}") % { branches: others.map { |b| branch_name(b) }.join(", ") }
+      end
+    end
+    display_text(lines.reject { |line| line.to_s.empty? }.join("\n"), header: p_("Programs", "Branch details"))
+  end
+end
+
 class Struct_Programs_Program
     attr_accessor :id, :name, :size, :version, :build_id, :author, :path
     attr_reader :realpath

@@ -240,7 +240,8 @@ module EltenAPI
         entry.value = new_value
         refresh_row(index)
         play_sound("listbox_focus", volume: 100, pitch: 100, pan: lpos) if @sel.silent==false
-        @sel.say_option
+        option = speech_value(entry.options[new_value])
+        @sel.lspeak(@sel.option_speech_text(index, option))
         trigger(:change, index, new_value)
       end
 

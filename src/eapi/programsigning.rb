@@ -79,6 +79,7 @@ module Programs
 
         ok = certificate.public_key.verify(OpenSSL::Digest::SHA256.new, decoded[:signature], decoded[:code_file])
         raise SignatureError, "invalid signature" if !ok
+        yield root, certificate if block_given?
         {
           :subject => certificate.subject.to_s,
           :fingerprint => fingerprint(certificate),

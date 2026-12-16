@@ -5,6 +5,8 @@
 # You should have received a copy of the GNU General Public License along with Elten. If not, see <https://www.gnu.org/licenses/>. 
 
 class Scene_Loading
+  TERMS_VERSION = 2
+
   def initialize(skiplogin=false)
     @skiplogin=skiplogin
   end
@@ -23,8 +25,21 @@ class Scene_Loading
     default
   end
 
+  private def accept_current_terms
+    path = EltenPath.join(Dirs.eltendata, "elten.ini")
+    accepted = readini(path, "Elten", "AcceptedTermsVersion", "0").to_i
+    return if accepted >= TERMS_VERSION
+
+    $exit = true
+    license
+    $exit = nil
+    insert_scene(Scene_Documentation.new("migration24")) if accepted == 1
+    writeini(path, "Elten", "AcceptedTermsVersion", TERMS_VERSION)
+  end
+
   @@firstinit=true
   def main
+    Scene_Programs.stop_automatic_updates
     $mainmenuextra={}
     $usermenuextra={}
             $restart=false
@@ -163,7 +178,6 @@ configure_activity_reporting
 if defined?(NVDA)
   Log.info("Initializing NVDA Support")
   NVDA.init
-  loop_update while !NVDA.waiting?
 end
 EltenAPI::InvisibleInterface.reset_for_loading if defined?(EltenAPI::InvisibleInterface) && EltenAPI::InvisibleInterface.respond_to?(:reset_for_loading)
 Log.info("Connecting to Elten server")
@@ -187,7 +201,7 @@ if Configuration.language==""
                                                                                   writeconfig("Interface", "Language", Configuration.language) if Configuration.language.to_s!=""
                                                                                 end
                                                                                 setlocale(Configuration.language)
-                                                                                 nvda_running = defined?(NVDA) && NVDA.controller_running?
+                                                                                 nvda_running = defined?(NVDA) && NVDA.usable?
                                                                                            if (Configuration.voice == "?" or Configuration.voice == "") && nvda_running
            Configuration.voice="NVDA"
                      end
@@ -225,34 +239,7 @@ end
   else
       delay(1)
       end
-v=44
-if nvda_running && defined?(NVDA) && (!NVDA.check || NVDA.getversion!=v)
-  if !NVDA.check
-  str=p_("Loading", "Elten has detected that you are using NVDA. To support some features of this screen reader, the Elten add-on for NVDA must be installed. Do you want to install it now?")
-elsif NVDA.getversion!=v
-  str=p_("Loading", "A new version of the Elten add-on for NVDA is available. The version you are using is no longer supported by this Elten release and may cause errors. Do you want to update it now?")
-    end
-  addon_path=EltenPath.join(File.dirname($path), "data", "elten.nvda-addon")
-  if FileTest.exists?(addon_path)
-    suc=false
-confirm(str) {
-suc=true
-  NVDA.install_addon(addon_path)
-     NVDA.destroy
-   t=Time.now.to_f
- waiting {
- loop_update while Time.now.to_f-t<30 and NVDA.controller_running?
- delay(1)
- loop_update while Time.now.to_f-t<30 and !NVDA.controller_running?
-  loop_update while Time.now.to_f-t<30 and FileTest.exists?(EltenPath.join(Dirs.temp, "nvda.pipe"))
-  NVDA.init
-  delay(1)
-  }
- }
-  else
-    alert(p_("Loading", "The Elten add-on for NVDA is not available in this build. Install or update it manually to enable full NVDA integration."))
-  end
-end
+NVDA.check_addon_installation if defined?(NVDA)
 Log.info("NVDA Version: "+NVDA.getnvdaversion.to_s) if defined?(NVDA) && NVDA.check
 10.times {
 Log.info("Veryfying server key...")
@@ -283,7 +270,7 @@ alert(startmessage) if $silentstart != true
                     if Elten.build_id.to_s!="" and Elten.build_id.to_s!=bid.to_s and build_info.present? and $denyupdate != true
                       Log.info("New update available (BuildID: #{bid.to_s}, Version: #{$update_version_string.to_s})")
 if $portable != 1
-              $scene = Scene_Update_Confirmation.new
+              $scene = Scene_Update_Confirmation.new(at_startup: true)
       return
     else
       alert(p_("Loading", "A new version of the program is available."))
@@ -300,18 +287,7 @@ if $portable != 1
         speech_wait
                       end
                     end
-      if !FileTest.exists?(EltenPath.join(Dirs.eltendata, "license_agreed.dat"))
-                $exit = true
-license
-                $exit = nil
-                File.binwrite(EltenPath.join(Dirs.eltendata, "license_agreed.dat"),"\001")
-              elsif File.open(EltenPath.join(Dirs.eltendata, "license_agreed.dat"), "rb") { |io| io.read(1) }=="\001"
-                $exit = true
-license
-                $exit = nil
-                insert_scene(Scene_Documentation.new("migration24"))
-                File.binwrite(EltenPath.join(Dirs.eltendata, "license_agreed.dat"),"\002")
-              end
+      accept_current_terms
               File.delete(EltenPath.join(Dirs.eltendata, "update.last")) if FileTest.exists?(EltenPath.join(Dirs.eltendata, "update.last"))
       Programs.load_all
       QuickActions.load_actions

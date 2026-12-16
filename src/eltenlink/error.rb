@@ -24,6 +24,14 @@ module EltenLink
       error_payload["details"]
     end
 
+    def wordpress_reason
+      info = details
+      return unless info.is_a?(Hash)
+      return info["wordpress_code"] if info["wordpress_code"]
+
+      "HTTP #{info["wordpress_status"]}" if info["wordpress_status"]
+    end
+
     def retry_after
       value = error_payload["retry_after"] || (details["retry_after"] if details.is_a?(Hash))
       value.nil? ? nil : value.to_f
@@ -44,8 +52,9 @@ module EltenLink
       module_name == nil ? text : "#{text} (#{module_name})"
     end
 
-    def self.network(module_name: nil)
-      new(message_for("network_error", module_name), code: "network_error", module_name: module_name)
+    def self.network(module_name: nil, status: nil)
+      response = { "error" => { "status" => status } } if status
+      new(code: "network_error", module_name: module_name, response: response)
     end
 
     def self.timeout(module_name: nil)

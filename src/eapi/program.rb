@@ -34,6 +34,13 @@ module Programs
   @@client_apps_snapshot = nil
   @@client_apps_retry_at = 0.0
 
+  PACKAGE_METADATA_CACHE_LIMIT = 128
+  PACKAGE_METADATA_MAX_BYTES = 64 * 1024
+  PackageMetadata = Data.define(:fingerprint, :validity, :manifest_json, :main, :signature_info)
+  private_constant :PACKAGE_METADATA_CACHE_LIMIT, :PACKAGE_METADATA_MAX_BYTES, :PackageMetadata
+  @package_metadata_cache = {}
+  @package_metadata_mutex = Mutex.new
+
   class ProgramError < StandardError
   end
 
@@ -845,6 +852,7 @@ module Programs
 
   class EltenAppPackage
     attr_reader :file, :manifest, :code_files, :sound_files, :language_files, :native_files, :signature_info
+    attr_reader :metadata_validity
 
     def initialize(file)
       @file = file
@@ -958,9 +966,14 @@ module Programs
     end
 
     def verify_package_signature(decoded)
-      @signature_info = ProgramSigning.verify_decoded!(decoded, :source => @file)
+      @signature_info = ProgramSigning.verify_decoded!(decoded, :source => @file) do |root, certificate|
+        not_before = [root.not_before, certificate.not_before].max
+        not_after = [root.not_after, certificate.not_after].min
+        @metadata_validity = not_before..not_after
+      end
     rescue ProgramSigning::SignatureError => e
       if ProgramSigning.developer_mode?
+        @metadata_validity = (nil..nil) unless decoded[:signed]
         Log.warning("Program signature ignored in developer mode for #{@file}: #{e.message}")
       else
         raise ProgramError, "Invalid or missing eltenapp signature in #{@file}: #{e.message}"
@@ -1077,8 +1090,10 @@ module Programs
       return false if !defined?(Bass)
       stream = create_bass_stream
       return false if stream.to_i == 0
-      apply_bass_attributes(stream, volume: volume, pitch: pitch, pan: pan, ignore_elten_volume: ignore_elten_volume)
-      Bass.play_stream(stream, 0) != 0
+      result = Bass.play_autofree_stream(stream) do |channel|
+        apply_bass_attributes(channel, volume: volume, pitch: pitch, pan: pan, ignore_elten_volume: ignore_elten_volume)
+      end
+      result != 0
     rescue Exception => e
       Log.warning("Program sound asset #{@name} play failed: #{e.class}: #{e.message}")
       false
@@ -1887,16 +1902,29 @@ module Programs
     end
 
     # Uploads an .eltsetup package using the current authenticated EltenLink
-    # session. The EltenLink contract remains the canonical implementation.
-    def upload_package(file, original_filename: nil, uuid: nil, timeout: nil, cancellation_token: nil)
+    # session. Set priority in publication[:branches] for new installs.
+    # The branches argument selects upload targets regardless of their priority.
+    def upload_package(file, original_filename: nil, uuid: nil, timeout: nil, cancellation_token: nil, branches: nil, publication: nil)
       EltenLink::Apps.upload_package(
         EltenLink.client(nil),
         file,
         uuid: uuid,
         original_filename: original_filename,
+        branches: branches,
+        publication: publication,
         timeout: timeout,
         cancellation_token: cancellation_token
       )
+    end
+
+    def publications(uuid: nil)
+      EltenLink::Apps.publications(EltenLink.client(nil), uuid: uuid)
+    end
+
+    # Branch priority is 0 for the main branch and 1-255 for other branches.
+    # Lower numbers win on first install. Changes never switch installed programs.
+    def configure_publication(publication)
+      EltenLink::Apps.configure_publication(EltenLink.client(nil), publication)
     end
 
     def setup_package_info(file)
@@ -2279,6 +2307,7 @@ module Programs
 
     def delete(path, reason: :unload)
       Log.info("Deleting program #{path}")
+      forget_package_metadata(path) if reason == :reload || reason == :uninstall
       runtime = @@runtimes[path]
       if runtime != nil && runtime.equal?(current_runtime)
         Log.warning("Cannot unload program #{path} while it is executing")
@@ -2411,7 +2440,7 @@ module Programs
       uuid = uuid.to_s.downcase
       if uuid == ""
         begin
-          source = discover_source(entry)
+          source = discover_source(entry, metadata_only: true)
           uuid = source[:manifest].id.to_s.downcase if source != nil && source[:manifest] != nil
         rescue Exception
         end
@@ -2464,8 +2493,48 @@ module Programs
     end
     private :remove_app_storage_path
 
-    def register_app_entry(entry, uuid:, loaded:, installation_source: nil)
+    def installed_branch(record)
+      return nil unless record.is_a?(Hash)
+      case normalize_installation_source(record["installation_source"])
+      when "file" then "local"
+      when "server" then record["branch"]
+      end
+    end
+
+    def restore_default_branches(changes)
+      return false if changes.empty?
+
+      apps = apps_registry["apps"].dup
+      changed = false
+      apps.each do |key, record|
+        next unless record.is_a?(Hash) && record["installation_source"] == "server"
+        branch = changes[record["uuid"].to_s.downcase]
+        next unless branch && installed_branch(record) == branch
+
+        apps[key] = record.merge("branch" => nil, "release_id" => nil)
+        changed = true
+      end
+      changed && save_apps_registry("apps" => apps)
+    end
+
+    def same_release?(remote, digest, release_id)
+      return remote.sha256 == digest if remote.sha256
+      remote.release_id && remote.release_id == release_id
+    end
+
+    def switch_installed_branch(installed, remote)
       registry = apps_registry
+      key = installed.storage_id
+      record = registry["apps"].fetch(key)
+      unless record["uuid"].to_s.casecmp?(remote.id) && same_release?(remote, record["package_sha256"], record["release_id"])
+        raise ProgramError, "Program has changed"
+      end
+      updated = record.merge("installation_source" => "server", "branch" => remote.branch, "release_id" => remote.release_id)
+      raise ProgramError, "Cannot save program branch" unless save_apps_registry("apps" => registry["apps"].merge(key => updated))
+    end
+
+    def register_app_entry(entry, uuid:, loaded:, installation_source: nil, installation_details: nil)
+      registry = { "apps" => apps_registry["apps"].transform_values(&:dup) }
       apps = registry["apps"]
       uuid = uuid.to_s.downcase
       key = registry_storage_id_for_uuid(uuid)
@@ -2484,6 +2553,10 @@ module Programs
       if record["installation_time"].to_s.to_i <= 0 || uuid_changed
         record["installation_time"] = now
       end
+      if installation_source != nil || uuid_changed
+        %w[branch release_id package_sha256].each { |field| record.delete(field) }
+        record.merge!(installation_details) if installation_details
+      end
       if installation_source != nil
         record["installation_source"] = normalize_installation_source(installation_source)
         record["update_time"] = now
@@ -2499,7 +2572,7 @@ module Programs
     def set_entry_loaded(entry, loaded)
       uuid = ""
       begin
-        source = discover_source(entry)
+        source = discover_source(entry, metadata_only: true)
         uuid = source[:manifest].id if source != nil && source[:manifest] != nil
       rescue Exception
       end
@@ -2560,9 +2633,27 @@ module Programs
 
     def load_all
       Log.info("Loading programs")
-      apps_registry["apps"].each do |storage_id, record|
-        next if !record.is_a?(Hash) || record["loaded"] != true
-        entry = registry_entry_for_record(storage_id, record)
+      records = apps_registry["apps"].select { |_storage_id, record| record.is_a?(Hash) && record["loaded"] == true }
+      return if records.empty?
+
+      entries_by_uuid = {}
+      pending_uuids = records.values.to_h { |record| [record["uuid"].to_s.downcase, true] }
+      pending_uuids.delete("")
+      unless pending_uuids.empty?
+        Dir.children(Dirs.apps).each do |entry|
+          next if ignored_program_entry?(entry)
+          source = discover_source(entry, metadata_only: true)
+          next unless source
+
+          uuid = source[:manifest].id.downcase
+          entries_by_uuid[uuid] = entry if pending_uuids.delete(uuid)
+          break if pending_uuids.empty?
+        rescue StandardError
+          # One unreadable package must not prevent other programs from loading.
+        end
+      end
+      records.each do |storage_id, record|
+        entry = registry_entry_for_record(storage_id, record, entries_by_uuid: entries_by_uuid)
         next if entry == "" || ignored_program_entry?(entry)
         next if !program_entry?(entry)
         load_sig(entry, persist: false)
@@ -2576,7 +2667,7 @@ module Programs
       full = EltenPath.join(Dirs.apps, entry)
       return File.file?(full) && File.extname(entry).downcase == ".eltenapp" if File.file?(full)
       return false if !File.directory?(full)
-      discover_source(entry) != nil
+      discover_source(entry, metadata_only: true) != nil
     rescue Exception
       false
     end
@@ -2587,10 +2678,10 @@ module Programs
       []
     end
 
-    def registry_entry_for_record(storage_id, record)
+    def registry_entry_for_record(storage_id, record, entries_by_uuid: nil)
       uuid = record.is_a?(Hash) ? record["uuid"].to_s.downcase : ""
       if uuid != ""
-        entry = entry_for_uuid(uuid)
+        entry = entries_by_uuid ? entries_by_uuid[uuid].to_s : entry_for_uuid(uuid)
         return entry if entry != ""
       end
       entry_for_storage_id(storage_id)
@@ -2600,7 +2691,7 @@ module Programs
       uuid = uuid.to_s.downcase
       return "" if uuid == ""
       Dir.children(Dirs.apps).reject { |entry| ignored_program_entry?(entry) }.each do |entry|
-        source = discover_source(entry)
+        source = discover_source(entry, metadata_only: true)
         return entry if source != nil && source[:manifest] != nil && source[:manifest].id.to_s.downcase == uuid
       rescue Exception
       end
@@ -2626,7 +2717,7 @@ module Programs
       return @@client_apps_snapshot.last if @@client_apps_snapshot&.first == revision
       return nil if !refresh && Process.clock_gettime(Process::CLOCK_MONOTONIC) < @@client_apps_retry_at
       ids = Dir.children(Dirs.apps).reject { |entry| ignored_program_entry?(entry) }.filter_map do |entry|
-        source = discover_source(entry)
+        source = discover_source(entry, metadata_only: true)
         source[:manifest].id.to_s.downcase if source && source[:manifest]
       end
       return nil unless revision == @@client_apps_revision
@@ -2656,7 +2747,7 @@ module Programs
 
     def local_entry(entry)
       full = EltenPath.join(Dirs.apps, entry)
-      source = discover_source(entry)
+      source = discover_source(entry, metadata_only: true)
       if source == nil
         status = legacy_program_entry?(entry, full) ? :legacy : :invalid
         return local_entry_record(
@@ -2803,6 +2894,9 @@ module Programs
         :registered => record.is_a?(Hash),
         :registry_loaded => record.is_a?(Hash) && record["loaded"] == true,
         :installation_source => installation_source,
+        :branch => installed_branch(record),
+        :release_id => record && record["release_id"],
+        :package_sha256 => record && record["package_sha256"],
         :installation_time => record.is_a?(Hash) ? record["installation_time"].to_s.to_i : 0,
         :update_time => record.is_a?(Hash) ? record["update_time"].to_s.to_i : 0,
         :error => error.to_s
@@ -2869,7 +2963,7 @@ module Programs
       nil
     end
 
-    def load_sig(entry, persist: true, installation_source: nil, raise_errors: false)
+    def load_sig(entry, persist: true, installation_source: nil, installation_details: nil, raise_errors: false)
       Log.info("Loading program #{entry}")
       return true if @@runtimes.key?(entry)
       runtime = nil
@@ -2904,7 +2998,9 @@ module Programs
       if persist
         source = installation_source
         source = "autodetected" if source == nil && registry_record(entry) == nil
-        register_app_entry(entry, uuid: manifest.id, loaded: true, installation_source: source)
+        saved = register_app_entry(entry, uuid: manifest.id, loaded: true, installation_source: source,
+          installation_details: installation_details)
+        raise ProgramError, "Cannot save program installation" if installation_details && !saved
       end
       initialize_program_class(main_class)
       true
@@ -2927,21 +3023,21 @@ module Programs
       false
     end
 
-    def discover_source(entry)
+    def discover_source(entry, metadata_only: false)
       full = EltenPath.join(Dirs.apps, entry)
       if File.file?(full) && File.extname(entry).downcase == ".eltenapp"
-        package_source(entry, full, nil)
+        package_source(entry, full, nil, metadata_only: metadata_only)
       elsif File.directory?(full)
-        discover_folder_source(entry, full)
+        discover_folder_source(entry, full, metadata_only: metadata_only)
       else
         nil
       end
     end
 
-    def discover_folder_source(entry, folder)
+    def discover_folder_source(entry, folder, metadata_only: false)
       packages = Dir.children(folder).select { |name| File.file?(EltenPath.join(folder, name)) && File.extname(name).downcase == ".eltenapp" }
       if packages.size == 1
-        source = package_source(entry, EltenPath.join(folder, packages[0]), folder)
+        source = package_source(entry, EltenPath.join(folder, packages[0]), folder, metadata_only: metadata_only)
         validate_setup_folder!(folder, source[:manifest], packages[0])
         return source
       elsif packages.size > 1
@@ -2964,23 +3060,80 @@ module Programs
       code_source(entry, folder, rel, matches[0])
     end
 
-    def package_source(entry, package_file, root)
-      package = EltenAppPackage.new(package_file)
-      size = File.size(package_file) rescue 0
-      {
+    def package_source(entry, package_file, root, metadata_only: false)
+      if metadata_only
+        manifest, signature_info, size = package_metadata(package_file)
+      else
+        package = EltenAppPackage.new(package_file)
+        manifest = package.manifest
+        signature_info = package.signature_info
+        size = File.size(package_file) rescue 0
+      end
+      source = {
         :type => :eltenapp,
-        :manifest => package.manifest,
+        :manifest => manifest,
         :root => root,
-        :main => package.manifest.main,
+        :main => manifest.main,
         :package_file => package_file,
-        :virtual_files => package.code_files,
-        :sound_files => package.sound_files,
-        :language_files => package.language_files,
-        :native_files => package.native_files,
-        :signature_info => package.signature_info,
+        :signature_info => signature_info,
         :source_path => package_file,
         :size => size
       }
+      unless metadata_only
+        source.merge!(:virtual_files => package.code_files, :sound_files => package.sound_files,
+          :language_files => package.language_files, :native_files => package.native_files)
+      end
+      source
+    end
+
+    # Inventory reads may reuse metadata. Loading and installation parse and
+    # verify the package independently.
+    private def package_metadata(file)
+      path = File.expand_path(file)
+      stat = File.stat(path)
+      developer_mode = ProgramSigning.developer_mode?
+      fingerprint = package_metadata_fingerprint(stat, developer_mode)
+      cached = @package_metadata_mutex.synchronize do
+        candidate = @package_metadata_cache.delete(path)
+        if candidate && candidate.fingerprint == fingerprint && candidate.validity.cover?(Time.now)
+          @package_metadata_cache[path] = candidate
+        end
+      end
+      if cached
+        manifest = Manifest.new(JSON.parse(cached.manifest_json), file)
+        manifest.instance_variable_set(:@main, cached.main.dup)
+        return [manifest, cached.signature_info&.transform_values(&:dup), stat.size]
+      end
+
+      package = EltenAppPackage.new(file)
+      cache_package_metadata(path, fingerprint, developer_mode, package) if package.metadata_validity
+      [package.manifest, package.signature_info, stat.size]
+    end
+
+    private def cache_package_metadata(path, fingerprint, developer_mode, package)
+      manifest_json = JSON.generate(package.manifest.raw)
+      return if manifest_json.bytesize > PACKAGE_METADATA_MAX_BYTES
+      return unless fingerprint == package_metadata_fingerprint(File.stat(path), developer_mode)
+
+      metadata = PackageMetadata.new(fingerprint, package.metadata_validity, manifest_json,
+        package.manifest.main.dup, package.signature_info&.transform_values(&:dup))
+      @package_metadata_mutex.synchronize do
+        @package_metadata_cache[path] = metadata
+        @package_metadata_cache.shift while @package_metadata_cache.size > PACKAGE_METADATA_CACHE_LIMIT
+      end
+    rescue JSON::JSONError, SystemCallError
+      # A package can still be listed if its metadata could not be cached.
+    end
+
+    private def package_metadata_fingerprint(stat, developer_mode)
+      [stat.dev, stat.ino, stat.size, stat.mtime, stat.ctime, developer_mode]
+    end
+
+    private def forget_package_metadata(entry)
+      path = File.expand_path(EltenPath.join(Dirs.apps, entry))
+      @package_metadata_mutex.synchronize do
+        @package_metadata_cache.delete_if { |file, _| file == path || File.dirname(file) == path }
+      end
     end
 
     def validate_setup_folder!(folder, app_manifest, app_entry)
@@ -3949,9 +4102,13 @@ class Program
     @managed_resources ||= EltenAPI::Resources::Registry.new
   end
 
-  def communication
-    @communication = nil if @communication != nil && @communication.closed?
-    @communication ||= manage(EltenAPI::Communication::Endpoint.new(app_id: app_uuid, context: self))
+  def communication(multi_session: false)
+    @communication_endpoints ||= {}
+    endpoint = @communication_endpoints[multi_session]
+    return endpoint if endpoint && !endpoint.closed?
+    @communication_endpoints[multi_session] = manage(EltenAPI::Communication::Endpoint.new(
+      app_id: app_uuid, context: self, multi_session: multi_session
+    ))
   end
 
   def live_sessions
@@ -3976,9 +4133,11 @@ class Program
   end
 
   def finalize(v = nil, reason: :normal)
-    raise ArgumentError, "Invalid program finalization reason #{reason.inspect}" if ![:normal, :error, :notification].include?(reason)
+    previous_unwinding = Thread.current.thread_variable_get(:elten_restart_unwinding)
+    raise ArgumentError, "Invalid program finalization reason #{reason.inspect}" if ![:normal, :error, :notification, :restart].include?(reason)
     return v if @program_finalized == true
     @program_finalized = true
+    Thread.current.thread_variable_set(:elten_restart_unwinding, true) if reason == :restart
 
     cleanup_error = nil
     {
@@ -3995,7 +4154,7 @@ class Program
     end
 
     raise cleanup_error if cleanup_error != nil && reason == :normal
-    return v if reason == :error
+    return v if reason == :error || reason == :restart
 
     if reason == :notification
       $scene = Scene_Main.new
@@ -4006,10 +4165,13 @@ class Program
     alert(p_("Program", "The program has been closed."))
     $scene = Scene_Main.new
     v
+  ensure
+    Thread.current.thread_variable_set(:elten_restart_unwinding, previous_unwinding) if reason == :restart
   end
 
   def finish(v = nil)
-    finalize(v, reason: :normal)
+    reason = scene_restart_unwinding? || scene_restart_requested? ? :restart : :normal
+    finalize(v, reason: reason)
   end
 
   def close

@@ -719,6 +719,24 @@ Developer mode accepts an unsigned or currently unverifiable `.eltenapp` with a 
 
 These are the Elten 3.0 implementation rules, not the final public signing programme. The concrete issuance, publisher identity, trust, revocation and verification policy is planned to be defined and stabilised for Elten 3.1. Do not present an experimental certificate or locally signed package as an officially approved Elten application.
 
+## Publishing programs
+
+```ruby
+app = Programs.upload_package("demo.eltsetup")
+doc = Programs.publications(uuid: app.id).first
+doc[:branches] << {
+  id: "beta", name: "Beta", description: "", enabled: true,
+  priority: 10, users: ["Tester"], release_id: nil
+}
+Programs.upload_package("preview.eltsetup", branches: ["beta"], publication: doc)
+```
+
+- Fetch a fresh document before editing. Save settings alone with `Programs.configure_publication(doc)`.
+- IDs match `[A-Za-z0-9_]{1,16}` and are case-sensitive. Use `nil` for main. `local` is reserved.
+- Main inherits program access and requires `users: nil`. Other branches can restrict access further. `users: []` allows only the owner.
+- The package manifest sets supported platforms. First installs prefer a saved choice, then the lowest priority (main 0, others 1–255, default 255). Ties prompt the user.
+- Change `build_id` for each update.
+
 ## Before sharing an experimental application
 
 - Keep the UUID stable and update both `version` and `build_id` deliberately.

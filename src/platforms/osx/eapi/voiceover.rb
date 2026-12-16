@@ -27,11 +27,11 @@ module OSXVoiceOverBridge
 
     # Send text as a VoiceOver announcement.
     # VoiceOver will both speak it and show it on any connected Braille display.
-    def announce(text)
+    def announce(text, queued: false)
       return false unless voiceover_running?
       app_el = ax_ui_element_create_application.call(Process.pid)
       return false if app_el.to_i == 0
-      info = build_announcement_dict(text.to_s)
+      info = build_announcement_dict(text.to_s, queued)
       ax_post_notification.call(app_el, nsstring("AXAnnouncementRequested"), info)
       true
     rescue Exception => e
@@ -100,11 +100,9 @@ module OSXVoiceOverBridge
       send_id(cls("NSNumber"), "numberWithInt:", value.to_i, [INT])
     end
 
-    # Build NSDictionary: { AXAnnouncement => text, AXPriority => 90 }
-    # AXPriority 90 = NSAccessibilityPriorityHigh (interrupts current VoiceOver output)
-    def build_announcement_dict(text)
+    def build_announcement_dict(text, queued)
       keys   = ns_mutable_array([nsstring("AXAnnouncement"), nsstring("AXPriority")])
-      values = ns_mutable_array([nsstring(text), nsnumber_int(90)])
+      values = ns_mutable_array([nsstring(text), nsnumber_int(queued ? 10 : 90)])
       send_id(cls("NSDictionary"), "dictionaryWithObjects:forKeys:count:",
               values, keys, 2, [PTR, PTR, PTR])
     end
@@ -174,20 +172,29 @@ class OSXVoiceOverOutput < SpeechOutput
       true
     end
 
-    def braille(_text, _pos = nil, _push = false, _type = 0, _index = nil, _cursor = nil)
-      return if Configuration.enablebraille == 0
-      return unless usable?
-      OSXVoiceOverBridge.announce(_text.to_s)
+    def braille(text, pos = nil, push = false, _type = 0, _index = nil, cursor = nil)
+      return unless Configuration.enablebraille && usable?
+      control = [text.to_s.dup, pos, cursor]
+      return if @braille_deadline && !push && control == @control_braille
+      @control_braille = control
+      @braille_deadline = nil
+      OSXVoiceOverBridge.announce(text.to_s)
     rescue Exception => e
       Log.warning("OSXVoiceOverOutput.braille: #{e.class}: #{e.message}") if defined?(Log)
     end
 
-    def braille_alert(text)
-      return if Configuration.enablebraille == 0
-      return unless usable?
-      OSXVoiceOverBridge.announce(text.to_s)
+    def braille_alert(text, timeout: nil, queued: false)
+      return unless Configuration.enablebraille && usable?
+      @braille_deadline = nil
+      set_braille_timeout(timeout) if timeout
+      OSXVoiceOverBridge.announce(text.to_s, queued: queued || !timeout.nil?)
+      update_braille_timeout if timeout == 0
     rescue Exception => e
       Log.warning("OSXVoiceOverOutput.braille_alert: #{e.class}: #{e.message}") if defined?(Log)
+    end
+
+    private def restore_braille
+      OSXVoiceOverBridge.announce(@control_braille&.first.to_s, queued: true) if Configuration.enablebraille && usable?
     end
   end
 end

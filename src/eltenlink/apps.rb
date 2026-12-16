@@ -2,6 +2,9 @@
 # Copyright (C) 2014-2026 Dawid Pieper
 
 require "json"
+require "tempfile"
+require "securerandom"
+require "uri"
 
 module EltenLink
   AppResource = Struct.new(:id, :appid, :uploader, :resource, :filesize, :meta, :url, keyword_init: true) do
@@ -17,8 +20,8 @@ module EltenLink
   class AppPackage
     attr_accessor :id, :size, :version, :build_id, :elten_api_version, :eltenlink_contract_version,
       :author, :owner, :path, :url, :original_filename, :recommended, :creation_time, :update_time,
-      :verified, :platforms, :metadata, :active_installations
-    attr_reader :realpath, :raw_name, :raw_description, :localized_names, :localized_descriptions,
+      :verified, :platforms, :metadata, :active_installations, :branch, :branch_name, :branch_description, :release_id, :sha256
+    attr_reader :realpath, :branch_priority, :raw_name, :raw_description, :localized_names, :localized_descriptions,
       :name_languages, :description_languages, :main_language, :supported_languages
 
     def initialize(path:, name:, version:, author:, size:, realpath: nil, url: "", build_id: nil,
@@ -26,8 +29,15 @@ module EltenLink
       raw_name: nil, raw_description: nil, localized_names: {}, localized_descriptions: {},
       main_language: "unknown", supported_languages: [], owner: "", original_filename: "",
       supported_languages_declared: nil, recommended: false, creation_time: 0, update_time: 0,
-      verified: false, platforms: [], metadata: {}, active_installations: nil)
+      verified: false, platforms: [], metadata: {}, active_installations: nil, branch: nil, branch_name: "",
+      branch_description: "", branch_priority: 255, release_id: nil, sha256: nil)
       @id = id.to_s
+      @branch = branch
+      @branch_name = branch_name.to_s
+      @branch_description = branch_description.to_s
+      self.branch_priority = branch_priority
+      @release_id = release_id
+      @sha256 = sha256
       @path = path
       @raw_name = (raw_name.nil? ? name : raw_name).to_s
       @raw_description = (raw_description.nil? ? description : raw_description).to_s
@@ -62,6 +72,11 @@ module EltenLink
       @update_time = update_time.to_i
       @active_installations = active_installations.nil? ? nil : active_installations.to_i
       @platforms = Array(platforms).map(&:to_s)
+    end
+
+    # Zero is reserved for the main branch. Older catalogues give all other branches equal priority.
+    def branch_priority=(value)
+      @branch_priority = @branch.nil? ? 0 : (value || 255).to_i.clamp(1, 255)
     end
 
     def supported_languages_declared?
@@ -369,15 +384,92 @@ module EltenLink
       end
     end
 
-    class << self
-      def list(client, os: nil, cancellation_token: nil)
-        prm = {}
-        prm["os"] = os if os != nil
-        data = client.api_data("GET", "/api/v1/apps", prm, cancellation_token: cancellation_token)
-        data["apps"].to_a.map { |row| package_from(row) }
+    class PublicationFields < Hash
+      def self.wrap(value)
+        case value
+        when Hash
+          value.each_with_object(new) { |(key, item), fields| fields[key] = wrap(item) }
+        when Array
+          value.map { |item| wrap(item) }
+        else
+          value
+        end
       end
 
-      def upload_package(elten_link, file, uuid: nil, original_filename: nil, timeout: nil, cancellation_token: nil)
+      def [](key)
+        super(key.to_s)
+      end
+
+      def []=(key, value)
+        super(key.to_s, value)
+      end
+      alias store []=
+
+      %i[key? fetch dig delete].each do |method|
+        define_method(method) { |key, *args, &block| super(key.to_s, *args, &block) }
+      end
+      alias include? key?
+      alias member? key?
+      alias has_key? key?
+
+      %i[values_at fetch_values].each do |method|
+        define_method(method) { |*keys, &block| super(*keys.map(&:to_s), &block) }
+      end
+
+      %i[slice except].each do |method|
+        define_method(method) { |*keys| self.class[super(*keys.map(&:to_s))] }
+      end
+
+      def merge!(*others, &block)
+        super(*others.map { |other| other.transform_keys(&:to_s) }, &block)
+      end
+      alias update merge!
+
+      def merge(*others, &block)
+        dup.merge!(*others, &block)
+      end
+    end
+    private_constant :PublicationFields
+
+    class << self
+      def list(client, os: nil, cancellation_token: nil, branches: false)
+        prm = {}
+        prm["branches"] = 1 if branches
+        prm["os"] = os if os != nil
+        options = { cancellation_token: cancellation_token }
+        options[:headers] = session_headers if branches
+        prm["publication_index"] = 1 if branches && block_given? && !options[:headers].empty?
+        data = client.api_data("GET", "/api/v1/apps", prm, **options)
+        yield data.fetch("publication_index", {}) if block_given?
+        data["apps"].to_a.filter_map do |row|
+          next if branches && data["branches_supported"] && row["release_id"].to_i <= 0
+
+          package_from(row)
+        end
+      end
+
+      def valid_branch_id?(id)
+        id.nil? || (id.is_a?(String) && id != "local" && id.match?(/\A[A-Za-z0-9_]{1,16}\z/))
+      end
+
+      def publications(client, uuid: nil)
+        params = uuid ? { "uuid" => uuid } : {}
+        data = client.api_data("GET", "/api/v1/apps/publications", params, headers: session_headers)
+        PublicationFields.wrap(data.fetch("publications"))
+      end
+
+      def configure_publication(client, publication)
+        uuid = query_escape(publication.fetch(:uuid) { publication.fetch("uuid") })
+        data = client.api_data("PUT", "/api/v1/apps/#{uuid}/publication", { "publication" => publication }, headers: session_headers)
+        PublicationFields.wrap(data)
+      end
+
+      def delete_publication(client, uuid, revision:)
+        client.api_data("DELETE", "/api/v1/apps/#{query_escape(uuid)}/publication", { "revision" => revision }, headers: session_headers)
+      end
+
+      def upload_package(elten_link, file, uuid: nil, original_filename: nil, timeout: nil, cancellation_token: nil,
+                         branches: nil, publication: nil)
         path = File.expand_path(file.to_s)
         raise ArgumentError, "Program package file not found" unless File.file?(path)
 
@@ -391,6 +483,16 @@ module EltenLink
 
         filename = original_filename.to_s
         filename = File.basename(path.tr("\\", "/")) if filename.empty?
+        unless branches.nil? && publication.nil?
+          raise ArgumentError, "Invalid publication" unless publication.nil? || publication.is_a?(Hash)
+          branches = [nil] if branches.nil?
+          unless branches.is_a?(Array) && !branches.empty? && branches.all? { |id| valid_branch_id?(id) }
+            raise ArgumentError, "Invalid branch ID"
+          end
+          fields = { "branches" => JSON.generate(branches.uniq), "original_filename" => filename }
+          fields["publication"] = JSON.generate(publication) if publication
+          return upload_release(elten_link, uuid, path, fields, timeout, cancellation_token)
+        end
         File.open(path, "rb") do |input|
           data = elten_link.api_binary_data(
             "PUT",
@@ -403,6 +505,35 @@ module EltenLink
           )
           package_from(data["package"] || {})
         end
+      end
+
+      def upload_release(client, uuid, path, fields, timeout, token)
+        boundary = SecureRandom.hex(24)
+        headers = session_headers.merge("Content-Type" => "multipart/form-data; boundary=#{boundary}")
+        Tempfile.create("elten-release", binmode: true) do |body|
+          fields.each do |name, value|
+            body.write("--#{boundary}\r\nContent-Disposition: form-data; name=\"#{name}\"\r\n\r\n#{value}\r\n")
+          end
+          body.write("--#{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"program.eltsetup\"\r\nContent-Type: application/vnd.elten.setup\r\n\r\n")
+          IO.copy_stream(path, body)
+          body.write("\r\n--#{boundary}--\r\n")
+          body.rewind
+          data = client.api_binary_data("PUT", "/api/v1/apps/#{uuid}/releases", body, headers,
+            timeout: timeout, cancellation_token: token)
+          package_from(data.fetch("package"))
+        end
+      end
+      private :upload_release
+
+      def download_headers(program)
+        program.release_id ? session_headers : {}
+      end
+
+      def session_headers
+        auth = Client.session_auth_params
+        return {} if auth.empty?
+
+        { "X-Elten-Name" => auth.fetch("name"), "X-Elten-Token" => auth.fetch("token") }
       end
 
       def package_from(row)
@@ -418,6 +549,12 @@ module EltenLink
         end
         AppPackage.new(
           id: id,
+          branch: row["branch"],
+          branch_name: row["branch_name"],
+          branch_description: row["branch_description"],
+          branch_priority: row["branch_priority"],
+          release_id: row["release_id"],
+          sha256: row["sha256"],
           path: path,
           name: (row["name"] || metadata["name"]).to_s,
           description: (row["description"] || metadata["description"]).to_s,
@@ -726,6 +863,10 @@ module EltenLink
 
       def package_url(base_url_or_app, app = nil)
         app = base_url_or_app if app == nil
+        if app.respond_to?(:release_id) && app.release_id
+          query = URI.encode_www_form(branch: app.branch.to_s, release_id: app.release_id, os: Programs.platform_target)
+          return Client.absolute_api_url("/api/v1/apps/#{query_escape(app.id)}/package?#{query}")
+        end
         return app.url if app.respond_to?(:url) && app.url.to_s != ""
 
         Client.absolute_api_url("/" + Client.append_query("api/v1/apps/#{query_escape(app_path(app))}/package", {}))

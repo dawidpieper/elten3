@@ -15,7 +15,7 @@ class Scene_Contacts
       return
       end
       begin
-        @contact = EltenLink::Contacts.list(elten_link, birthday: @type == 1)
+        @contact = EltenLink::Contacts.list(elten_link, birthday: @type == 1).uniq
         err = 0
       rescue EltenLink::Error => e
         Log.warning("Contacts list failed: #{e.message}")
@@ -32,21 +32,14 @@ class Scene_Contacts
         $scene = Scene_Loading.new
         return
       end
-      if @contact.size < 1
-        alert(p_("Contacts", "Empty list"))
-              end
-      selt = []
-      for i in 0..@contact.size - 1
-        selt[i] = user_with_status(@contact[i])
-        end
-      header=p_("Contacts", "Contacts")
-      header="" if @type>0
-              @sel = ListBox.new(selt,header: header, index: 0, flags: 0, quiet: false)
+      labels = @contact.map { |user| user_with_status(user) }
+      header = @type == 0 ? p_("Contacts", "Contacts") : ""
+      @sel = ListBox.new(labels, header: header, keys: @contact, quiet: false, empty_label: p_("Contacts", "Empty list"))
               apply_user_status_states(@sel, @contact)
               @sel.bind_context{|menu|context(menu)}
             loop do
 loop_update
-        @sel.update if @contact.size > 0
+        @sel.update
         update
         if $scene != self
           break
@@ -67,15 +60,11 @@ loop_update
             $scene=Scene_Main.new
             end
         end
-        if key_pressed?(0x2e) and @type==0
-          if @contact.size >= 1
-          if confirm(p_("Contacts", "Are you sure you want to delete contact %{contact}?")%{ :contact => @contact[@sel.index]})
-            $scene = Scene_Contacts_Delete.new(@contact[@sel.index],self)
-            @sel.disable_item(@sel.index)
-loop_update            
-            end
-          end
-          end
+        if key_pressed?(0x2e) && @type == 0 && !@contact.empty?
+          user = @contact[@sel.index]
+          delete_contact(user) if confirm(p_("Contacts", "Are you sure you want to delete contact %{contact}?") % { contact: user })
+          return
+        end
         if key_pressed?(:key_enter) and @contact.size > 0
                     usermenu(@contact[@sel.index],false)
           end
@@ -84,6 +73,19 @@ loop_update
           end
         end
             
+
+  def delete_contact(user)
+    return unless Scene_Contacts_Delete.new(user, self).main
+
+    index = @contact.index(user)
+    return unless index
+
+    labels = @sel.options.dup
+    labels.delete_at(index)
+    @contact.delete_at(index)
+    @sel.update_options(labels, keys: @contact)
+    @sel.focus(announce_header: false)
+  end
 
         def context(menu)
                   if @contact.size>0
@@ -144,40 +146,44 @@ loop_update
                                 end
           end
           
-                  class Scene_Contacts_Delete
-          def initialize(user="",scene=nil)
-            @user = user
-            @scene = scene
-          end
-          def main
-            user = @user
-            while user==""
-              user = input_text(p_("Contacts", "Enter the username of the person you want to remove from your contact list."))
-            end
-                        begin
-                          EltenLink::Contacts.delete(elten_link, user)
-                          err = 0
-                        rescue EltenLink::Error => e
-                          Log.warning("Contact delete failed: #{e.message}")
-                          err = e.code.to_i
-                        end
-            case err
-            when 0
-              alert(p_("Contacts", "The contact has been deleted."))
-              $scene = @scene
-              when -1
-                alert(_("Database Error"))
-                $scene = Scene_Main.new
-                when -2
-                  alert(_("Token expired"))
-                  $scene = Scene_Loading.new
-                  when -3
-                    alert(p_("Contacts", "This user is not in your contact list."))
-                    $scene = @scene
-                    when -5
-                      alert(p_("Contacts", "This user does not exist."))
-                      $scene = Scene_Contacts.new
-                    end
-                    $scene = Scene_Contacts.new if $scene == nil
-            end
-          end
+class Scene_Contacts_Delete
+  def initialize(user = "", scene = nil)
+    @user = user
+    @scene = scene
+  end
+
+  def main
+    user = @user
+    while user == ""
+      user = input_text(p_("Contacts", "Enter the username of the person you want to remove from your contact list."))
+    end
+
+    begin
+      EltenLink::Contacts.delete(elten_link, user)
+    rescue EltenLink::Error => e
+      Log.warning("Contact delete failed: #{e.message}")
+      case e.code.to_s
+      when "-1"
+        alert(_("Database Error"))
+        $scene = Scene_Main.new
+      when "-2", "auth.unauthorized"
+        alert(_("Token expired"))
+        $scene = Scene_Loading.new
+      when "-3"
+        alert(p_("Contacts", "This user is not in your contact list."))
+        $scene = @scene || Scene_Contacts.new
+      when "-5", "users.not_found"
+        alert(p_("Contacts", "This user does not exist."))
+        $scene = Scene_Contacts.new
+      else
+        alert(_("Error"))
+        $scene = @scene || Scene_Contacts.new
+      end
+      return false
+    end
+
+    alert(p_("Contacts", "The contact has been deleted."))
+    $scene = @scene || Scene_Contacts.new
+    true
+  end
+end
