@@ -1318,7 +1318,13 @@ class Scene_Programs::Publications
     elsif load_document(uuid)
       action == :publish ? publish : go(action)
     end
+    browse(scene)
+    @changed
+  end
 
+  private
+
+  def browse(scene)
     while @view && $scene == scene
       control = @view
       loop_update
@@ -1333,10 +1339,7 @@ class Scene_Programs::Publications
         open_item(selected)
       end
     end
-    @changed
   end
-
-  private
 
   def load_document(uuid, required: true)
     @doc = Programs.publications(uuid: uuid).find { |doc| doc["uuid"] == uuid }
@@ -1387,8 +1390,8 @@ class Scene_Programs::Publications
     @preferred = select || key
     @index, @column = index.to_i, column.to_i
     build_view
-    @view.bind_context { |menu| context(menu) } unless @page == :draft
-    if @items.empty? || [:users, :draft].include?(@page)
+    @view.bind_context { |menu| context(menu) }
+    if @items.empty? || @page == :users
       @view.focus
     else
       @view.sayoption
@@ -1396,11 +1399,9 @@ class Scene_Programs::Publications
   end
 
   def back
-    if @path.size == 2
+    if @path.size == 2 && !@draft_form
       go(:branches)
-    elsif @draft_file && @page != :draft
-      go(:draft)
-    elsif !@draft_file || confirm(p_("Programs", "Discard this unpublished program and its settings?"))
+    else
       @view = nil
     end
   end
@@ -1424,9 +1425,6 @@ class Scene_Programs::Publications
       users: p_("Programs", "Program access"), team: p_("Programs", "Collaborators") }
     header = [name, sections[@page]].compact.join(", ")
     case @page
-    when :draft
-      sections[:publish] = p_("Programs", "Publish package")
-      show(sections.keys, p_("Programs", "%{name}, unpublished") % { name: name }) { |item| sections[item] }
     when :branches
       show(@doc["branches"], header, columns: [p_("Programs", "Name"), p_("Programs", "Branch ID"),
         p_("Programs", "Version"), p_("Programs", "Build ID"), p_("Programs", "Status"),
@@ -1444,15 +1442,20 @@ class Scene_Programs::Publications
       show(Array(@access["users"]), [header, audience(@access)].join(", "), empty: empty)
     when :team
       show(@doc.fetch("collaborators", []), header, empty: p_("Programs", "No collaborators."),
-        columns: [p_("Programs", "User"), p_("Programs", "Publishing"), *rights.values]) do |member|
-        [member["name"], publishing_scope(member), *rights.keys.map { |key| member[key] ? _("Yes") : _("No") }]
-      end
+        columns: team_columns, &method(:team_row))
     end
+  end
+
+  def team_columns
+    [p_("Programs", "User"), p_("Programs", "Publishing"), *rights.values]
+  end
+
+  def team_row(member)
+    [member["name"], publishing_scope(member), *rights.keys.map { |key| member[key] ? _("Yes") : _("No") }]
   end
 
   def open_item(item)
     case @page
-    when :draft then item == :publish ? publish : go(item)
     when :branches then branch_details(item)
     when :users then usermenu(item)
     when :team then edit_member(item)
@@ -1501,23 +1504,25 @@ class Scene_Programs::Publications
     case @page
     when :branches then branch_menu(menu, item)
     when :users then access_menu(menu, item)
-    when :team
-      menu.option(p_("Programs", "Add collaborator"), nil, "n") { edit_member }
-      if item
-        menu.option(p_("Programs", "Edit permissions"), nil, "e") { edit_member(item) }
-        menu.option(p_("Programs", "Remove collaborator"), nil, :del) { remove_member(item) }
-        menu.useroption(item["name"])
-      end
+    when :team then team_menu(menu, item)
     end
-    menu.option(_("Refresh"), nil, "r") { reload } unless @draft_file
+    menu.option(_("Refresh"), nil, "r") { reload } unless @draft_form
+  end
+
+  def team_menu(menu, item)
+    menu.option(p_("Programs", "Add collaborator"), nil, "n") { edit_member }
+    return unless item
+
+    menu.option(p_("Programs", "Edit permissions"), nil, "e") { edit_member(item) }
+    menu.option(p_("Programs", "Remove collaborator"), nil, :del) { remove_member(item) }
+    menu.useroption(item["name"])
   end
 
   def branch_menu(menu, branch)
     if branch
       file = release_for(branch)
-      if publisher?(branch)
-        label = @draft_file ? p_("Programs", "Publish package") : p_("Programs", "Publish a new version")
-        menu.option(label, nil, "p") { publish(branch) } if branch["enabled"]
+      if !@draft_form && publisher?(branch)
+        menu.option(p_("Programs", "Publish a new version"), nil, "p") { publish(branch) } if branch["enabled"]
         release_actions(menu, branch, file)
       end
       if owner? && file
@@ -1527,7 +1532,12 @@ class Scene_Programs::Publications
         menu.option(p_("Programs", "Edit branch"), nil, "e") { edit_branch(branch) } if branch["id"]
         menu.option(branch["enabled"] ? _("Disable") : _("Enable")) { save_branch(branch.merge("enabled" => !branch["enabled"])) }
       end
-      menu.option(p_("Programs", "Branch access")) { go(:branches, branch["id"]) } if manage_access?(branch)
+      if manage_access?(branch)
+        menu.option(p_("Programs", "Branch access")) do
+          go(:branches, branch["id"])
+          browse($scene) if @draft_form
+        end
+      end
       if branch["id"]
         menu.option(p_("Programs", "Copy branch ID")) { copy(branch["id"]) }
         menu.option(p_("Programs", "Delete branch"), nil, :del) { delete_branch(branch) } if permission?("branches")
@@ -1547,15 +1557,15 @@ class Scene_Programs::Publications
     end
   end
 
-  def access_menu(menu, user)
-    if restricted?(@access)
-      menu.option(p_("Programs", "Add user"), nil, "n") { add_user }
+  def access_menu(menu, user, scope = @access)
+    if restricted?(scope)
+      menu.option(p_("Programs", "Add user"), nil, "n") { add_user(scope) }
       if user
-        menu.option(p_("Programs", "Remove user"), nil, :del) { remove_user(user) }
+        menu.option(p_("Programs", "Remove user"), nil, :del) { remove_user(scope, user) }
         menu.useroption(user)
       end
     end
-    if @access.equal?(@doc) && owner?
+    if !@draft_form && scope.equal?(@doc) && owner?
       label = restricted?(@doc) ? p_("Programs", "Make public") : p_("Programs", "Restrict access")
       menu.option(label) { toggle_program_access }
     end
@@ -1566,10 +1576,14 @@ class Scene_Programs::Publications
     yield changes
     return if changes == @doc
 
-    changes = Programs.configure_publication(changes.except("releases")) unless @draft_file
-    @doc = changes
+    if @draft_form
+      @doc = changes
+      refresh_draft(@view ? nil : select)
+    else
+      @doc = Programs.configure_publication(changes.except("releases"))
+      @changed = true
+    end
     @assigned = @releases = nil
-    @changed = true unless @draft_file
     go(*@path, select: select) if @view
     true
   rescue EltenLink::Error => e
@@ -1578,7 +1592,7 @@ class Scene_Programs::Publications
 
   def publication_error(error)
     alert(p_("Programs", "Could not save the publication. %{error}") % { error: error.message })
-    return if @draft_file || !error.is_a?(EltenLink::Error)
+    return if @draft_form || !error.is_a?(EltenLink::Error)
 
     reload if RELOAD_ERRORS.include?(error.code)
   end
@@ -1659,10 +1673,10 @@ class Scene_Programs::Publications
     end
   end
 
-  def change_users(select: nil)
+  def change_users(scope, select: nil)
     save(select: select) do |doc|
-      scope = @path.size == 2 ? doc["branches"].find { |b| b["id"] == @path.last } : doc
-      yield scope
+      target = scope.equal?(@doc) ? doc : doc["branches"].find { |b| b["id"] == scope["id"] }
+      yield target["users"]
     end
   end
 
@@ -1691,19 +1705,19 @@ class Scene_Programs::Publications
     user
   end
 
-  def add_user
-    user = new_user(@access["users"])
+  def add_user(scope)
+    user = new_user(scope["users"])
     return unless user
-    if @access != @doc && @doc["users"] && !@doc["users"].include?(user)
+    if !scope.equal?(@doc) && @doc["users"] && !@doc["users"].include?(user)
       alert(p_("Programs", "This user will also need access to the program."))
     end
-    change_users(select: user) { |scope| scope["users"] << user }
+    change_users(scope, select: user) { |users| users << user }
   end
 
-  def remove_user(user)
+  def remove_user(scope, user)
     return unless confirm(p_("Programs", "Remove %{user} from this access list?") % { user: user })
 
-    change_users { |scope| scope["users"].delete(user) }
+    change_users(scope) { |users| users.delete(user) }
   end
 
   def remove_member(member)
@@ -1740,12 +1754,133 @@ class Scene_Programs::Publications
     return unless load_document(uuid, required: false)
     return publish(file: file) if @doc
 
-    @draft_file = file
     @doc = { "uuid" => uuid, "name" => manifest.name, "owner" => Session.name, "revision" => 0,
       "branches" => [{ "id" => nil, "name" => "Default", "description" => "", "users" => nil,
                        "priority" => 0, "enabled" => true, "release_id" => nil }],
       "users" => nil, "collaborators" => [], "releases" => [] }
-    go(:draft)
+    draft_form(file, manifest)
+  end
+
+  module DraftBranchSelection
+    attr_accessor :branches
+
+    def options=(labels)
+      update_options(labels, keys: branches.map { |b| b["id"] || :default })
+      branches.each_with_index { |b, i| selected[i] = false unless b["enabled"] }
+    end
+
+    def select_multiselection_indices(indices)
+      enabled = indices.select { |i| branches[i]&.dig("enabled") }
+      if enabled.empty? && !indices.empty?
+        alert(p_("Programs", "This branch is disabled."))
+        return :limit
+      end
+      super(enabled)
+    end
+  end
+
+  def package_details(manifest)
+    [manifest.name, p_("Programs", "Version: %{version}") % { version: manifest.version },
+      p_("Programs", "Build ID: %{build}") % { build: manifest.build_id },
+      p_("Programs", "Platforms: %{platforms}") % { platforms: platforms(manifest.platforms) }]
+  end
+
+  def draft_form(file, manifest)
+    original = @doc
+    info = EditBox.new(p_("Programs", "Program"), type: EditBox::Flags::ReadOnly | EditBox::Flags::MultiLine,
+      text: package_details(manifest).join("\n"))
+    restricted = CheckBox.new(p_("Programs", "Restrict program access"))
+    @draft_users = ListBox.new([], header: p_("Programs", "Users"), empty_label: p_("Programs", "No users added."))
+    @draft_branches = TableBox.new([p_("Programs", "Name"), p_("Programs", "Branch ID"), p_("Programs", "Status"),
+      p_("Programs", "Access"), p_("Programs", "Priority")], header: p_("Programs", "Branches"),
+      flags: ListBox::Flags::MultiSelection)
+    @draft_branches.sel.extend(DraftBranchSelection)
+    @draft_team = TableBox.new(team_columns, header: p_("Programs", "Collaborators"),
+      empty_label: p_("Programs", "No collaborators."))
+    submit = Button.new(p_("Programs", "Publish"))
+    cancel = Button.new(_("Cancel"))
+    @draft_form = Form.new([info, restricted, @draft_users, @draft_branches, @draft_team, submit, cancel], quiet: true)
+    @draft_form.cancel_button = cancel
+    refresh_draft
+    @draft_branches.sel.selected[0] = true
+
+    restricted.on(:change) do
+      if !restricted.checked && !@doc["users"].to_a.empty? && !confirm(public_warning)
+        restricted.checked = true
+        restricted.focus
+        next
+      end
+      save { |doc| doc["users"] = restricted.checked ? [] : nil }
+    end
+    @draft_users.bind_context { |menu| access_menu(menu, @draft_users.options[@draft_users.index], @doc) }
+    @draft_users.on(:select) do
+      user = @draft_users.options[@draft_users.index]
+      usermenu(user) if user
+    end
+    @draft_branches.bind_context { |menu| branch_menu(menu, @doc["branches"][@draft_branches.index]) }
+    @draft_branches.sel.on(:select) { branch_details(@doc["branches"][@draft_branches.index]) }
+    @draft_team.bind_context { |menu| team_menu(menu, @doc["collaborators"][@draft_team.index]) }
+    @draft_team.sel.on(:select) do
+      member = @doc["collaborators"][@draft_team.index]
+      edit_member(member) if member
+    end
+    submit.on(:press) { @draft_form.resume if publish_draft(file, manifest) }
+    cancel.on(:press) do
+      unchanged = @doc == original && @draft_branches.sel.multiselections == [0]
+      @draft_form.resume if unchanged || confirm(p_("Programs", "Discard this unpublished program and its settings?"))
+    end
+    @draft_form.wait
+  end
+
+  def refresh_draft(select = nil)
+    users = Array(@doc["users"])
+    restricted?(@doc) ? @draft_form.show(@draft_users) : @draft_form.hide(@draft_users)
+    @draft_users.update_options(users, keys: users)
+    @draft_branches.sel.branches = @doc["branches"]
+    @draft_branches.rows = @doc["branches"].map do |branch|
+      name = branch["id"] ? branch["name"] : p_("Programs", "Default branch")
+      [name, branch["id"], status(branch), audience(branch), priority(branch).to_s]
+    end
+    @draft_branches.reload
+    @draft_team.rows = @doc["collaborators"].map { |member| team_row(member) }
+    @draft_team.reload
+    @draft_team.index = @draft_team.index.clamp(0, [@draft_team.rows.size - 1, 0].max)
+    return unless select
+
+    field = @draft_form.fields[@draft_form.index]
+    items = case field
+    when @draft_users then users
+    when @draft_branches then @doc["branches"]
+    when @draft_team then @doc["collaborators"]
+    end
+    index = items&.index { |item| item_key(item) == select }
+    field.index = index if index
+  end
+
+  def publish_draft(file, manifest)
+    targets = @doc["branches"].values_at(*@draft_branches.sel.multiselections)
+    if targets.empty?
+      message = publishable.empty? ? p_("Programs", "No enabled branches available for publishing.") :
+        p_("Programs", "Select at least one branch.")
+      alert(message)
+      @draft_form.index = @draft_branches
+      @draft_form.focus
+      return
+    end
+    current = read_manifest(file)
+    return unless current
+    if current.raw != manifest.raw
+      alert(p_("Programs", "The package has changed. Select it again."))
+      return
+    end
+
+    summary = [p_("Programs", "Publish %{package}?") % { package: manifest.name },
+      p_("Programs", "Program access: %{access}") % { access: audience(@doc) }, p_("Programs", "Branches")]
+    targets.each do |branch|
+      name = branch["id"] ? branch_name(branch) : p_("Programs", "Default branch")
+      summary << (restricted?(branch) ? [name, audience(branch)].join(", ") : name)
+    end
+    upload(file, targets) if confirm(summary.join("\n"))
   end
 
   def publish(branch = nil, file: nil)
@@ -1754,7 +1889,7 @@ class Scene_Programs::Publications
       alert(p_("Programs", "No enabled branches available for publishing."))
       return
     end
-    file ||= @draft_file || package_file
+    file ||= package_file
     return unless file
     manifest = read_manifest(file)
     return unless manifest
@@ -1773,27 +1908,29 @@ class Scene_Programs::Publications
       conflict = existing ? replacement_conflict(matches, targets, digest) : matches.first
     end
 
-    summary = [p_("Programs", "Publish %{package}?") % { package: File.basename(file) },
-      manifest.name, p_("Programs", "Version: %{version}") % { version: manifest.version },
-      p_("Programs", "Build ID: %{build}") % { build: manifest.build_id },
-      p_("Programs", "Platforms: %{platforms}") % { platforms: platforms(manifest.platforms) },
+    summary = [p_("Programs", "Publish %{package}?") % { package: File.basename(file) }, *package_details(manifest),
       p_("Programs", "Program access: %{access}") % { access: audience(@doc) }, p_("Programs", "Branches")]
     summary.concat(targets.map { |b| branch_label(b) })
     return unless confirm_release(summary, targets, conflict)
 
+    upload(file, targets)
+  rescue EltenLink::Error, Programs::ProgramError, ArgumentError, SystemCallError => e
+    publication_error(e)
+  end
+
+  def upload(file, targets)
     Programs.upload_package(file, uuid: @doc["uuid"], branches: targets.map { |b| b["id"] },
       publication: @doc.except("releases"))
     @changed = true
     alert(p_("Programs", "Package published."))
-    if @draft_file
-      @draft_file = nil
-      @view = nil
-    elsif @view
+    if @view
       @view = nil unless load_document(@doc["uuid"])
       go(*@path) if @view
     end
+    true
   rescue EltenLink::Error, Programs::ProgramError, ArgumentError, SystemCallError => e
     publication_error(e)
+    false
   end
 
   def dialog(fields, submit = _("Save"), setup: nil)
