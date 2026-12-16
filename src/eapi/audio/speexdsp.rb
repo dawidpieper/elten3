@@ -77,7 +77,6 @@ frame_samples=(@framesize.to_f*@freq/1000).to_i
 ch.times {@preprocessors.push(Preprocess_state_init.call(frame_samples, @freq))}
 setctl_int(SPEEX_PREPROCESS_SET_DENOISE, 0)
 setctl_int(SPEEX_PREPROCESS_SET_AGC, 0)
-setctl_int(SPEEX_PREPROCESS_SET_AGC_LEVEL, @freq)
 setctl_int(SPEEX_PREPROCESS_SET_DEREVERB, 0)
 setctl_float(SPEEX_PREPROCESS_SET_DEREVERB_DECAY, 0)
 setctl_float(SPEEX_PREPROCESS_SET_DEREVERB_LEVEL, 0)
@@ -86,6 +85,7 @@ def noise_reduction
 return getctl_int(SPEEX_PREPROCESS_GET_DENOISE)==1
 end
 def noise_reduction=(b)
+setctl_int(SPEEX_PREPROCESS_SET_NOISE_SUPPRESS, Configuration.denoisingstrength == :stronger ? -24 : -15) if b
 setctl_int(SPEEX_PREPROCESS_SET_DENOISE, (b)?(1):(0))
 return b
 end
