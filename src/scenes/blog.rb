@@ -415,19 +415,44 @@ def update
     id=0 if @id==-1
     owner = id.to_i.to_s == id.to_s ? @owner : Session.name
     begin
-    blogtemp = EltenLink::Blog.posts(elten_link, blog: owner, category_id: id, page: page, search: @search)
-rescue EltenLink::Error
-  alert(_("Error"))
-  $scene = Scene_Main.new unless jump
-  return false
-end
-if jump && blogtemp.posts.empty?
+      blogtemp = EltenLink::Blog.posts(elten_link, blog: owner, category_id: id, page: page, search: @search)
+    rescue EltenLink::Error
+      alert(_("Error"))
+      $scene = Scene_Main.new unless jump
+      return false
+    end
+    apply_posts(page, blogtemp.posts, blogtemp.more, jump: jump)
+  end
+
+  def load_more_external_posts(count)
+    client = elten_link
+    pages = []
+    begin
+      EltenAPI::Tasks.run(title: p_("Blog", "Loading older posts. Press Escape to cancel.")) do |progress, token|
+        EltenLink::Blog.each_external_post_page(client, blog: @owner, category_id: @id == -1 ? 0 : @id,
+          page: @page + 1, search: @search, count: count, cancellation_token: token) do |result|
+          pages << result
+          progress.update(pages.size, total: result.more ? count : pages.size)
+        end
+      end
+    rescue EltenAPI::Tasks::Cancelled
+      # Keep completed pages just as we do when a later request fails.
+    rescue EltenLink::Error
+      alert(p_("Blog", "Could not load more posts. Try again later."))
+    end
+    return if pages.empty? || $scene != self
+
+    apply_posts(@page + pages.size, pages.flat_map(&:posts), pages.last.more)
+  end
+
+  def apply_posts(page, posts, more, jump: false)
+if jump && posts.empty?
   alert(p_("Blog", "There are no posts on this page."))
   return false
 end
 @post = [] if jump
 first_new_index = @post.size
-for source in blogtemp.posts
+for source in posts
   post=Struct_Blog_Post.new(source.id)
   post.name = source.name
     post.unread=source.unread
@@ -455,7 +480,7 @@ if @id == "NEWFOLLOWEDBLOGS" and LocalConfig["BlogPostsSortBy", SORT_POSTS_BY_BL
   first_new = @post.drop(first_new_index).max_by(&:date)
   @post = @post.sort_by { |p| p.date * -1 }
 end
-@more_posts = blogtemp.more
+@more_posts = more
 update_post_rows
 @page = page
 first_new
@@ -489,13 +514,18 @@ end
     if @sel.index < @post.size
       $scene = Scene_Blog_Read.new(@post[@sel.index], @id, @categoryselindex, @sel.index, self, @page, @search)
     elsif @sel.index < @sel.rows.size
-      first_new = nil
-      pages.times do
-        loaded = load_posts(@page + 1)
-        return if $scene != self
-        first_new ||= loaded
-        break unless @more_posts
+      if @id.is_a?(Integer) && @owner.to_s.start_with?("[*")
+        first_new = load_more_external_posts(pages)
+      else
+        first_new = nil
+        pages.times do
+          loaded = load_posts(@page + 1)
+          return if $scene != self
+          first_new ||= loaded
+          break unless @more_posts
+        end
       end
+      return if $scene != self
       @sel.index = @post.index(first_new) || [@sel.rows.size - 1, 0].max
       @sel.focus(announce_header: false)
       @sel.trigger(:move)

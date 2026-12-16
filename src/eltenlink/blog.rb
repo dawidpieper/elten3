@@ -89,13 +89,35 @@ module EltenLink
         data["ids"].to_a.map(&:to_i)
       end
 
-      def posts(client, blog:, category_id: nil, page: nil, search: nil)
+      def posts(client, blog:, category_id: nil, page: nil, search: nil, cancellation_token: nil)
         data = client.api_data("GET", "/api/v1/blogs/#{blog.to_s.urlenc}/posts", clean_hash(
           "category" => category_id,
           "page" => page,
           "search" => search
-        ))
+        ), cancellation_token: cancellation_token)
         BlogPostsResult.new(posts: parse_post_summaries(data["posts"]), more: truthy?(data["more"]))
+      end
+
+      def each_external_post_page(client, blog:, category_id:, page:, search:, count:, cancellation_token:)
+        delay = nil
+        count.times do |offset|
+          cancellation_token.raise_if_cancelled!
+          cancellation_token.sleep(delay) if delay
+          begin
+            result = posts(client, blog: blog, category_id: category_id, page: page + offset, search: search,
+                           cancellation_token: cancellation_token)
+          rescue Error => error
+            # Retry one rate-limited GET per batch, then space out the remaining pages.
+            raise if delay || error.code != "blogs.wordpress_error"
+            raise unless error.details.is_a?(Hash) && error.details["wordpress_status"] == 429
+
+            delay = 2
+            cancellation_token.sleep([delay, error.retry_after.to_f].max)
+            retry
+          end
+          yield result
+          break unless result.more
+        end
       end
 
       def create_post(client, blog:, title:, content: nil, excerpt: nil, categories: nil, tags: nil, private: false, comments: true, date: 0)

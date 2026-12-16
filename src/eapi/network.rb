@@ -70,7 +70,7 @@ end
 return response
 end
 
-def download_file(source, destination, use_waiting: true, can_cancel: true, override: false, cancellation_token: nil)
+def download_file(source, destination, use_waiting: true, can_cancel: true, override: false, cancellation_token: nil, headers: {})
   cancellation_token.raise_if_cancelled! if cancellation_token != nil && cancellation_token.respond_to?(:raise_if_cancelled!)
   return if override==false and FileTest.exists?(destination) and !confirm(p_("EAPI_Network", "The file already exists. Do you want to overwrite it?"))
           Log.debug("Downloading file #{source}")
@@ -78,7 +78,7 @@ def download_file(source, destination, use_waiting: true, can_cancel: true, over
           result = nil
           progress = nil
           data = {:cancelled=>false}
-          elten_link.e_download_file(source, destination, data, cancellation_token: cancellation_token) do |resp, _data|
+          elten_link.e_download_file(source, destination, data, headers: headers, cancellation_token: cancellation_token) do |resp, _data|
             if resp.is_a?(ERDownloadProgress)
               progress = resp.percent
             elsif resp == :error

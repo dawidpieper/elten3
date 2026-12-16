@@ -1028,14 +1028,17 @@ class Scene_WelcomeWizard
   end
 
   def add_app_page(kind)
-    app = available_app(kind)
+    options = app_branches(kind)
+    app = program_helper.preferred_branch(options)
     installed = @installed_app_ids.include?(APP_IDS[kind].to_s.downcase)
-    return unless @force_all || (app != nil && !installed)
+    return unless @force_all || (!options.empty? && !installed)
 
     copy = app_copy(kind)
     add_page("app_#{kind}".to_sym, copy[:title]) do
       status = if installed
         p_("WelcomeWizard", "This program is already installed. The wizard will not reinstall it.")
+      elsif !app && !options.empty?
+        p_("WelcomeWizard", "You can choose a branch when you install this program.")
       elsif app == nil
         p_("WelcomeWizard", "The server is not currently offering this program for your operating system. Nothing can be selected here; check Program centre again later.")
       else
@@ -1046,7 +1049,7 @@ class Scene_WelcomeWizard
         }
       end
       info = information_field(copy[:title], copy[:text] + "\n\n" + status)
-      if installed || app == nil
+      if installed || options.empty?
         view([info])
       else
         check = CheckBox.new(
@@ -1220,7 +1223,7 @@ class Scene_WelcomeWizard
   end
 
   def load_program_data
-    @remote_apps = wizard_fetch(:programs, []) { EltenLink::Apps.list(elten_link, os: @program_platform_target) }
+    @remote_apps = wizard_fetch(:programs, []) { EltenLink::Apps.list(elten_link, os: @program_platform_target, branches: true) }
     entries = defined?(Programs) ? Programs.local_entries : []
     @installed_app_ids = entries.filter_map do |entry|
       id = entry.respond_to?(:id) ? entry.id.to_s.downcase : ""
@@ -1240,11 +1243,15 @@ class Scene_WelcomeWizard
     default
   end
 
-  def available_app(kind)
+  def program_helper
+    @program_helper ||= Scene_Programs.new
+  end
+
+  def app_branches(kind)
     uuid = APP_IDS[kind].to_s.downcase
-    @remote_apps.find do |app|
+    @remote_apps.select do |app|
       app.respond_to?(:id) && app.id.to_s.downcase == uuid &&
-        app.respond_to?(:elten_api_version) && Programs.api_version_compatible?(app.elten_api_version)
+        program_helper.installable_branch?(app) && program_helper.remote_program_api_compatible?(app)
     end
   end
 
@@ -1854,16 +1861,18 @@ class Scene_WelcomeWizard
     selected = @state[:install_apps].to_h.keys
     return if selected.empty?
 
-    helper = Scene_Programs.new
     selected.each do |kind|
-      app = available_app(kind)
+      options = app_branches(kind)
       label = app_copy(kind)[:name]
-      if app == nil
+      if options.empty?
         @failed.push([p_("WelcomeWizard", "Install %{program}") % { program: label }, p_("WelcomeWizard", "The server no longer offers this program for your operating system")])
         next
       end
+      app = program_helper.preferred_branch(options) || program_helper.choose_branch(options)
+      next unless app
+
       perform(p_("WelcomeWizard", "Install %{program}") % { program: label }) do
-        result = helper.send(:install_remote_program, app, ask: false)
+        result = program_helper.install_remote_program(app, ask: false)
         raise p_("WelcomeWizard", "The program installer did not report success") if result != true
         true
       end
