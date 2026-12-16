@@ -1067,6 +1067,14 @@ module EltenAPI
           if notification["cat"] == "messagegroupcall"
             title = NotificationGroups.group_call_title(notification["payload"])
             notification = notification.merge("alert" => title) if title
+            if title && Configuration.incominggroupcalls == :ring
+              payload = notification["payload"]
+              call = payload.slice("groupid", "call_id", "caller").merge(
+                "session" => @session_key, "ringtone" => ringtone_for(payload["caller"]),
+                "deadline" => now + ConferenceCalls::Connection::INVITATION_TIMEOUT
+              )
+              notification["group_call"] = call
+            end
           elsif notification["cat"] == "noteshare"
             title = NotificationGroups.note_share_title(notification["payload"])
             notification = notification.merge("alert" => title) if title
@@ -1091,13 +1099,15 @@ module EltenAPI
           enqueue_event("func" => "notif", "sound" => "new", "batch_sounds" => batch_sounds)
         else
           visible.each do |notification|
-            enqueue_event(
+            event = {
               "func" => "notif",
               "alert" => notification["alert"],
               "sound" => notification["sound"],
               "batch_sounds" => batch_sounds,
               "id" => notification["id"]
-            )
+            }
+            event["group_call"] = notification["group_call"] if notification["cat"] == "messagegroupcall" && notification["group_call"]
+            enqueue_event(event)
           end
         end
         invisible.each do |notification|
@@ -1165,15 +1175,17 @@ module EltenAPI
         @virtual_update_request_pending = true
         @virtual_update_request_started_at = now
         @next_virtual_update_check_at = now + VIRTUAL_UPDATE_RETRY_INTERVAL
-        name, = key
+        name, token = key
         params = {
+          "app_branches" => true,
           "branch" => get_updatesbranch,
           "os" => platform_target,
           "current_build_id" => Elten.build_id.to_s,
           "name" => name,
           "apps" => NotificationGroups.installed_program_update_payload
         }
-        elten_link.e_json_request("POST", "/api/v1/system/updates", params, { "session_key" => key }) do |answer, data|
+        headers = { "X-Elten-Name" => name, "X-Elten-Token" => token }
+        elten_link.e_json_request("POST", "/api/v1/system/updates", params, { "session_key" => key }, headers: headers) do |answer, data|
           @background_responses << ["virtual_updates", answer, data]
         rescue Exception
           Log.error("Notification virtual update callback error: #{$!.class}: #{$!.message}")
@@ -1192,9 +1204,12 @@ module EltenAPI
         return unless payload.is_a?(Hash) && payload["success"] == true
 
         response_data = payload["data"].is_a?(Hash) ? payload["data"] : {}
-        updates = system_updates_from_response(response_data)
+        changes = response_data["branch_changes"].to_a.to_h { |row| [row["id"].to_s.downcase, row["from"]] }
+        updates = EltenLink::System.updates_from_response(response_data, NotificationGroups.installed_program_update_payload)
         NotificationGroups.refresh_virtual_notifications(updates)
-        enqueue_event("func" => "program_updates", "session_key" => key) unless updates.apps.empty?
+        if !updates.apps.empty? || !changes.empty?
+          enqueue_event("func" => "program_updates", "session_key" => key, "branch_changes" => changes, "updates" => !updates.apps.empty?)
+        end
         @next_virtual_update_check_at = monotonic_time + VIRTUAL_UPDATE_CHECK_INTERVAL
       rescue JSON::ParserError
         Log.warning("Notification virtual update JSON parse error")
@@ -1202,32 +1217,6 @@ module EltenAPI
         Log.warning("Notification virtual update error: #{$!.class}: #{$!.message}")
       end
 
-      def system_updates_from_response(data)
-        client_data = data["client"].is_a?(Hash) ? data["client"] : {}
-        app_updates = (data["apps"] || data["app_updates"]).to_a.map do |row|
-          EltenLink::AppUpdateInfo.new(
-            id: row["id"].to_s,
-            path: row["path"].to_s,
-            name: row["name"].to_s,
-            version: row["version"].to_s,
-            build_id: EltenLink::System.normalize_build_id(row["build_id"]),
-            current_build_id: EltenLink::System.normalize_build_id(row["current_build_id"]),
-            elten_api_version: row["elten_api_version"].to_s,
-            author: row["author"].to_s,
-            size: row["size"].to_i,
-            url: row["url"].to_s
-          )
-        end
-        EltenLink::SystemUpdateInfo.new(
-          client: EltenLink::ClientUpdateInfo.new(
-            build_id: EltenLink::System.normalize_build_id(client_data["build_id"]),
-            current_build_id: EltenLink::System.normalize_build_id(client_data["current_build_id"]),
-            version_string: client_data["version_string"].to_s,
-            update: EltenLink::Client.truthy?(client_data["update"])
-          ),
-          apps: app_updates
-        )
-      end
       def handle_feeds_response(answer, request_data)
         return unless request_data.is_a?(Hash) && current_feed_request?(request_data)
         key = request_data["session_key"]

@@ -1239,24 +1239,33 @@ def initialize(id, resid, position, transmitter_x, transmitter_y, spatialization
 @id, @resid, @framesize = id, resid, framesize
 @transmitter_x, @transmitter_y, @position = transmitter_x, transmitter_y, position
 @listener_x, @listener_y, @listener_dir = position.x, position.y, position.dir
-@stream = Bass::BASS_StreamCreate.call(48000, 2, 0x200000|256, -1, nil)
 @url=resid
 @url=EltenLink::ConferenceResources.download_url(resid[1..-1]) if resid[0..0]=="$"
 @source=0
-@source_mixer = Bass::BASS_Mixer_StreamCreate.call(48000, 2, 0x1000|0x200000|256)
+@source_mixer=0
 @hrtf=nil
 @hrtf_effect=nil
 @target_mixer=nil
 @spatialization=spatialization
 @mutex = Mutex.new
 @closing=false
+@stream = Bass::BASS_StreamCreate.call(48000, 2, 0x200000|256, -1, nil)
+return playback_failure("output stream") if @stream==0
+@source_mixer = Bass::BASS_Mixer_StreamCreate.call(48000, 2, 0x1000|0x200000|256)
+return playback_failure("source mixer") if @source_mixer==0
 update_position
 @thread=Thread.new{thread}
 end
+def take_playback_failure
+  return false if @closing || !@playback_failed || @failure_reported
+
+  @failure_reported = true
+end
 def set_mixer(mixer)
 @mutex.synchronize {
-return if @target_mixer==mixer
+return if @target_mixer==mixer || @stream==0 || @source_mixer==0
 result=Bass::BASS_Mixer_StreamAddChannel.call(mixer, @stream, 0)
+playback_failure("output mixer connection") if result==0
 @target_mixer=mixer if result!=0
 result
 }
@@ -1312,18 +1321,31 @@ rescue Exception
 log(2, "Conference: Object HRTF free error: "+$!.to_s+" "+$@.to_s)
 end
 @mutex.synchronize {
-Bass::BASS_StreamFree.call(@stream)
+Bass::BASS_StreamFree.call(@stream) if @stream!=0
 Bass::BASS_StreamFree.call(@source) if @source!=nil && @source!=0
-Bass::BASS_StreamFree.call(@source_mixer)
+Bass::BASS_StreamFree.call(@source_mixer) if @source_mixer!=0
 @stream=@source=nil
 }
 rescue Exception
 log(2, "Conference: Object free error: "+$!.to_s+" "+$@.to_s)
 end
 private
+def playback_failure(stage)
+  return if @closing || @playback_failed
+
+  @playback_failed = true
+  log(2, "Conference: object #{@id} failed at #{stage} (BASS error #{Bass::BASS_ErrorGetCode.call})")
+end
 def thread
 @source = Bass.create_url_stream(@url, 0, 0x200000|4|256, 0, 0)
-Bass::BASS_Mixer_StreamAddChannel.call(@source_mixer, @source, 0)
+return if @closing
+return playback_failure("source stream") if @source==0
+if Bass::BASS_Mixer_StreamAddChannel.call(@source_mixer, @source, 0)==0
+  playback_failure("source mixer connection")
+  Bass::BASS_StreamFree.call(@source)
+  @source=0
+  return
+end
 queue="".b
 fsize=(48*@framesize*2*4).to_i
 buf="\0"*fsize
@@ -2685,6 +2707,10 @@ def whisper=(target)
   play_sound(target.positive? ? "recording_start" : "recording_stop")
   target
 end
+def take_object_playback_failure(id, resid)
+  object = @objects[id]
+  object && object.resid == resid && object.take_playback_failure
+end
 def object_add(resid, name, x, y)
 log(-1, "Conference: adding object #{name} at #{x}, #{y}")
 @voip.object_add(resid, name, x, y)
@@ -2742,6 +2768,23 @@ end
 def chat
 @chat.dup
 end
+def start_group_ringback(call_id)
+  @encoder_mutex.synchronize do
+    return if @closing || !@voip.connected || Conference.channel.call_id != call_id || Configuration.soundthemeactivation == false
+    return if @transmitters.any? { |uid, peer| uid != @voip.uid && !peer.username.casecmp?(@username) }
+
+    calling_play
+    if @callingplayer
+      @group_ringback_deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + ConferenceCalls::Connection::INVITATION_TIMEOUT
+      @group_ringback_id = call_id
+      calling_stop if @closing
+    end
+  end
+end
+def update_group_ringback(call_id)
+  return unless @group_ringback_id
+  calling_stop if call_id != @group_ringback_id || !@voip.connected || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= @group_ringback_deadline
+end
 def calling_play(peer=nil)
 @expected_peer=peer
 calling_stop
@@ -2759,6 +2802,7 @@ log(2, "Conference: calling sound: "+$!.to_s+" "+$@.to_s)
 play_sound("calling") rescue nil
 end
 def calling_stop
+@group_ringback_id=nil
 if @callingplayer!=nil
 @callingplayer.close rescue nil
 @callingplayer=nil

@@ -1,4 +1,4 @@
-﻿# A part of Elten - EltenLink / Elten Network desktop client.
+# A part of Elten - EltenLink / Elten Network desktop client.
 # Copyright (C) 2014-2026 Dawid Pieper
 
 module EltenLink
@@ -44,7 +44,7 @@ module EltenLink
     end
   end
 
-  AppUpdateInfo = Struct.new(:id, :path, :name, :version, :build_id, :current_build_id, :elten_api_version, :author, :size, :url, keyword_init: true)
+  AppUpdateInfo = Struct.new(:id, :path, :name, :version, :build_id, :current_build_id, :elten_api_version, :author, :size, :url, :branch, keyword_init: true)
 
   SystemUpdateInfo = Struct.new(:client, :apps, keyword_init: true) do
     def client_update?
@@ -106,23 +106,47 @@ module EltenLink
         params["current_build_id"] = normalize_build_id(current_build_id) if normalize_build_id(current_build_id) != nil
         session_params = Client.session_auth_params
         params["name"] = session_params["name"] if session_params["name"].to_s != ""
-        params["apps"] = apps.to_a.map do |app|
+        params["app_branches"] = true
+        params["apps"] = apps.to_a.filter_map do |app|
+          selected = app.is_a?(Hash) ? app["branch"] : (app.branch if app.respond_to?(:branch))
+          next if selected == "local"
           build_id = normalize_build_id(app.respond_to?(:build_id) ? app.build_id : app["build_id"])
           {
             "id" => app.respond_to?(:id) ? app.id.to_s : app["id"].to_s,
+            "branch" => selected,
             "build_id" => build_id
           }
         end
         data = client.api_data("POST", "/api/v1/system/updates", params)
-        client_data = data["client"] || {}
-        app_updates = (data["apps"] || data["app_updates"]).to_a.map do |row|
+        updates_from_response(data, params["apps"])
+      rescue EltenLink::Error => e
+        Log.warning("Updates check failed: #{e.code} #{e.message}")
+        SystemUpdateInfo.new(client: ClientUpdateInfo.new(build_id: nil, current_build_id: nil, version_string: "", update: false), apps: [])
+      end
+
+      def updates_from_response(data, apps)
+        client_data = data["client"].is_a?(Hash) ? data["client"] : {}
+        installed = apps.to_h { |app| [app["id"].downcase, app] }
+        data["branch_changes"].to_a.each do |change|
+          id = change["id"].to_s.downcase
+          local = installed[id]
+          installed[id] = local.merge("branch" => nil) if local && local["branch"] == change["from"]
+        end
+        app_updates = (data["apps"] || data["app_updates"]).to_a.filter_map do |row|
+          local = installed[row["id"].to_s.downcase]
+          branch = row["branch"]
+          next unless local && local["branch"] == branch
+          current = normalize_build_id(row["current_build_id"])
+          next if current && normalize_build_id(local["build_id"]) != current
+
           AppUpdateInfo.new(
             id: row["id"].to_s,
             path: row["path"].to_s,
             name: row["name"].to_s,
             version: row["version"].to_s,
             build_id: normalize_build_id(row["build_id"]),
-            current_build_id: normalize_build_id(row["current_build_id"]),
+            current_build_id: current,
+            branch: branch,
             elten_api_version: row["elten_api_version"].to_s,
             author: row["author"].to_s,
             size: row["size"].to_i,
@@ -138,9 +162,6 @@ module EltenLink
           ),
           apps: app_updates
         )
-      rescue EltenLink::Error => e
-        Log.warning("Updates check failed: #{e.code} #{e.message}")
-        SystemUpdateInfo.new(client: ClientUpdateInfo.new(build_id: nil, current_build_id: nil, version_string: "", update: false), apps: [])
       end
 
       def normalize_build_id(value)

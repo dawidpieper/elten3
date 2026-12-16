@@ -52,8 +52,9 @@ module EltenLink
       module_name == nil ? text : "#{text} (#{module_name})"
     end
 
-    def self.network(module_name: nil)
-      new(message_for("network_error", module_name), code: "network_error", module_name: module_name)
+    def self.network(module_name: nil, status: nil)
+      response = { "error" => { "status" => status } } if status
+      new(code: "network_error", module_name: module_name, response: response)
     end
 
     def self.timeout(module_name: nil)

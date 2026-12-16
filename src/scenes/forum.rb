@@ -609,7 +609,11 @@ class Scene_Forum
       elsif group_reports_target?(@preparam)
         return open_group_reports_target(@preparam)
       elsif @preparam.is_a?(Integer)
-return forumsmain(@preparam)
+        if @preparam.positive? && LocalConfig["ForumDefaultToAllThreads", type: :bool] && (@query = @groups.find { |group| group.id == @preparam })
+          usequery
+          return threadsmain(-3)
+        end
+        return forumsmain(@preparam)
       else
       groupsmain(@cat)
       end
@@ -1035,7 +1039,7 @@ result*=-1 if sort.end_with?("_descending")
 return result
     end
 
-  def groupopen(index, type, allThreads=false, announce_header: true)
+  def groupopen(index, type, allThreads=nil, announce_header: true)
     @grpindex[type] = index
     @group=nil
     if type == 9
@@ -1067,6 +1071,7 @@ return result
         return threadsmain(-3)
       end
     else
+      allThreads = LocalConfig["ForumDefaultToAllThreads", type: :bool] if allThreads.nil?
       g = @sgroups[index - @grpheadindex]
       group_table = @grpsel
       group_row = group_table.rows[index]
@@ -1165,8 +1170,14 @@ return result
     if @grpsel.index >= @grpheadindex and @grpsel.index < @grpheadindex + @sgroups.size
       g = @sgroups[@grpsel.index - @grpheadindex]
       copy_forum_url_option(menu, "group", g.id)
-      menu.option(p_("Forum", "Show all threads"), nil, :shift_enter) {
-        groupopen(@grpsel.index, type, true, announce_header: false)
+      label = LocalConfig["ForumDefaultToAllThreads", type: :bool] ? p_("Forum", "Show forums") : p_("Forum", "Show all threads")
+      menu.option(label, nil, :shift_enter) {
+        groupopen(@grpsel.index, type, !LocalConfig["ForumDefaultToAllThreads", type: :bool], announce_header: false)
+      }
+      default_label = LocalConfig["ForumDefaultToAllThreads", type: :bool] ? p_("Forum", "Set forums as the default view") : p_("Forum", "Set all threads as the default view")
+      menu.option(default_label) {
+        LocalConfig["ForumDefaultToAllThreads"] = !LocalConfig["ForumDefaultToAllThreads", type: :bool]
+        alert(_("Saved"))
       }
       featured_threads = featured_threads_for(g, @threads)
       if featured_threads.any?
@@ -2983,7 +2994,7 @@ break
       LocalConfig["ForumColumnThread"] = @thrsel.column if LocalConfig["ForumColumnThread", type: :numeric] != @thrsel.column
       if (key_pressed?(:key_left) and !key_held?(0x10)) or key_pressed?(:key_escape)
         return $scene=@return_scene if @return_scene!=nil
-        return $scene=Scene_Main.new if @pre==nil && forum_target?(@preparam)
+        return $scene=Scene_Main.new if @pre==nil && (forum_target?(@preparam) || @preparam.is_a?(Integer))
         if id == -12 && @cat == 9
           @grpsetindex = @query.id if @query.is_a?(Struct_Forum_Group)
           return groupsmain(9, announce_header: false)
@@ -3049,6 +3060,9 @@ break
   end
 
   def context_threads(menu)
+    if @forum == -3 && @query.is_a?(Struct_Forum_Group)
+      menu.option(p_("Forum", "Show forums")) { forumsmain(@query.id) }
+    end
     group = Struct_Forum_Group.new
     for f in @forums
       group = f.group if f.id == @forum
@@ -3915,6 +3929,13 @@ refresh
 return $scene=(@scene || Scene_Forum.new(@thread, @param, @cat, @query, @threadclass, @tag)) if @form==nil
     loop do
       loop_update
+      if @thread_playback_id && @form.index < @posts.size * POST_FIELDS &&
+          keyboard_binding_pressed?([:space, :shift], first: true) &&
+          current_speechsequence&.id == @thread_playback_id &&
+          speech_output.pause_supported? && (speech_actived || speech_output.paused?)
+        speech_togglepause
+        next
+      end
       @form.update
       if @closed_thread_reply_button != nil && @closed_thread_reply_button.pressed?
         @noteditable = false
@@ -4211,6 +4232,7 @@ loop do
     return if @posts == nil
     signature_mode = effective_forum_signature_mode
     like_count_sound = forum_like_count_sound
+    pause_tip = p_("Forum", "Press Shift+Space to pause or resume thread playback.") if @threadclass.forum.type != 2 && speech_output.pause_supported?
     for i in 0...@posts.size
       post = @posts[i]
       index = i * POST_FIELDS if index == -1 and @param == -3 and @query.is_a?(Struct_Forum_SearchQuery) and post.post.downcase.include?(@query.phrase.downcase) && @query.phrase_in.include?(:content)
@@ -4225,6 +4247,7 @@ loop do
       label+=" (#{p_("Forum", "Banned")})" if post.banned
       label+=" (#{p_("Forum", "Account archived")})" if post.archived
       post_field = EditBox.new(label, type: flags, text: "", quiet: true)
+      post_field.add_tip(pause_tip) if pause_tip
       update_post_field(post_field, post, signature_mode, post_index: i, like_count_sound: like_count_sound)
       post_field.audio_url = post.audio_url if post.respond_to?(:audio_url) && post.audio_url.to_s != ""
       @fields.push(post_field, nil, nil, question_display_button(post))
@@ -4658,7 +4681,7 @@ if post.edited && !post.locked
     end
     if @form.index < @posts.size * POST_FIELDS
       if @type!=2
-      menu.option(p_("Forum", "Listen to the thread")) {
+      menu.option(p_("Forum", "Listen to the thread"), nil, ";") {
         separator = LocalConfig["ForumThreadPostSeparator", @type != 0, type: :bool]
         if @type == 0 && speech_indexes_supported?
           parts = []
@@ -4668,7 +4691,7 @@ if post.edited && !post.locked
             end
             parts << "#{post.author}\r\n#{post.post}\r\n#{post.date}\r\n\r\n"
           end
-          speak(EltenAPI::SpeechSequence.new(parts), limit: 0)
+          @thread_playback_id = speak(EltenAPI::SpeechSequence.new(parts), limit: 0)&.id
         else
           cur = @form.index / POST_FIELDS - 1
           started = false
