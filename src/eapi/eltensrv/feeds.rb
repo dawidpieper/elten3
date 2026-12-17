@@ -78,15 +78,20 @@ module EltenAPI
       update_message_header.call
       recorder=nil
       fields=[edit]
-      if holds_premiumpackage("audiophile")
-        filename=EltenPath.join(Dirs.temp, "feed_#{rand(36**16).to_s(36)}.opus")
-        recorder=OpusRecordButton.new(p_("FeedViewer", "Attach audio"), filename, max_bitrate: 128, bitrate: 64, time_limit: audio_max_duration)
-        fields << recorder
-      end
+      attach_audio=Button.new(p_("FeedViewer", "Attach audio"))
+      fields << attach_audio
       send_button=Button.new(p_("Messages", "Send"))
       cancel_button=Button.new(_("Cancel"))
       fields.push(send_button, cancel_button)
       form=Form.new(fields, index: 0)
+      attach_audio.on(:press) do
+        if requires_premiumpackage("audiophile")
+          filename=EltenPath.join(Dirs.temp, "feed_#{rand(36**16).to_s(36)}.opus")
+          recorder ||= OpusRecordButton.new(p_("FeedViewer", "Attach audio"), filename, max_bitrate: 128, bitrate: 64, time_limit: audio_max_duration)
+          recorder.show
+        end
+        form.focus
+      end
       action=nil
       send_button.on(:press) do
         if edit.text.to_s.strip==""
