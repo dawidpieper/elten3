@@ -737,12 +737,7 @@ if result.conversations.empty? and sp=='new'
     end
     end
 def context_conversations(menu)
-  add_group_call_action(menu, @conversations_user)
   conversation = @sel_conversations.selected_record(@conversations)
-  menu.option(p_("Messages", "Search"), nil, "f") {
-    open_message_search(@sel_conversations, @conversations_user || conversation&.lastuser, conversation&.subject,
-      initial: @conversations_user ? :participant : :all)
-  }
   if conversation
 menu.option(p_("Messages", "Reply in thread"), nil, "o") {
   open_composer(@conversations_user || conversation.lastuser, "RE: " + conversation.subject)
@@ -756,6 +751,11 @@ menu.option(p_("Messages", "Send a new message in this conversation"), nil, "n")
 open_composer(@conversations_user)
 }
 end
+  add_group_call_action(menu, @conversations_user)
+  menu.option(p_("Messages", "Search"), nil, "f") {
+    open_message_search(@sel_conversations, @conversations_user || conversation&.lastuser, conversation&.subject,
+      initial: @conversations_user ? :participant : :all)
+  }
 menu.option(_("Refresh"), nil, "r") {
 load_conversations(@conversations_user, @conversations_sp)
 }
@@ -1122,13 +1122,7 @@ def deleteconversation(c)
 
   def context_messages(menu)
     return if @sel_messages==nil
-    add_group_call_action(menu, @messages_user)
     selected = @sel_messages.selected_record(@messages)
-    unless @search_filters
-      menu.option(p_("Messages", "Search"), nil, "f") {
-        open_message_search(@form_messages, @messages_user, @messages_subject, initial: @messages_subject.nil? ? :participant : :topic)
-      }
-    end
     menu.useroption(selected.sender) if selected && selected.sender_is_user
     unread_index=@messages.find_index{|message| @search_filters ? unread_search_result?(message) : (message.receiver==Session.name && message.mread==0) }
     if unread_index!=nil
@@ -1229,6 +1223,12 @@ menu.option(p_("Messages", "Forward"), nil, "d") {
   forward_message(selected)
 }
 end
+    add_group_call_action(menu, @messages_user)
+    unless @search_filters
+      menu.option(p_("Messages", "Search"), nil, "f") {
+        open_message_search(@form_messages, @messages_user, @messages_subject, initial: @messages_subject.nil? ? :participant : :topic)
+      }
+    end
 menu.option(_("Refresh"), nil, "r") {
 load_messages(@messages_user, @messages_subject, @messages_sp)
 }
