@@ -583,7 +583,7 @@ class Scene_Tasks_Projects
       return_to_tasks
       return
     end
-    build_list(index)
+    build_list(@sel&.index || index, current_project&.id)
     loop do
       loop_update
       @sel.update
@@ -592,19 +592,14 @@ class Scene_Tasks_Projects
         if current_invitation != nil
           manage_invitation(current_invitation)
         else
-          $scene = Scene_Tasks.new(current_project.id, @status)
+          show_tasks(current_project)
         end
       end
       if @reload
         target_id = @target_project_id
         @reload = false
         @target_project_id = nil
-        if load_projects
-          entries = management_entries
-          index = entries.index { |entry| project_for_entry(entry).id == target_id } ||
-            [@sel.index, entries.size - 1].min
-          build_list([index, 0].max)
-        end
+        build_list(@sel.index, target_id) if load_projects
       end
       break if $scene != self
     end
@@ -620,8 +615,12 @@ class Scene_Tasks_Projects
     false
   end
 
-  def build_list(index=0)
+  def build_list(index=0, project_id=nil)
     @entries = management_entries
+    if project_id
+      index = @entries.index { |entry| project_for_entry(entry).id == project_id } || index
+    end
+    index = index.clamp(0, [@entries.size - 1, 0].max)
     labels = @entries.map do |entry|
       project = project_for_entry(entry)
       if entry.is_a?(EltenLink::TaskProjectInvitation)
@@ -641,7 +640,7 @@ class Scene_Tasks_Projects
       menu.option(p_("Tasks", "Accept invitation")) { manage_invitation(invitation, 0) }
       menu.option(p_("Tasks", "Reject invitation")) { manage_invitation(invitation, 1) }
     elsif project != nil
-      menu.option(p_("Tasks", "Show tasks")) { $scene = Scene_Tasks.new(project.id, @status) }
+      menu.option(p_("Tasks", "Show tasks")) { show_tasks(project) }
       menu.option(p_("Tasks", "Notification settings")) { task_reminders(project) }
       if project.owned_by?(Session.name)
         menu.option(_("Edit"), nil, "e") { create_or_edit_project(project) }
@@ -686,6 +685,10 @@ class Scene_Tasks_Projects
 
   def return_to_tasks
     $scene = Scene_Tasks.new(@return_project_id, @status)
+  end
+
+  def show_tasks(project)
+    $scene = Scene_Tasks.new(project.id, @status, return_scene: self)
   end
 
   def create_or_edit_project(project=nil)
@@ -814,10 +817,11 @@ end
 class Scene_Tasks
   include TasksSceneHelpers
 
-  def initialize(project_id=nil, status=:pending, task_id: nil)
+  def initialize(project_id=nil, status=:pending, task_id: nil, return_scene: nil)
     @filter_project_id = project_id == nil ? nil : project_id.to_i
     @status = status.to_sym
     @opening_task_id = task_id
+    @return_scene = return_scene
   end
 
   def main(index=0)
@@ -837,7 +841,7 @@ class Scene_Tasks
       @opening_task_id = nil
     end
     unless load_tasks
-      $scene = Scene_Main.new
+      $scene = @return_scene || Scene_Main.new
       return
     end
     if target
@@ -849,7 +853,7 @@ class Scene_Tasks
     loop do
       loop_update
       @sel.update
-      $scene = Scene_Main.new if key_pressed?(:key_escape)
+      $scene = @return_scene || Scene_Main.new if key_pressed?(:key_escape)
       cycle_project_filter(raw_key_held?(:key_shift) ? -1 : 1) if key_pressed?(:key_tab)
       manage_goals(current_task) if @sel.selected? && current_task != nil
       if @reload
