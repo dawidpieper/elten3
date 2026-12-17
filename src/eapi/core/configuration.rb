@@ -73,35 +73,11 @@ module EltenAPI
   Configuration.roundupforms = load_configuration_boolean("Interface", "RoundUpForms", false)
   Configuration.usepan = load_configuration_boolean("Interface", "UsePan", true)
   Configuration.soundcard = readconfig("SoundCard", "SoundCard", "")
-  if Configuration.soundcard==""
-                Sapi.set_device(-1) if defined?(Sapi)
-                  Bass.setdevice(-1, force: false)
-                else
-    sc=Bass.soundcards
-  for i in 0...sc.size
-    if sc[i].name==Configuration.soundcard
-    Bass.setdevice(i, force: false)
-    end
-  end
-    devices=defined?(Sapi) ? Sapi.devices : []
-    for i in 0...devices.size
-            if Configuration.soundcard==devices[i]
-                Sapi.set_device(i)
-        end
-      end
-      end
-Configuration.microphone = readconfig("SoundCard", "Microphone", "")
-  s=false
-  mc=Bass.microphones
-  for i in 0...mc.size
-    if mc[i].name==Configuration.microphone
-          Bass.setrecorddevice(i, force: false)
-    s=true
-    end
-  end
-  if s==false
-    defl=mc.index(mc.find{|m|m.default?})||-1
-  Bass.setrecorddevice(defl, force: false)
+  Configuration.microphone = readconfig("SoundCard", "Microphone", "")
+  Audio.configure_devices(output: Configuration.soundcard, input: Configuration.microphone)
+  if defined?(Sapi)
+    device = Configuration.soundcard.empty? ? -1 : Sapi.devices.index(Configuration.soundcard)
+    Sapi.set_device(device) if device != nil
   end
     Configuration.controlspresentation = load_configuration_choice("Interface", "ControlsPresentation", [:voice_and_sound, :sound_only, :voice_only], :voice_and_sound)
   Configuration.contextmenubar = load_configuration_boolean("Interface", "ContextMenuBar", true)
@@ -111,6 +87,7 @@ Configuration.bgsounds = load_configuration_boolean("Interface", "BGSounds", tru
 Configuration.linewrapping = load_configuration_boolean("Interface", "LineWrapping", true)
 Configuration.hidewindow = load_configuration_boolean("Interface", "HideWindow", false)
 Configuration.showwindowonincomingcall = load_configuration_boolean("Interface", "ShowWindowOnIncomingCall", false)
+Configuration.incominggroupcalls = load_configuration_choice("Interface", "IncomingGroupCalls", [:notification, :ring], :notification)
 Configuration.synctime = load_configuration_boolean("Advanced", "SyncTime", true)
 Configuration.saytimeperiod = load_configuration_choice("Clock", "SayTimePeriod", [:hourly, :half_hourly, :quarter_hourly], :hourly)
 Configuration.saytimetype = load_configuration_choice("Clock", "SayTimeType", [:none, :voice_and_sound, :voice_only, :sound_only], :voice_and_sound)

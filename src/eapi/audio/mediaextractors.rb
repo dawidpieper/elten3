@@ -58,25 +58,73 @@ module MediaFinders
     end
 
     def possible_media?(text)
-      list.each do |finder_class|
-        return true if finder_class.possible_media?(text)
+      list.any? do |finder|
+        finder.possible_media?(text.dup)
+      rescue StandardError, LoadError => error
+        log(:error, "Cannot check media with #{finder}: #{error.class}")
+        false
       end
-      false
     end
 
     def get_media(text)
-      medias = []
-      list.each do |finder_class|
-        begin
-          medias += finder_class.get_media(text)
-        rescue Exception => error
-          log(:error, "Failed to get media: #{error} #{error.backtrace}")
-        end
+      list.each_with_object([]) do |finder, media|
+        media.concat(finder.get_media(text.dup))
+      rescue StandardError, LoadError => error
+        log(:error, "Cannot get media with #{finder}: #{error.class}")
       end
-      medias
+    end
+
+    def button(text, fallback: 0)
+      return if text.to_s.empty? || !possible_media?(text)
+
+      button = EltenAPI::Controls::Button.new(p_("Blog", "Show attached media"))
+      button.on(:press) do
+        form = yield
+        index = form.fields.index(button)
+        next unless index
+
+        form.fields[index] = media_list(text)
+        if form.index == index
+          form.index = fallback unless form.fields[index]
+          form.focus
+        end
+        loop_update
+      end
+      button
     end
 
     private
+
+    def media_list(text)
+      items = get_media(text).filter_map do |media|
+        title = media.title
+        [title, media] unless title.to_s.empty?
+      rescue StandardError, LoadError => error
+        log(:error, "Cannot get media title from #{media.class}: #{error.class}")
+        nil
+      end
+      return if items.empty?
+
+      titles, media = items.transpose
+      control = EltenAPI::Controls::ListBox.new(titles, header: p_("Blog", "Media"))
+      control.on(:select) do
+        scene = $scene
+        open_media(media[control.index])
+        next unless $scene == scene
+
+        speech_wait
+        loop_update
+        control.focus if $scene == scene
+      end
+      control
+    end
+
+    def open_media(media)
+      media.proceed
+    rescue StandardError, LoadError => error
+      log(:error, "Cannot open media with #{media.class}: #{error.class}")
+      alert(_("Error"))
+    end
 
     def current_owner
       return nil if !defined?(Programs) || !Programs.respond_to?(:current_runtime)

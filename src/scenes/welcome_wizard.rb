@@ -52,7 +52,7 @@ class Scene_WelcomeWizard
       loop_update
       @form.update
       if key_pressed?(:key_escape)
-        cancel_wizard
+        confirm_finish_wizard(escape: true)
       elsif @back_button != nil && @back_button.pressed?
         previous_page
       elsif @next_button != nil && @next_button.pressed?
@@ -1028,14 +1028,17 @@ class Scene_WelcomeWizard
   end
 
   def add_app_page(kind)
-    app = available_app(kind)
+    options = app_branches(kind)
+    app = program_helper.preferred_branch(options)
     installed = @installed_app_ids.include?(APP_IDS[kind].to_s.downcase)
-    return unless @force_all || (app != nil && !installed)
+    return unless @force_all || (!options.empty? && !installed)
 
     copy = app_copy(kind)
     add_page("app_#{kind}".to_sym, copy[:title]) do
       status = if installed
         p_("WelcomeWizard", "This program is already installed. The wizard will not reinstall it.")
+      elsif !app && !options.empty?
+        p_("WelcomeWizard", "You can choose a branch when you install this program.")
       elsif app == nil
         p_("WelcomeWizard", "The server is not currently offering this program for your operating system. Nothing can be selected here; check Program centre again later.")
       else
@@ -1046,7 +1049,7 @@ class Scene_WelcomeWizard
         }
       end
       info = information_field(copy[:title], copy[:text] + "\n\n" + status)
-      if installed || app == nil
+      if installed || options.empty?
         view([info])
       else
         check = CheckBox.new(
@@ -1220,7 +1223,7 @@ class Scene_WelcomeWizard
   end
 
   def load_program_data
-    @remote_apps = wizard_fetch(:programs, []) { EltenLink::Apps.list(elten_link, os: @program_platform_target) }
+    @remote_apps = wizard_fetch(:programs, []) { EltenLink::Apps.list(elten_link, os: @program_platform_target, branches: true) }
     entries = defined?(Programs) ? Programs.local_entries : []
     @installed_app_ids = entries.filter_map do |entry|
       id = entry.respond_to?(:id) ? entry.id.to_s.downcase : ""
@@ -1240,11 +1243,15 @@ class Scene_WelcomeWizard
     default
   end
 
-  def available_app(kind)
+  def program_helper
+    @program_helper ||= Scene_Programs.new
+  end
+
+  def app_branches(kind)
     uuid = APP_IDS[kind].to_s.downcase
-    @remote_apps.find do |app|
+    @remote_apps.select do |app|
       app.respond_to?(:id) && app.id.to_s.downcase == uuid &&
-        app.respond_to?(:elten_api_version) && Programs.api_version_compatible?(app.elten_api_version)
+        program_helper.installable_branch?(app) && program_helper.remote_program_api_compatible?(app)
     end
   end
 
@@ -1379,31 +1386,27 @@ class Scene_WelcomeWizard
     end
   end
 
-  def confirm_finish_wizard
-    return unless capture_current_page
-
-    if @page_index < @pages.size - 1
-      prompt = p_("WelcomeWizard", "You have not completed all sections of the wizard; what would you like to do?")
-      options = [
-        p_("WelcomeWizard", "Exit and save changes made so far"),
-        p_("WelcomeWizard", "Exit without saving changes"),
-        p_("WelcomeWizard", "Complete the wizard")
-      ]
-      choice = selector(options, header: prompt, start_index: 0, cancel_index: :cancel, flags: 1)
-      case choice
-      when 0
-        finish_wizard
-      when 1
-        @state.clear
-        $scene = Scene_Main.new
-      end
-    else
-      finish_wizard
+  def confirm_finish_wizard(escape: false)
+    last_page = @page_index == @pages.size - 1
+    if last_page && !escape
+      finish_wizard if capture_current_page
+      return
     end
-  end
 
-  def cancel_wizard
-    confirm(p_("WelcomeWizard", "Exit the setup wizard? Selections waiting for Finish will be discarded. Changes made in a separate screen opened from the wizard, such as the two-factor authentication setup, are not part of these selections and will not be undone.")) do
+    prompt = if last_page
+      p_("WelcomeWizard", "What would you like to do with the selections made in the wizard?")
+    else
+      p_("WelcomeWizard", "You have not completed all sections of the wizard; what would you like to do?")
+    end
+    options = [
+      p_("WelcomeWizard", "Exit and save changes made so far"),
+      p_("WelcomeWizard", "Exit without saving changes"),
+      p_("WelcomeWizard", "Complete the wizard")
+    ]
+    case selector(options, header: prompt, start_index: 0, cancel_index: :cancel, flags: 1)
+    when 0
+      finish_wizard if capture_current_page
+    when 1
       @state.clear
       $scene = Scene_Main.new
     end
@@ -1580,7 +1583,7 @@ class Scene_WelcomeWizard
       lines += ["", p_("WelcomeWizard", "Elten could not check the following information. The wizard will make no changes based on it:"), ""]
       lines += deferred.map { |line| "• #{line}" }
     end
-    lines.push("", p_("WelcomeWizard", "Use Back to review a page, Finish to apply the selections above, or Escape to leave without applying them."))
+    lines.push("", p_("WelcomeWizard", "Use Back to review a page, Finish to apply the selections above, or Escape to choose whether to apply or discard them before leaving."))
     lines.join("\n")
   end
 
@@ -1854,16 +1857,18 @@ class Scene_WelcomeWizard
     selected = @state[:install_apps].to_h.keys
     return if selected.empty?
 
-    helper = Scene_Programs.new
     selected.each do |kind|
-      app = available_app(kind)
+      options = app_branches(kind)
       label = app_copy(kind)[:name]
-      if app == nil
+      if options.empty?
         @failed.push([p_("WelcomeWizard", "Install %{program}") % { program: label }, p_("WelcomeWizard", "The server no longer offers this program for your operating system")])
         next
       end
+      app = program_helper.preferred_branch(options) || program_helper.choose_branch(options)
+      next unless app
+
       perform(p_("WelcomeWizard", "Install %{program}") % { program: label }) do
-        result = helper.send(:install_remote_program, app, ask: false)
+        result = program_helper.install_remote_program(app, ask: false)
         raise p_("WelcomeWizard", "The program installer did not report success") if result != true
         true
       end

@@ -5,6 +5,11 @@
 # You should have received a copy of the GNU General Public License along with Elten. If not, see <https://www.gnu.org/licenses/>. 
 
 class Scene_Messages
+  MEDIA_FIELD = 3
+  REPLY_FIELD = 4
+  SEND_FIELD = 5
+  COMPOSE_FIELD = 6
+
   module GroupCallList
     attr_reader :group_call
 
@@ -781,14 +786,7 @@ if result.conversations.empty? and sp=='new'
     end
     end
 def context_conversations(menu)
-  participant = @users&.find { |user| user.user == @conversations_user && user.is_user }
-  message_user_option(menu, participant.user) if participant
-  add_group_call_action(menu, @conversations_user)
   conversation = @sel_conversations.selected_record(@conversations)
-  menu.option(p_("Messages", "Search"), nil, "f") {
-    open_message_search(@sel_conversations, @conversations_user || conversation&.lastuser, conversation&.subject,
-      initial: @conversations_user ? :participant : :all)
-  }
   if conversation
 menu.option(p_("Messages", "Reply in thread"), nil, "o") {
   open_composer(@conversations_user || conversation.lastuser, "RE: " + conversation.subject)
@@ -802,6 +800,13 @@ menu.option(p_("Messages", "Send a new message in this conversation"), nil, "n")
 open_composer(@conversations_user)
 }
 end
+  participant = @users&.find { |user| user.user == @conversations_user && user.is_user }
+  message_user_option(menu, participant.user) if participant
+  add_group_call_action(menu, @conversations_user)
+  menu.option(p_("Messages", "Search"), nil, "f") {
+    open_message_search(@sel_conversations, @conversations_user || conversation&.lastuser, conversation&.subject,
+      initial: @conversations_user ? :participant : :all)
+  }
 menu.option(_("Refresh"), nil, "r") {
 load_conversations(@conversations_user, @conversations_sp)
 }
@@ -917,7 +922,7 @@ def deleteconversation(c)
     return true if complete && @search_filters
     if @cat == 2 && @form_messages && user == @messages_user && subject == @messages_subject && sp == @messages_sp
       previous = @messages
-      previous_reply = @form_messages.fields[3]
+      previous_reply = @form_messages.fields[REPLY_FIELD]
     end
     messages_wn = $notification_msg_count || 0
     begin
@@ -999,14 +1004,15 @@ def deleteconversation(c)
         reply = previous_reply || EditBox.new(p_("Messages", "Your reply"), type: EditBox::Flags::MultiLine, quiet: true)
         compose = Button.new(p_("Messages", "Compose"))
       end
-      @form_messages = Form.new([@sel_messages, nil, nil, reply, nil, compose], index: 0, silent: true, quiet: true)
+      @form_messages = Form.new([@sel_messages, nil, nil, nil, reply, nil, compose], index: 0, silent: true, quiet: true)
+      update_message_media(@sel_messages.selected_record(@messages))
       bind_message_draft
       @form_messages.focus(announce_header: announce_header)
     end
     true
   end
   def bind_message_draft
-    field = @form_messages.fields[3]
+    field = @form_messages.fields[REPLY_FIELD]
     return unless field.is_a?(EditBox)
     subjectless = @messages_subject == nil
     key = proc { |data| self.class.draft_key(data["recipient"], subjectless ? nil : data["subject"]) }
@@ -1017,12 +1023,24 @@ def deleteconversation(c)
   end
 
   def message_draft
-    @form_messages.fields[3]&.params&.fetch(:draft, nil)
+    @form_messages.fields[REPLY_FIELD]&.params&.fetch(:draft, nil)
+  end
+
+  def update_message_media(message)
+    form = @form_messages
+    return if form.params[:media_message].equal?(message)
+
+    form.params[:media_message] = message
+    form.fields[MEDIA_FIELD] = message && MediaFinders.button(message.text) { form }
+    if form.index == MEDIA_FIELD
+      form.index = 0 unless form.fields[MEDIA_FIELD]
+      form.focus
+    end
   end
 
   def update_messages
     selected_call_ended = @sel_messages.refresh_group_call
-    if !@search_filters && $notification_msg_count && @form_messages && ![3, 4].include?(@form_messages.index)
+    if !@search_filters && $notification_msg_count && @form_messages && ![REPLY_FIELD, SEND_FIELD].include?(@form_messages.index)
       if $notification_msg_count > @messages_wn
         load_messages(@messages_user, @messages_subject, @messages_sp, @messages_limit, true)
       else
@@ -1050,6 +1068,7 @@ def deleteconversation(c)
       return
     end
     message = @sel_messages.selected_record(@messages)
+    update_message_media(message)
     if message && key_pressed?(:key_enter) && @form_messages.index == 1 && @form_messages.fields[1]
       process_attachment(message.attachments[@form_messages.fields[1].index])
     end
@@ -1122,45 +1141,39 @@ def deleteconversation(c)
       return if $scene != self
       @sel_messages.clear_item_state(@sel_messages.index, unread_message_status) if !@search_filters && message.receiver == Session.name
     end
-    reply_field = @form_messages.fields[3]
+    reply_field = @form_messages.fields[REPLY_FIELD]
     return unless reply_field
 
     has_reply = reply_field.text_len.positive?
-    if has_reply && @form_messages.fields[4].nil?
-      @form_messages.fields[4] = Button.new(p_("Messages", "Send"))
-    elsif !has_reply && @form_messages.fields[4]
-      @form_messages.fields[4] = nil
+    if has_reply && @form_messages.fields[SEND_FIELD].nil?
+      @form_messages.fields[SEND_FIELD] = Button.new(p_("Messages", "Send"))
+    elsif !has_reply && @form_messages.fields[SEND_FIELD]
+      @form_messages.fields[SEND_FIELD] = nil
     end
 
-    if has_reply && ((@form_messages.index == 4 && (key_pressed?(:key_enter) || key_pressed?(:key_space))) ||
-                     (@form_messages.index == 3 && key_pressed?(:key_enter) && key_held?(0x11)))
+    if has_reply && ((@form_messages.index == SEND_FIELD && (key_pressed?(:key_enter) || key_pressed?(:key_space))) ||
+                     (@form_messages.index == REPLY_FIELD && key_pressed?(:key_enter) && key_held?(0x11)))
       text = reply_field.text
       begin
         EltenLink::Messages.send_text(elten_link, to: @messages_user, subject: ("RE: "+(@messages_subject||"")), text: text)
       rescue EltenLink::Error
         alert(p_("Messages", "Failed to send message"))
       else
-        @form_messages.index = 3
-        @form_messages.fields[3].set_text("")
+        @form_messages.index = REPLY_FIELD
+        reply_field.set_text("")
         message_draft.sent
         alert(p_("Messages", "The message has been sent"))
       end
       load_messages(@messages_user, @messages_subject, @messages_sp, @messages_limit, true)
     end
-    if (key_pressed?(:key_enter) || key_pressed?(:key_space)) && @form_messages.index == 5
-      open_composer(@messages_user, "RE: " + (@messages_subject||"").sub("RE: ",""), @form_messages.fields[3])
+    if (key_pressed?(:key_enter) || key_pressed?(:key_space)) && @form_messages.index == COMPOSE_FIELD
+      open_composer(@messages_user, "RE: " + (@messages_subject||"").sub("RE: ",""), reply_field)
     end
   end
 
   def context_messages(menu)
     return if @sel_messages==nil
-    add_group_call_action(menu, @messages_user)
     selected = @sel_messages.selected_record(@messages)
-    unless @search_filters
-      menu.option(p_("Messages", "Search"), nil, "f") {
-        open_message_search(@form_messages, @messages_user, @messages_subject, initial: @messages_subject.nil? ? :participant : :topic)
-      }
-    end
     message_user_option(menu, selected.sender) if selected && selected.sender_is_user
     unread_index=@messages.find_index{|message| @search_filters ? unread_search_result?(message) : (message.receiver==Session.name && message.mread==0) }
     if unread_index!=nil
@@ -1172,7 +1185,7 @@ def deleteconversation(c)
     end
     group_message = selected && (@messages_user.start_with?("[") || selected.receiver.start_with?("["))
     if group_message
-      menu.option(p_("Messages", "Show who has read this message")) { show_read_receipts(selected.id) }
+      menu.option(p_("Messages", "Show who has read this message"), nil, "i") { show_read_receipts(selected.id) }
     end
     if @search_filters && selected
       recipient = selected.receiver == Session.name ? selected.sender : selected.receiver
@@ -1181,7 +1194,7 @@ def deleteconversation(c)
       }
     elsif !@search_filters
       menu.option(p_("Messages", "Reply"), nil, "o") {
-        open_composer(@messages_user,"RE: " + (@messages_subject||"").sub("RE: ",""),@form_messages.fields[3])
+        open_composer(@messages_user,"RE: " + (@messages_subject||"").sub("RE: ",""),@form_messages.fields[REPLY_FIELD])
       }
     end
     if selected
@@ -1261,6 +1274,12 @@ menu.option(p_("Messages", "Forward"), nil, "d") {
   forward_message(selected)
 }
 end
+    add_group_call_action(menu, @messages_user)
+    unless @search_filters
+      menu.option(p_("Messages", "Search"), nil, "f") {
+        open_message_search(@form_messages, @messages_user, @messages_subject, initial: @messages_subject.nil? ? :participant : :topic)
+      }
+    end
 menu.option(_("Refresh"), nil, "r") {
 load_messages(@messages_user, @messages_subject, @messages_sp)
 }
