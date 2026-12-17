@@ -196,9 +196,9 @@ module NotificationGroups
 
     Programs.local_entries.filter_map do |entry|
       build_id = EltenLink::System.normalize_build_id(entry.build_id)
-      next if entry.id.to_s.empty? || build_id == nil
+      next if entry.id.to_s.empty? || build_id == nil || entry.branch == "local"
 
-      { "id" => entry.id.to_s, "build_id" => build_id }
+      { "id" => entry.id.to_s, "build_id" => build_id, "branch" => entry.branch }
     end
   rescue Exception => e
     Log.warning("Installed programs update snapshot failed: #{e.class}: #{e.message}")
@@ -460,7 +460,7 @@ module NotificationGroups
     end
     return nil if app_updates.empty?
 
-    key = "virtual:update:programs:#{app_updates.map { |app| "#{app.id}:#{app.build_id.to_s}" }.sort.join("|")}"
+    key = "virtual:update:programs:#{app_updates.map { |app| [app.id, app.branch, app.build_id].compact.join(":") }.sort.join("|")}"
     names = app_updates.map { |app| app.name.to_s }.reject(&:empty?)
     payload = {
       "count" => app_updates.size,
@@ -471,6 +471,7 @@ module NotificationGroups
           "name" => app.name.to_s,
           "version" => app.version.to_s,
           "build_id" => app.build_id,
+          "branch" => app.branch,
           "current_build_id" => app.current_build_id
         }
       end

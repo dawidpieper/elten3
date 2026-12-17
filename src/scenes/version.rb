@@ -13,7 +13,7 @@ class Scene_Version
 txt+="Copyright (C) 2014-2026 Dawid Pieper\r\nElten is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, version 3. \r\nElten is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details."
     txt+="\r\n\r\n"
     txt+=RUBY_DESCRIPTION+"\r\n"
-    txt+="BASS Audio Library "+Bass.version.to_s+" (Copyright (c) 1999-2020 Un4seen Developments Ltd. All rights reserved.)\r\n"
+    txt+=Audio.credits+"\r\n"
     txt+=Opus.version+"\r\n"
     input_text("ELTEN",flags: EditBox::Flags::ReadOnly|EditBox::Flags::MultiLine,text: txt)
     $scene=Scene_Main.new

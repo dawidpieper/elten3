@@ -182,9 +182,7 @@ def self.setup_core_runtime(load_core=true)
   rescue LoadError, Fiddle::DLError
     Object.const_set(:XZ_AVAILABLE, false) unless defined?(::XZ_AVAILABLE)
   end
-  setup_legacy_symbols
   setup_kernel_helpers
-  setup_ogg_symbols
   require_relative "audio/opus" unless defined?(::Opus)
   require_relative "audio/speexdsp" unless defined?(::SpeexDSP)
   require_relative "audio/steamaudio" unless defined?(::SteamAudio)
@@ -192,10 +190,6 @@ def self.setup_core_runtime(load_core=true)
   require_relative "conferencecore" if load_core && !const_defined?(:Core, false)
   @@core_loaded=true
 end
-
-  def self.setup_legacy_symbols
-    require_relative "conferencenative"
-  end
 
   def self.setup_kernel_helpers
     return if Kernel.method_defined?(:log)
@@ -209,24 +203,6 @@ end
       rescue Exception
       end
       private :log
-    end
-  end
-
-  def self.setup_ogg_symbols
-    return if $ogg_stream_init != nil
-    begin
-      ogg=EltenRuntimePaths.dlopen("ogg")
-      $ogg_stream_init=Fiddle::Function.new(ogg["ogg_stream_init"], [Fiddle::TYPE_VOIDP, Fiddle::TYPE_INT], Fiddle::TYPE_INT)
-      $ogg_stream_packetin=Fiddle::Function.new(ogg["ogg_stream_packetin"], [Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP], Fiddle::TYPE_INT)
-      $ogg_stream_pageout=Fiddle::Function.new(ogg["ogg_stream_pageout"], [Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP], Fiddle::TYPE_INT)
-      $ogg_stream_flush=Fiddle::Function.new(ogg["ogg_stream_flush"], [Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP], Fiddle::TYPE_INT)
-      $ogg_stream_clear=Fiddle::Function.new(ogg["ogg_stream_clear"], [Fiddle::TYPE_VOIDP], Fiddle::TYPE_INT)
-    rescue Exception
-      $ogg_stream_init=EltenRubyFunction.new { |_stream, _serial| 0 }
-      $ogg_stream_packetin=EltenRubyFunction.new { |_stream, _packet| 0 }
-      $ogg_stream_pageout=EltenRubyFunction.new { |_stream, _page| 0 }
-      $ogg_stream_flush=EltenRubyFunction.new { |_stream, _page| 0 }
-      $ogg_stream_clear=EltenRubyFunction.new { |_stream| 0 }
     end
   end
 
@@ -288,7 +264,12 @@ def self.tick
     close
     return
   end
+  @@core.update_group_ringback(@@channel.call_id)
   signature=configuration_signature
+  failed = @@channel.objects.to_a.select { |object| @@core.take_object_playback_failure(object.id, object.resid) }
+  unless failed.empty?
+    notify(p_("Conference", "Could not play conference object audio for %{objects}.") % { objects: failed.map(&:name).join(", ") })
+  end
   if @@configuration_signature==nil
     @@configuration_signature=signature
     sync_core_settings
@@ -480,15 +461,8 @@ def self.source_for(stream, source, may_stream=false)
 end
 
 def self.add_card_to_core(card, listen=false)
-  cardid=-1
-  Bass.microphones.each_with_index {|mic, i|
-    next if i==0
-    if mic.name==card || mic==card
-      cardid=i
-      break
-    end
-  }
-  @@core.addg_card(cardid, listen==true) if cardid>-1 && @@core!=nil
+  mic = Audio.input_devices.find { |device| !device.default_alias? && (device.name == card || device == card) }
+  @@core.addg_card(mic.id, listen == true) if mic && @@core
 end
 def self.open(ignorePTT=false, nick=nil)
   @@opened=false

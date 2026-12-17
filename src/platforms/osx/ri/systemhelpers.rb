@@ -512,10 +512,6 @@ module EltenSystemHelpers
       ["", ""]
     end
 
-    def bass_abi(_architecture)
-      Fiddle::Function::DEFAULT
-    end
-
     def os_version
       plist = "/System/Library/CoreServices/SystemVersion.plist"
       return "" unless File.file?(plist)
@@ -611,7 +607,6 @@ module EltenSystemHelpers
       stem = File.basename(name.to_s.tr("\\", "/")).sub(/\.(dll|dylib|so)\z/i, "").downcase
       stem = stem[3..-1] if stem.start_with?("lib")
       dependencies = []
-      dependencies << "bass" if stem.start_with?("bass") && stem != "bass"
       dependencies << "ogg" if ["vorbis", "vorbisenc", "vorbisfile"].include?(stem)
       dependencies << "ogg" if stem == "opus"
       dependencies

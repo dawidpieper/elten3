@@ -27,7 +27,7 @@ def player(file, label: "", wait: false, control: true, try_download: false, is_
       alert(p_("EAPI_Common", "Please wait, the soundfont is being downloaded. It may take a while."))
     return unless download_soundfont(soundfont)
     alert(p_("EAPI_Common", "SoundFont downloaded successfully."))
-    Bass::BASS_SetConfigPtr.call(0x10403,soundfont)
+    Audio.soundfont = soundfont
   else
     return
     end

@@ -6,48 +6,6 @@
 
 require "weakref"
 
-class OutputAudioDevice
-  attr_reader :id, :name, :driver
-
-  def initialize(id:, name:, driver:, flags:)
-    @id = Integer(id)
-    @name = name.to_s.dup.freeze
-    @driver = driver.to_s.dup.freeze
-    @flags = Integer(flags)
-    freeze
-  end
-
-  def enabled?
-    (@flags & 1) != 0
-  end
-
-  def disabled?
-    !enabled?
-  end
-
-  def default?
-    (@flags & 2) != 0
-  end
-
-  def initialized?
-    (@flags & 4) != 0
-  end
-
-  def to_s
-    @name
-  end
-
-  def ==(other)
-    other.is_a?(OutputAudioDevice) && @id == other.id && @driver == other.driver
-  end
-
-  alias eql? ==
-
-  def hash
-    [@id, @driver].hash
-  end
-end
-
 class SoundStatus
   attr_reader :name, :bass_code
 
@@ -158,7 +116,7 @@ class AudioInfo
       m = ""
       i = 0
       loop do
-        byte = EltenBassStructs.pointer_bytes(t + i, 1).getbyte(0)
+        byte = EltenNativeStructs.pointer_bytes(t + i, 1).getbyte(0)
         if byte != 0
           m += "\0"
           m.setbyte(m.bytesize - 1, byte)
@@ -183,13 +141,13 @@ class AudioInfo
     t = Bass::BASS_ChannelGetTags.call(@channel, 1)
     if t != 0
       q = t
-      header = EltenBassStructs.pointer_bytes(q, 10)
+      header = EltenNativeStructs.pointer_bytes(q, 10)
       return nil if header.getbyte(3) < 3 || header.getbyte(3) > 4
       extheader = (header.getbyte(5) & 64) > 0
       size = header.getbyte(9) + header.getbyte(8) * 128 + header.getbyte(7) * 16384 + header.getbyte(6) * 2097152
       q += 10
       if extheader
-        ehsize = EltenBassStructs.pointer_bytes(q, 4)
+        ehsize = EltenNativeStructs.pointer_bytes(q, 4)
         q += 4 + ehsize.getbyte(3) + ehsize.getbyte(2) * 256 + ehsize.getbyte(1) * 65536 + ehsize.getbyte(0) * 16777216
       end
       tags = id3_getframes(q, size, header.getbyte(3))
@@ -201,7 +159,7 @@ class AudioInfo
     r = []
     final = q + size
     while q < final
-      header = EltenBassStructs.pointer_bytes(q, 10)
+      header = EltenNativeStructs.pointer_bytes(q, 10)
       q += 10
       if header.getbyte(0) == 0
         q += 1
@@ -216,7 +174,7 @@ class AudioInfo
       f.grouped = (header.getbyte(9) & 32) > 0
       left = f.size
       if f.grouped
-        t = EltenBassStructs.pointer_bytes(q, 1)
+        t = EltenNativeStructs.pointer_bytes(q, 1)
         q += 1
         f.group = t.getbyte(0)
         left -= 1
@@ -224,12 +182,12 @@ class AudioInfo
       if !f.compressed && !f.encrypted
         if f.id == "CHAP"
           loop do
-            t = EltenBassStructs.pointer_bytes(q, 1)
+            t = EltenNativeStructs.pointer_bytes(q, 1)
             q += 1
             left -= 1
             break if t.getbyte(0) == 0
           end
-          timings = EltenBassStructs.pointer_bytes(q, 16)
+          timings = EltenNativeStructs.pointer_bytes(q, 16)
           q += 16
           left -= 16
           if timings.getbyte(0) != 0xff || timings.getbyte(1) != 0xff || timings.getbyte(2) != 0xff || timings.getbyte(3) != 0xff
@@ -239,14 +197,14 @@ class AudioInfo
           end
           id3_getframes(q, left, version).each { |m| f.subframes.push(m) }
         elsif f.id[0..0] == "T" && f.id[1..1] != "X"
-          t = EltenBassStructs.pointer_bytes(q, 1)
+          t = EltenNativeStructs.pointer_bytes(q, 1)
           q += 1
           left -= 1
           encoding = :ASCII
           if t.getbyte(0) == 0
             encoding = :ISO_8859_1
           elsif t.getbyte(0) == 1
-            u = EltenBassStructs.pointer_bytes(q, 2)
+            u = EltenNativeStructs.pointer_bytes(q, 2)
             q += 2
             left -= 2
             encoding = u.getbyte(1) == 0xff ? :UnicodeFFE : :UTF16
@@ -255,7 +213,7 @@ class AudioInfo
           elsif t.getbyte(0) == 3
             encoding = :UTF8
           end
-          content = EltenBassStructs.pointer_bytes(q, left)
+          content = EltenNativeStructs.pointer_bytes(q, left)
           case encoding
           when :UTF8
             content = content.deutf8
@@ -524,7 +482,7 @@ class TempoSoundAttribute < SoundAttribute
 
   def self.build_audio_source(source, value:, envelope: nil)
     raise UnsupportedOperation, "Tempo envelopes are not supported by the offline renderer" if envelope != nil
-    Audio::BassTempoSource.new(source, :attribute => ID, :value => value)
+    Audio::TempoSource.new(source, :attribute => ID, :value => value)
   end
 
   def prepare
@@ -539,7 +497,7 @@ class PitchSoundAttribute < SoundAttribute
 
   def self.build_audio_source(source, value:, envelope: nil)
     raise UnsupportedOperation, "Pitch envelopes are not supported by the offline renderer" if envelope != nil
-    Audio::BassTempoSource.new(source, :attribute => ID, :value => value)
+    Audio::TempoSource.new(source, :attribute => ID, :value => value)
   end
 end
 
@@ -550,7 +508,7 @@ class TempoFrequencySoundAttribute < SoundAttribute
 
   def self.build_audio_source(source, value:, envelope: nil)
     raise UnsupportedOperation, "Tempo frequency envelopes are not supported by the offline renderer" if envelope != nil
-    Audio::BassTempoSource.new(source, :attribute => ID, :value => value)
+    Audio::TempoSource.new(source, :attribute => ID, :value => value)
   end
 end
 
@@ -686,10 +644,6 @@ end
 class Sound
   attr_reader :output_device, :file, :channel, :source_channel, :sample_handle, :kind, :basefrequency, :effects, :effect_buffer, :effect_buffer_seconds, :spatial_effect
 
-  SAMPLE_FLOAT = 0x100
-  BASS_STREAM_DECODE = 0x200000
-  BASS_UNICODE = 0x80000000
-  BASS_SAMPLE_LOOP = 4
   BASS_DATA_AVAILABLE = 0
   BASS_CONFIG_UPDATE_PERIOD = 1
   BASS_ACTIVE_STOPPED = 0
@@ -727,10 +681,7 @@ class Sound
   @@finalizers = {}
 
   def self.output_devices
-    Bass.soundcards.filter_map do |device|
-      next if device.id == nil || device.id <= 0
-      OutputAudioDevice.new(id: device.id, name: device.name, driver: device.driver, flags: device.flags)
-    end
+    Audio.output_devices
   end
 
   def self.open_pcm(frequency:, channels:, type:, buffer:, output_device: nil)
@@ -771,12 +722,10 @@ class Sound
     @closed = false
     @sample_handle = 0
     @source_channel = 0
-    @source_mixer = 0
+    @processing_reader = nil
     @channel = 0
     @playback_channel = 0
-    @processing_channel = 0
     @processing_frequency = nil
-    @processing_channels = 0
     @kind = :none
     @effects = []
     @recordings = []
@@ -805,8 +754,8 @@ class Sound
 
   def finish_initialization
     @basefrequency = frequency
-    Bass::BASS_ChannelFlags.call(@channel, BASS_STREAM_DECODE, BASS_STREAM_DECODE) if @channel.to_i != 0
-    Bass::BASS_ChannelFlags.call(@channel, BASS_SAMPLE_LOOP, BASS_SAMPLE_LOOP) if @looper && @channel.to_i != 0
+    Bass::BASS_ChannelFlags.call(@channel, Bass::BASS_STREAM_DECODE, Bass::BASS_STREAM_DECODE) if @channel.to_i != 0
+    Bass::BASS_ChannelFlags.call(@channel, Bass::BASS_SAMPLE_LOOP, Bass::BASS_SAMPLE_LOOP) if @looper && @channel.to_i != 0
     @finalizer_id = object_id
     update_finalizer
     ObjectSpace.define_finalizer(self, self.class.finalizer(@finalizer_id))
@@ -820,27 +769,21 @@ class Sound
       begin
         entry = @@finalizers.delete(id)
         next if entry == nil
-        sample_handle, source_channel, channel, playback_channel, source_mixer, kind, slide_event_id = entry
-        if kind == nil
-          kind = source_mixer
-          source_mixer = 0
-        end
-        if kind == :sample
-          Bass::BASS_SampleFree.call(sample_handle) if sample_handle.to_i != 0
-        else
-          free_stream_handle(source_mixer) if source_mixer.to_i != 0
-          free_stream_handle(channel) if channel.to_i != 0 && channel != source_mixer
-          free_stream_handle(source_channel) if source_channel.to_i != 0 && source_channel != channel && source_channel != source_mixer
-          free_stream_handle(playback_channel) if playback_channel.to_i != 0
-        end
+        slide_event_id, *handles = entry
+        release_handles(*handles)
         unregister_slide_event_sound(slide_event_id)
       rescue Exception
       end
     end
   end
 
-  def self.free_stream_handle(handle)
-    Bass.free_stream(handle)
+  def self.release_handles(kind, sample, channel, source, playback, reader)
+    if kind == :sample
+      Bass::BASS_SampleFree.call(sample) if sample.to_i != 0
+    else
+      reader&.close
+      [channel, source, playback].uniq.each { |handle| Bass.free_stream(handle) if handle.to_i != 0 }
+    end
   end
 
   def self.register_slide_event_sound(sound)
@@ -938,31 +881,23 @@ class Sound
 
   def open_effect_source_on_device(position)
     close_native_handles
-    flags = SAMPLE_FLOAT | BASS_STREAM_DECODE
-    if @file == nil && @stream_data != nil
-      @source_channel = Bass.create_file_stream_from_memory(@stream_data, flags)
-    elsif @file != nil && @file.to_s[0, 4] == "http"
-      @source_channel = Bass.create_url_stream(@file, 0, flags, 0, 0)
-    else
-      @source_channel = Bass.create_file_stream_from_path(@file, 0, flags)
-    end
-    @channel = @source_channel
     @kind = :stream
-    if @source_channel.to_i == 0
-      Log.error("Cannot open audio effect source: #{@file}")
-      update_finalizer
-      return
-    end
-    Bass::BASS_ChannelFlags.call(@source_channel, BASS_SAMPLE_LOOP, BASS_SAMPLE_LOOP) if @looper
+    decoder = Audio::Decoder.new(file: @file, data: @file ? nil : @stream_data, loop: @looper)
+    @channel = @source_channel = decoder.handle
     self.position = position if position > 0
     @basefrequency = frequency
     @processing_frequency = pipeline_output_frequency
-    @processing_channels = [[channels.to_i, 1].max, 2].min
-    @processing_channel = build_effect_source_channel(@processing_frequency, @processing_channels)
-    @playback_channels = pipeline_output_channels(@processing_frequency, @processing_channels)
-    @playback_channel = Bass::BASS_StreamCreate.call(@processing_frequency, @playback_channels, SAMPLE_FLOAT, -1, nil)
+    format = decoder.format.with(sample_rate: @processing_frequency, channels: decoder.format.channels.clamp(1, 2))
+    @processing_reader = decoder.open_reader(format: format)
+    @playback_channels = pipeline_output_channels(@processing_frequency, format.channels)
+    @playback_channel = Bass::BASS_StreamCreate.call(@processing_frequency, @playback_channels,
+      Bass::BASS_SAMPLE_FLOAT, Bass::STREAMPROC_PUSH, nil)
     reset_effect_playback_state(@processing_frequency, @playback_channels)
     update_finalizer
+  rescue Audio::Error => error
+    close_native_handles
+    update_finalizer
+    Log.error("Cannot open audio effect source #{@file}: #{error.message}")
   end
 
   private :open_effect_source_on_device
@@ -1296,14 +1231,6 @@ class Sound
     @sound_attributes.each_value { |attribute| attribute.__send__(:detach, self) }
     @sound_attributes.clear
     close_native_handles
-    @sample_handle = 0
-    @source_channel = 0
-    @source_mixer = 0
-    @channel = 0
-    @playback_channel = 0
-    @processing_channel = 0
-    @processing_frequency = nil
-    @processing_channels = 0
     @spatial_effect = nil
     @spatial_automation_mutex.synchronize { @spatial_automation = nil }
     reset_effect_playback_state
@@ -1446,7 +1373,7 @@ class Sound
     cancel_all_tracked_slides
     unbind_native_effects
     @channel = Bass::BASS_SampleGetChannel.call(@sample_handle, 0)
-    Bass::BASS_ChannelFlags.call(@channel, BASS_SAMPLE_LOOP, BASS_SAMPLE_LOOP) if @looper
+    Bass::BASS_ChannelFlags.call(@channel, Bass::BASS_SAMPLE_LOOP, Bass::BASS_SAMPLE_LOOP) if @looper
     bind_native_effects
     update_finalizer
     @channel
@@ -1476,14 +1403,14 @@ class Sound
   def bitrate
     return @pcm_sample_bytes * 8 if @kind == :pcm
     flags = info_values[2].to_i
-    return 32 if (flags & SAMPLE_FLOAT) != 0
+    return 32 if (flags & Bass::BASS_SAMPLE_FLOAT) != 0
     bits = info_values[5].to_i
     bits > 0 ? bits : 16
   end
 
   def type
     return @pcm_type if @kind == :pcm
-    return :float if bitrate == 32 && (info_values[2].to_i & SAMPLE_FLOAT) != 0
+    return :float if bitrate == 32 && (info_values[2].to_i & Bass::BASS_SAMPLE_FLOAT) != 0
     "s#{bitrate}le".to_sym
   end
 
@@ -1506,7 +1433,7 @@ class Sound
   end
 
   def change_stream_output_device(target)
-    handles = [@source_channel, @source_mixer, @channel, @playback_channel].select { |handle| handle.to_i != 0 }.uniq
+    handles = [@source_channel, @processing_reader&.handle, @channel, @playback_channel].select { |handle| handle.to_i != 0 }.uniq
     previous = handles.map do |handle|
       device = Bass::BASS_ChannelGetDevice.call(handle)
       raise RuntimeError, "Cannot query sound output device: #{Bass.error_name}" if device == -1
@@ -1573,7 +1500,7 @@ class Sound
     @channel = Bass::BASS_SampleGetChannel.call(@sample_handle, 0)
     raise RuntimeError, "Cannot recreate sample channel: #{Bass.error_name}" if @channel.to_i == 0
     @info_values = nil
-    Bass::BASS_ChannelFlags.call(@channel, state[:flags] & BASS_SAMPLE_LOOP, BASS_SAMPLE_LOOP)
+    Bass::BASS_ChannelFlags.call(@channel, state[:flags] & Bass::BASS_SAMPLE_LOOP, Bass::BASS_SAMPLE_LOOP)
     state[:attributes].each do |id, value|
       if Bass::BASS_ChannelSetAttribute.call(@channel, id, value) == 0
         raise RuntimeError, "Cannot restore sample attribute #{id}: #{Bass.error_name}"
@@ -1637,7 +1564,7 @@ class Sound
   end
 
   def update_finalizer
-    @@finalizers[@finalizer_id] = [@sample_handle, @source_channel, @channel, @playback_channel, @source_mixer, @kind, @slide_event_id]
+    @@finalizers[@finalizer_id] = [@slide_event_id, @kind, @sample_handle, @channel, @source_channel, @playback_channel, @processing_reader]
   end
 
   def playback_attribute_channel
@@ -1657,9 +1584,7 @@ class Sound
 
   def info_values
     return @info_values if @info_values != nil && @info_values_channel == @channel
-    buffer = EltenBassStructs.bass_channel_info_buffer
-    Bass::BASS_ChannelGetInfo.call(@channel, buffer) if @channel.to_i != 0
-    @info_values = EltenBassStructs.bass_channel_info_values(buffer)
+    @info_values = Bass.channel_info(@channel) || Array.new(8, 0)
     @info_values_channel = @channel
     @info_values
   end
@@ -1827,22 +1752,9 @@ class Sound
     stop_recordings
     cancel_all_tracked_slides
     unbind_native_effects
-    if @kind == :sample
-      Bass::BASS_SampleFree.call(@sample_handle) if @sample_handle.to_i != 0
-    else
-      self.class.free_stream_handle(@source_mixer) if @source_mixer.to_i != 0
-      self.class.free_stream_handle(@channel) if @channel.to_i != 0 && @channel != @source_mixer
-      self.class.free_stream_handle(@source_channel) if @source_channel.to_i != 0 && @source_channel != @channel && @source_channel != @source_mixer
-    end
-    self.class.free_stream_handle(@playback_channel) if @playback_channel.to_i != 0
-    @sample_handle = 0
-    @source_channel = 0
-    @source_mixer = 0
-    @channel = 0
-    @playback_channel = 0
-    @processing_channel = 0
-    @processing_frequency = nil
-    @processing_channels = 0
+    self.class.release_handles(@kind, @sample_handle, @channel, @source_channel, @playback_channel, @processing_reader)
+    @sample_handle = @source_channel = @channel = @playback_channel = 0
+    @processing_reader = @processing_frequency = nil
     @tempo_prepared_channel = nil
     @info_values = nil
     reset_effect_playback_state
@@ -1903,40 +1815,6 @@ class Sound
     [[ch.to_i, 1].max, 2].min
   end
 
-  def build_effect_source_channel(target_frequency, target_channels)
-    source_frequency = frequency
-    source_frequency = 1 if source_frequency <= 0
-    source_channels = channels
-    source_channels = 1 if source_channels <= 0
-    target_frequency = target_frequency.to_i
-    target_frequency = source_frequency if target_frequency <= 0
-    target_channels = [[target_channels.to_i, 1].max, 2].min
-    source_limited_channels = [[source_channels.to_i, 1].max, 2].min
-    if source_frequency == target_frequency && source_channels == target_channels && source_channels == source_limited_channels
-      @processing_frequency = source_frequency
-      @processing_channels = source_channels
-      return @source_channel
-    end
-    @source_mixer = Bass::BASS_Mixer_StreamCreate.call(target_frequency, target_channels, BASS_STREAM_DECODE | SAMPLE_FLOAT | 0x10000)
-    if @source_mixer.to_i == 0
-      Log.error("Sound effect mixer create failed: BASS error #{Bass::BASS_ErrorGetCode.call}")
-      @processing_frequency = source_frequency
-      @processing_channels = source_limited_channels
-      return @source_channel
-    end
-    if Bass::BASS_Mixer_StreamAddChannel.call(@source_mixer, @source_channel, 0x10000 | 0x4000 | 0x800000) == 0
-      Log.error("Sound effect mixer add failed: BASS error #{Bass::BASS_ErrorGetCode.call}")
-      Bass::BASS_StreamFree.call(@source_mixer)
-      @source_mixer = 0
-      @processing_frequency = source_frequency
-      @processing_channels = source_limited_channels
-      return @source_channel
-    end
-    @processing_frequency = target_frequency
-    @processing_channels = target_channels
-    @source_mixer
-  end
-
   def ensure_processing_thread
     return if @processing_thread != nil && @processing_thread.alive?
     @processing_thread = Thread.new { processing_loop }
@@ -1944,12 +1822,10 @@ class Sound
   end
 
   def processing_loop
-    read_channel = @processing_channel.to_i != 0 ? @processing_channel : @source_channel
-    source_channels = @processing_channels.to_i
-    source_channels = 1 if source_channels <= 0
-    freq = @processing_frequency.to_i
-    freq = frequency if freq <= 0
-    freq = 1 if freq <= 0
+    reader = @processing_reader
+    return unless reader
+    source_channels = reader.format.channels
+    freq = reader.format.sample_rate
     frame_samples = [(freq * FRAME_MILLISECONDS / 1000.0).to_i, 1].max
     frame_bytes = frame_samples * source_channels * FLOAT_SAMPLE_BYTES
     output_channels = @playback_channels.to_i
@@ -1967,9 +1843,9 @@ class Sound
         sleep(@effect_buffer == :low_latency ? LOW_LATENCY_EFFECT_QUEUE_POLL_SECONDS : EFFECT_QUEUE_POLL_SECONDS)
         next
       end
-      read = Bass::BASS_ChannelGetData.call(read_channel, buffer, frame_bytes)
-      if read.to_i <= 0
-        if Bass::BASS_ChannelIsActive.call(read_channel).to_i != BASS_ACTIVE_STOPPED
+      frames = reader.read_pcm_into(buffer, frames: frame_samples)
+      if frames.to_i <= 0
+        if reader.status != :eof
           sleep(FRAME_MILLISECONDS / 1000.0)
           next
         end
@@ -1992,13 +1868,12 @@ class Sound
           # BASS replay workaround: rewinding the decoder leaves the separate
           # push output ended. Stop it before feeding the first new frame so
           # BASS_StreamPutData can accept samples again.
-          # Remove when Lindar replaces this playback path.
           Bass::BASS_ChannelStop.call(@playback_channel)
           @processing_output_started = false
           reset_effect_playback_state(freq, output_channels)
         end
-        audio = buffer.byteslice(0, read).to_s.b
-        frame_duration = read.to_f / ([freq, 1].max * [source_channels, 1].max * FLOAT_SAMPLE_BYTES)
+        audio = buffer.byteslice(0, reader.format.bytes_for_frames(frames))
+        frame_duration = reader.format.seconds_for_frames(frames)
         apply_spatial_automation(effect_output_written_seconds, frame_duration)
         channels_now = source_channels
         @effects_mutex.synchronize do
@@ -2342,14 +2217,8 @@ class SoundRecordingSource < Audio::Source
   def initialize(sound, channel)
     @sound = sound
     @mutex = Mutex.new
-    @channel = Bass::BASS_Split_StreamCreate.call(channel,
-      Bass::BASS_STREAM_DECODE | Bass::BASS_SPLIT_DSP, nil)
-    raise Audio::EncodingError, "Cannot capture sound: #{Bass.error_name}" if @channel == 0
-    info = EltenBassStructs.bass_channel_info_buffer
-    raise Audio::EncodingError, "Cannot inspect sound: #{Bass.error_name}" if Bass::BASS_ChannelGetInfo.call(@channel, info) == 0
-    frequency, channels, flags = EltenBassStructs.bass_channel_info_values(info)
-    type = (flags & Bass::BASS_SAMPLE_FLOAT) != 0 ? :float32le : ((flags & Bass::BASS_SAMPLE_8BITS) != 0 ? :u8 : :s16le)
-    @format = Audio::Format.new(:sample_rate => frequency, :channels => channels, :sample_type => type)
+    @tap = Audio::Node.new(channel).tap
+    @format = @tap.format
     @started = !@sound.status.stopped?
   rescue Exception
     close
@@ -2361,15 +2230,13 @@ class SoundRecordingSource < Audio::Source
     buffer = "\0".b * @format.bytes_for_frames(chunk_frames)
     loop do
       data, finished = @mutex.synchronize do
-        available = available_bytes
-        available = [available, @remaining].min if @remaining != nil
-        size = [available, buffer.bytesize].min
-        if size > 0
-          read = Bass::BASS_ChannelGetData.call(@channel, buffer, size)
-          raise Audio::EncodingError, "Cannot read sound: #{Bass.error_name}" if read < 0
-          @remaining -= read if @remaining != nil
+        available = @tap.closed? ? 0 : @tap.available_frames
+        available = [available, @remaining].min if @remaining
+        if available > 0
+          read = @tap.read_pcm_into(buffer, frames: [available, chunk_frames].min).to_i
+          @remaining -= read if @remaining
           @started = true if read > 0
-          [buffer.byteslice(0, read), false]
+          [buffer.byteslice(0, @format.bytes_for_frames(read)), false]
         else
           @started ||= !@sound.status.stopped?
           [nil, @remaining == 0 || (@started && @sound.status.stopped?)]
@@ -2386,23 +2253,13 @@ class SoundRecordingSource < Audio::Source
   end
 
   def stop
-    @mutex.synchronize { @remaining ||= @channel.to_i == 0 ? 0 : available_bytes }
+    @mutex.synchronize { @remaining ||= @tap.available_frames }
   end
 
   def close
     @mutex.synchronize do
-      Bass.free_stream(@channel) if @channel.to_i != 0
-      @channel = 0
+      @tap&.close
       @remaining = 0
     end
-  end
-
-  private
-
-  def available_bytes
-    return 0 if @channel.to_i == 0
-    bytes = Bass::BASS_Split_StreamGetAvailable.call(@channel)
-    raise Audio::EncodingError, "Cannot read recording buffer: #{Bass.error_name}" if bytes == 0xffffffff
-    bytes
   end
 end

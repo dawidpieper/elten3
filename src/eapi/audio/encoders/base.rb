@@ -95,7 +95,8 @@ class AudioEncoder
   end
 
   def source_channels(channel)
-    EltenRecorderRuntime.source_channels(channel)
+    channels = channel.format.channels
+    normalize_source? ? [channels, 2].min : channels
   end
 
   def recording_buffer_bytes

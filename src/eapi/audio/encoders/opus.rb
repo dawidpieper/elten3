@@ -5,18 +5,21 @@
 # You should have received a copy of the GNU General Public License along with Elten. If not, see <https://www.gnu.org/licenses/>.
 
 class OpusOggWriter
+  attr_reader :granulepos
+
   def initialize(output, channels, preskip, tags = nil)
-    @output = output
     @channels = channels.to_i
-    @ogg = OggNative.stream_state_buffer
+    @ogg = OggStreamWriter.new(output)
     @packetno = 0
     @granulepos = 0
     @lastpacket = nil
-    @lastpacket_data = nil
     @lastpacket_data_pointer = nil
-    OggNative.load!
-    OggNative.stream_init.call(@ogg, rand(2**32) - 2**31)
-    write_headers(preskip.to_i, tags)
+    begin
+      write_headers(preskip.to_i, tags)
+    rescue Exception
+      @ogg.close
+      raise
+    end
   end
 
   def write_packet(data, samples)
@@ -26,11 +29,14 @@ class OpusOggWriter
 
   def close
     return if @ogg == nil
-    add_packet("") if @lastpacket == nil
-    OggNative.packet_set_eos(@lastpacket, 1)
-    add_packet(nil)
-    OggNative.stream_clear.call(@ogg)
-    @ogg = nil
+    begin
+      add_packet("") if @lastpacket == nil
+      OggNative.packet_set_eos(@lastpacket, 1)
+      add_packet(nil)
+    ensure
+      @ogg.close
+      @ogg = @lastpacket = @lastpacket_data_pointer = nil
+    end
   end
 
   private
@@ -73,33 +79,21 @@ class OpusOggWriter
 
   def flush_headers
     return if @lastpacket == nil
-    OggNative.stream_packetin.call(@ogg, @lastpacket)
+    @ogg.packetin(@lastpacket)
     @lastpacket = nil
-    @lastpacket_data = nil
     @lastpacket_data_pointer = nil
-    write_pages(true)
-  end
-
-  def write_pages(flush = false)
-    page = OggNative.page_buffer
-    function = flush ? OggNative.stream_flush : OggNative.stream_pageout
-    while function.call(@ogg, page) != 0
-      values = OggNative.page_values(page)
-      @output.write(OggNative.page_part(values[0], values[1], 282))
-      @output.write(OggNative.page_part(values[2], values[3], 65_025))
-    end
+    @ogg.write_pages(true)
   end
 
   def add_packet(data, b_o_s = false, e_o_s = false, writepages = true)
     if @lastpacket != nil
-      OggNative.stream_packetin.call(@ogg, @lastpacket)
-      write_pages if writepages
+      @ogg.packetin(@lastpacket)
+      @ogg.write_pages if writepages
     end
     if data != nil
       @packetno += 1
-      @lastpacket_data = data.b
-      @lastpacket_data_pointer = OggNative.packet_data_pointer(@lastpacket_data)
-      @lastpacket = OggNative.packet(@lastpacket_data_pointer, @lastpacket_data.bytesize, b_o_s ? 1 : 0, e_o_s ? 1 : 0, @granulepos, @packetno)
+      @lastpacket_data_pointer = OggNative.packet_data_pointer(data)
+      @lastpacket = OggNative.packet(@lastpacket_data_pointer, data.bytesize, b_o_s ? 1 : 0, e_o_s ? 1 : 0, @granulepos, @packetno)
     end
   end
 end
@@ -133,8 +127,7 @@ class OpusAudioEncoder < AudioEncoder
       @speex = SpeexDSP::Processor.new(48000, @channels, @framesize)
       @speex.noise_reduction = true
     end
-    tags = @tags
-    tags = EltenRecorderRuntime.source_tags(source_channel) if tags == nil && source_channel != nil
+    tags = @tags || source_channel&.metadata
     @writer = OpusOggWriter.new(output, @channels, @encoder.preskip, tags)
     self
   rescue Exception
@@ -175,14 +168,6 @@ class OpusAudioEncoder < AudioEncoder
 
   def normalize_source?
     true
-  end
-
-  def source_frequency
-    48000
-  end
-
-  def source_channels(channel)
-    EltenRecorderRuntime.source_limited_channels(channel)
   end
 
   def recording_buffer_bytes

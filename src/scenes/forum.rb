@@ -819,7 +819,6 @@ end
       grpselt[2] = [nil] if fmt==0
       grpselt[@grpheadindex + @sgroups.size + 3] = [nil] if groupsinvitedcnt == 0
       grpselt[@grpheadindex + @sgroups.size + 4] = [nil] if groupsmoderatedcnt == 0
-      grpselt[@grpheadindex + @sgroups.size + 9] = [nil] if !holds_premiumpackage("courier")
       grpselt[@grpheadindex + @sgroups.size + 10] = [nil] if ofs==0
       grpselh = [nil, p_("Forum", "Forums"), p_("Forum", "Threads"), p_("Forum", "posts"), p_("Forum", "Unread")]
       @grpindex[0] = @grpheadindex + @sgroups.size + (ll == 9 ? 10 : ll - 1) if ll > 0
@@ -1189,11 +1188,12 @@ return result
           end
         end
       end
-      if holds_premiumpackage("courier")
+      if Session.logged?
         pinned=LocalConfig["ForumGroupsPinned", [], type: :array_of_numerics]
           s=p_("Forum", "Pin this group")
           s=p_("Forum", "Unpin this group") if pinned.include?(g.id)
           menu.option(s, nil, "p") {
+          next unless pinned.include?(g.id) || requires_premiumpackage("courier")
           if pinned.include?(g.id)
             pinned.delete(g.id)
           else
@@ -2792,6 +2792,10 @@ break
   end
 
   def threadsmain(id, announce_header: true, refresh_failed: false)
+    if id == -11 && !requires_premiumpackage("courier")
+      $scene = @return_scene || Scene_Main.new if @thrsel == nil && @grpsel == nil && @frmsel == nil
+      return
+    end
     # Fetch remote lists before changing the current list or its selection.
     if [-7, -11].include?(id)
       mentions = forum_fetch(nil) { EltenLink::Forum.list_mentions(elten_link, all: id == -11) }
@@ -3872,7 +3876,7 @@ end
 class Scene_Forum_Thread
   include ForumSceneClient
 
-  POST_FIELDS = 4
+  POST_FIELDS = 5
 
   FORUM_SIGNATURE_MODE_KEY = "ForumSignatureMode"
   FORUM_LIKE_COUNT_SOUND_KEY = "ForumLikeCountSound"
@@ -3929,6 +3933,13 @@ refresh
 return $scene=(@scene || Scene_Forum.new(@thread, @param, @cat, @query, @threadclass, @tag)) if @form==nil
     loop do
       loop_update
+      if @thread_playback_id && @form.index < @posts.size * POST_FIELDS &&
+          keyboard_binding_pressed?([:space, :shift], first: true) &&
+          current_speechsequence&.id == @thread_playback_id &&
+          speech_output.pause_supported? && (speech_actived || speech_output.paused?)
+        speech_togglepause
+        next
+      end
       @form.update
       if @closed_thread_reply_button != nil && @closed_thread_reply_button.pressed?
         @noteditable = false
@@ -4225,6 +4236,7 @@ loop do
     return if @posts == nil
     signature_mode = effective_forum_signature_mode
     like_count_sound = forum_like_count_sound
+    pause_tip = p_("Forum", "Press Shift+Space to pause or resume thread playback.") if @threadclass.forum.type != 2 && speech_output.pause_supported?
     for i in 0...@posts.size
       post = @posts[i]
       index = i * POST_FIELDS if index == -1 and @param == -3 and @query.is_a?(Struct_Forum_SearchQuery) and post.post.downcase.include?(@query.phrase.downcase) && @query.phrase_in.include?(:content)
@@ -4239,6 +4251,7 @@ loop do
       label+=" (#{p_("Forum", "Banned")})" if post.banned
       label+=" (#{p_("Forum", "Account archived")})" if post.archived
       post_field = EditBox.new(label, type: flags, text: "", quiet: true)
+      post_field.add_tip(pause_tip) if pause_tip
       update_post_field(post_field, post, signature_mode, post_index: i, like_count_sound: like_count_sound)
       post_field.audio_url = post.audio_url if post.respond_to?(:audio_url) && post.audio_url.to_s != ""
       @fields.push(post_field, nil, nil, question_display_button(post))
@@ -4255,6 +4268,7 @@ loop do
         end
         @fields[-3] = ListBox.new(names, header: p_("Forum", "Polls")) if names.size == post.polls.size
       end
+      @fields << MediaFinders.button(post.post, fallback: i * POST_FIELDS) { @form }
     end
 
     if keep_reply
@@ -4327,6 +4341,7 @@ loop do
   end
 
   def focus_thread_form(index)
+    index -= index % POST_FIELDS if index < @posts.size * POST_FIELDS && @fields[index].nil?
     @form = Form.new(@fields, index: index, quiet: true)
     @form.hide(@fields.size-2) if @threadclass.forum.group.preventattachments
     @form.bind_context(p_("Forum", "Forum")) {|menu|context(menu)}
@@ -4672,7 +4687,7 @@ if post.edited && !post.locked
     end
     if @form.index < @posts.size * POST_FIELDS
       if @type!=2
-      menu.option(p_("Forum", "Listen to the thread")) {
+      menu.option(p_("Forum", "Listen to the thread"), nil, ";") {
         separator = LocalConfig["ForumThreadPostSeparator", @type != 0, type: :bool]
         if @type == 0 && speech_indexes_supported?
           parts = []
@@ -4682,7 +4697,7 @@ if post.edited && !post.locked
             end
             parts << "#{post.author}\r\n#{post.post}\r\n#{post.date}\r\n\r\n"
           end
-          speak(EltenAPI::SpeechSequence.new(parts), limit: 0)
+          @thread_playback_id = speak(EltenAPI::SpeechSequence.new(parts), limit: 0)&.id
         else
           cur = @form.index / POST_FIELDS - 1
           started = false
@@ -6659,8 +6674,8 @@ make_setting(p_("Forum", "Prevent globally banned users from posting in this gro
   if @values.key?("members_can_invite") && @group.founder == Session.name
     make_setting(p_("Forum", "Allow members to invite other users to the group"), :bool, "members_can_invite")
   end
-if holds_premiumpackage("scribe")
   make_setting(p_("Forum", "Change group blog"), :custom, Proc.new{
+next unless requires_premiumpackage("scribe")
 blogids=[]
 blognames=[]
 b=EltenLink::Blog.managed(elten_link)
@@ -6677,9 +6692,10 @@ setcurrentconfig("blog", blogids[ls-1])
 end
 end
   })
-  end
 if holds_premiumpackage("audiophile")
   make_setting(p_("Forum", "Create group channel in conferences"), :bool, "conference_channel")
+else
+  make_setting(p_("Forum", "Create group channel in conferences"), :custom, Proc.new{requires_premiumpackage("audiophile")})
   end
   on_load {
 if currentconfig("recommended").to_i==0

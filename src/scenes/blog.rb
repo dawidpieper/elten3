@@ -415,19 +415,44 @@ def update
     id=0 if @id==-1
     owner = id.to_i.to_s == id.to_s ? @owner : Session.name
     begin
-    blogtemp = EltenLink::Blog.posts(elten_link, blog: owner, category_id: id, page: page, search: @search)
-rescue EltenLink::Error
-  alert(_("Error"))
-  $scene = Scene_Main.new unless jump
-  return false
-end
-if jump && blogtemp.posts.empty?
+      blogtemp = EltenLink::Blog.posts(elten_link, blog: owner, category_id: id, page: page, search: @search)
+    rescue EltenLink::Error
+      alert(_("Error"))
+      $scene = Scene_Main.new unless jump
+      return false
+    end
+    apply_posts(page, blogtemp.posts, blogtemp.more, jump: jump)
+  end
+
+  def load_more_external_posts(count)
+    client = elten_link
+    pages = []
+    begin
+      EltenAPI::Tasks.run(title: p_("Blog", "Loading older posts. Press Escape to cancel.")) do |progress, token|
+        EltenLink::Blog.each_external_post_page(client, blog: @owner, category_id: @id == -1 ? 0 : @id,
+          page: @page + 1, search: @search, count: count, cancellation_token: token) do |result|
+          pages << result
+          progress.update(pages.size, total: result.more ? count : pages.size)
+        end
+      end
+    rescue EltenAPI::Tasks::Cancelled
+      # Keep completed pages just as we do when a later request fails.
+    rescue EltenLink::Error
+      alert(p_("Blog", "Could not load more posts. Try again later."))
+    end
+    return if pages.empty? || $scene != self
+
+    apply_posts(@page + pages.size, pages.flat_map(&:posts), pages.last.more)
+  end
+
+  def apply_posts(page, posts, more, jump: false)
+if jump && posts.empty?
   alert(p_("Blog", "There are no posts on this page."))
   return false
 end
 @post = [] if jump
 first_new_index = @post.size
-for source in blogtemp.posts
+for source in posts
   post=Struct_Blog_Post.new(source.id)
   post.name = source.name
     post.unread=source.unread
@@ -455,7 +480,7 @@ if @id == "NEWFOLLOWEDBLOGS" and LocalConfig["BlogPostsSortBy", SORT_POSTS_BY_BL
   first_new = @post.drop(first_new_index).max_by(&:date)
   @post = @post.sort_by { |p| p.date * -1 }
 end
-@more_posts = blogtemp.more
+@more_posts = more
 update_post_rows
 @page = page
 first_new
@@ -489,13 +514,18 @@ end
     if @sel.index < @post.size
       $scene = Scene_Blog_Read.new(@post[@sel.index], @id, @categoryselindex, @sel.index, self, @page, @search)
     elsif @sel.index < @sel.rows.size
-      first_new = nil
-      pages.times do
-        loaded = load_posts(@page + 1)
-        return if $scene != self
-        first_new ||= loaded
-        break unless @more_posts
+      if @id.is_a?(Integer) && @owner.to_s.start_with?("[*")
+        first_new = load_more_external_posts(pages)
+      else
+        first_new = nil
+        pages.times do
+          loaded = load_posts(@page + 1)
+          return if $scene != self
+          first_new ||= loaded
+          break unless @more_posts
+        end
       end
+      return if $scene != self
       @sel.index = @post.index(first_new) || [@sel.rows.size - 1, 0].max
       @sel.focus(announce_header: false)
       @sel.trigger(:move)
@@ -723,7 +753,6 @@ date = Time.at(@posts[0].date)
   fdate = format_date(date)
   end
 end
-@fields[1]=nil
 @fields[2]=nil
 if @posts[0]!=nil
 if post_has_text?(@posts[0]) && @posts[0].audio_url!=""
@@ -732,21 +761,7 @@ if post_has_text?(@posts[0]) && @posts[0].audio_url!=""
 elsif @posts[0].audio_url!=""
   @fields[0].audio_url = @posts[0].audio_url
   end
-@medias=nil
-if @posts.size>0 and MediaFinders.possible_media?(@posts[0].text)
-  @fields[1] = Button.new(p_("Blog", "Show attached media"))
-  @fields[1].on(:press) {
-  @medias=MediaFinders.get_media(@posts[0].text)
-if @medias.size>0
-  @fields[1]=ListBox.new(@medias.map{|m|m.title},header: p_("Blog", "Media"))
-else
-  @fields[1]=nil
-  @medias=nil
-  end
-  @form.focus
-  loop_update
-  }
-end
+@fields[1] = MediaFinders.button(@posts[0].text) { @form }
 else
   if @scene == nil
     $scene = Scene_Blog_Posts.new(@post.owner,@category,@categoryselindex,@postselindex, @search, @page)
@@ -799,12 +814,6 @@ loop do
   end
 end
 def update
-  if key_pressed?(:key_enter) and @form.index==1 and @medias!=nil
-    @medias[@form.fields[1].index].proceed
-    speech_wait
-    loop_update
-    @form.fields[@form.index].focus
-    end
   if ((key_pressed?(:key_enter) or key_pressed?(:key_space)) and @form.index == @form.fields.size - 3) or (key_pressed?(:key_enter) and key_held?(0x11) and @form.index==@form.fields.size-4)
     @form.fields[@form.fields.size - 4]
     txt = @form.fields[@form.fields.size - 4].text
@@ -1914,6 +1923,8 @@ def load_others
     bm.push(u)
     end
   make_setting(p_("Blog", "If you want to redirect all browsers visiting this blog to another site, select it here"), b, "blog_redirect", bm)
+  else
+    make_setting(p_("Blog", "If you want to redirect all browsers visiting this blog to another site, select it here"), :custom, Proc.new{requires_premiumpackage("scribe")})
   end
   make_setting(p_("Blog", "My WordPress account"), :custom, Proc.new{insert_scene(Scene_Blog_Profile.new)})
   make_setting(p_("Blog", "Open WordPress admin panel in my browser"), :custom, Proc.new{
@@ -2345,8 +2356,8 @@ if @draft
   @form.focus
 end
 @form.hide(btn_scheduledate) if !chk_schedule.checked
-@form.hide(chk_schedule) if !chk_schedule.checked && !holds_premiumpackage("scribe")
 chk_schedule.on(:change) {
+chk_schedule.checked = false if chk_schedule.checked && !requires_premiumpackage("scribe")
 if chk_schedule.checked
   @form.show(btn_scheduledate)
 else
@@ -2746,7 +2757,6 @@ end
     p_("Blog", "Shared Elten blog domain (selectedname.s.elten.blog)"),
     p_("Blog", "External domain")
     ], header: p_("Blog", "Domain type"))
-    @lst_domaintype.disable_item(2) if !holds_premiumpackage("scribe")
     @txt_domaininstructions = @form.fields[3] = EditBox.new(p_("Blog", "Buying your own domain"), type: EditBox::Flags::ReadOnly, text: p_("Blog", "To continue, you should point your domain to Elten Blogging server.\nYou can buy your own domain from domain providers, such as ovh.com, domain.com, godaddy.com or bluehost.com."), quiet: true)
         @edt_domain = @form.fields[4] = EditBox.new("", type: 0, text: "", quiet: true)
     @txt_fulldomain = @form.fields[5] = EditBox.new(p_("Blog", "Final new blog address"), type: EditBox::Flags::ReadOnly, text: "", quiet: true)
@@ -2762,6 +2772,7 @@ end
     end
 }
     @lst_domaintype.on(:move) {
+    @lst_domaintype.index = 0 if @lst_domaintype.index == 2 && !requires_premiumpackage("scribe")
     case @lst_domaintype.index
     when 0
       @form.hide(@edt_domain)
@@ -2784,6 +2795,7 @@ end
     @form.focus
   end
   def changevalidate
+    return false if @lst_domaintype.index == 2 && !requires_premiumpackage("scribe")
     if @txt_fulldomain.text==@txt_olddomain.text
       alert(p_("Blog", "The new domain is the same as a previous one"))
       return false
