@@ -421,12 +421,15 @@ module TasksSceneHelpers
     dialog_open
     loop do
       loop_update
-      form.update
-      if key_pressed?(:key_escape) ||
-          ((key_pressed?(:key_enter) || key_pressed?(:key_space)) && fields[form.index] == btn_cancel)
+      if main_shortcut_pressed?(:enter, first: true)
+        btn_save.press
+      else
+        form.update
+      end
+      if key_pressed?(:key_escape) || btn_cancel.pressed?
         break if current_state.call == initial_state || confirm(p_("Tasks", "Are you sure you want to close without saving?"))
       end
-      if (key_pressed?(:key_enter) || key_pressed?(:key_space)) && fields[form.index] == btn_save
+      if btn_save.pressed?
         if edt_name.text.to_s.strip.empty?
           alert(p_("Tasks", "Enter a task name"))
           edt_name.focus
