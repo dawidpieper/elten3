@@ -129,8 +129,8 @@ end
        EltenAPI::LiveSessions.tick if defined?(EltenAPI::LiveSessions) && Thread::current == $mainthread
        dispatch_parallel_scene_events
        $input_frame_serial=($input_frame_serial||0)+1
-       EltenAPI::Controls::ListBox.tick_audio_players if defined?(EltenAPI::Controls::ListBox)
-       Sound.update_slide_events if defined?(Sound) && Thread.current == $mainthread
+       EltenAPI::Controls::ListBox.tick_audio_players(checkControls) if defined?(EltenAPI::Controls::ListBox)
+       Audio.update(cleanup: loop_update_due?(:audio, PERIODIC_SLOW_SECONDS)) if defined?(Audio)
        Programs::NotificationLifecycles.tick if defined?(Programs::NotificationLifecycles) && Thread.current == $mainthread
        dispatch_local_notifications if defined?(Programs::LocalNotifications) && Thread.current == $mainthread
        $getkeychar_cache_serial=nil
@@ -149,10 +149,7 @@ end
        begin
          NotificationService.start
          events = NotificationService.drain_events
-         if @@call && (!@@call.current? || @@call.expired?)
-           @@call.stop(check_missed: @@call.current?)
-           @@call = nil
-         end
+         dismiss_inactive_call(events) if @@call
          # A notification callback can re-enter the loop and drain a newer batch.
          # Apply the data from this batch before running those callbacks.
          events.delete_if do |event|
@@ -197,6 +194,10 @@ end
                Session.notifications_update
              end
              next if EltenAPI::UI.notifications_muted?
+             if (call = d.delete("group_call"))
+               next if call["session"] != [Session.name, Session.token]
+               next if show_group_call_prompt(call, d)
+             end
              dispatch_notification(d, batch_sounds)
            elsif d['func']=='msg'
              $notification_msg_count=d['msgs'].to_i
@@ -213,7 +214,9 @@ end
            elsif d['func']=='premiumpackages'
              update_premiumpackages(d['premiumpackages'].to_s.split(","))
            elsif d['func']=="program_updates"
-             Scene_Programs.request_automatic_update_check(d["session_key"])
+             next unless d["session_key"] == [Session.name, Session.token]
+             Programs.restore_default_branches(d["branch_changes"])
+             Scene_Programs.request_automatic_update_check(d["session_key"]) if d["updates"]
            elsif d['func']=="notifications"
              $main_notifications_changed = true
              Session.notifications_update
@@ -231,7 +234,6 @@ end
            Log.error("Notification service UI drain: #{$!.class}: #{$!.message}")
          end
        loop_now = loop_update_time
-       Bass.cleanup_memory_streams if defined?(Bass) && loop_update_due?(:bass_memory_streams, PERIODIC_SLOW_SECONDS, loop_now)
        if loop_update_due?(:alarms, PERIODIC_SLOW_SECONDS, loop_now)
          Alarms.update
        end

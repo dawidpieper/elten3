@@ -90,7 +90,7 @@ module Audio
     end
   end
 
-  class BassPushSource < Source
+  class ProcessorSource < Source
     attr_reader :source, :format
 
     def initialize(source)
@@ -106,82 +106,50 @@ module Audio
       @source.metadata
     end
 
-    def each_full_buffer(chunk_frames: DEFAULT_CHUNK_FRAMES)
-      return enum_for(__method__, :chunk_frames => chunk_frames) if !block_given?
-      source_channel = Bass::BASS_StreamCreate.call(
-        @source.format.sample_rate,
-        @source.format.channels,
-        Bass::BASS_SAMPLE_FLOAT | Bass::BASS_STREAM_DECODE,
-        Bass::STREAMPROC_PUSH,
-        nil
-      ).to_i
-      raise UnsupportedOperation, "Cannot create an offline BASS audio stream: #{Bass.error_name}" if source_channel == 0
-      output_channel = build_output_channel(source_channel)
-      raise UnsupportedOperation, "Cannot create an offline BASS processor: #{Bass.error_name}" if output_channel.to_i == 0
-      output_buffer = "\0".b * @format.bytes_for_frames(Integer(chunk_frames))
-      @source.each_buffer(:chunk_frames => chunk_frames) do |buffer|
-        written = Bass::BASS_StreamPutData.call(source_channel, buffer.data, buffer.data.bytesize).to_i
-        raise Error, "Cannot feed offline BASS processor: #{Bass.error_name}" if written < 0
-        drain_available(output_channel, output_buffer) { |result| yield result }
+    def each_full_buffer(chunk_frames: DEFAULT_CHUNK_FRAMES, &block)
+      return enum_for(__method__, chunk_frames: chunk_frames) if !block
+      input = PushStream.new(format: @format)
+      with_output(input) do |output|
+        buffer = "\0".b * @format.bytes_for_frames(chunk_frames)
+        @source.each_buffer(chunk_frames: chunk_frames) do |chunk|
+          written = input.write_frames(chunk.data, frames: chunk.frame_count)
+          raise Error, "Incomplete audio processor input" if written != chunk.frame_count
+          drain(output, buffer, chunk_frames, &block)
+        end
+        input.finish
+        drain(output, buffer, chunk_frames, finishing: true, &block)
       end
-      Bass::BASS_StreamPutData.call(source_channel, nil, Bass::BASS_STREAMPROC_END)
-      drain_to_end(output_channel, output_buffer) { |result| yield result }
       self
     ensure
-      begin
-        close_output_channel
-      rescue Exception
-      end
-      begin
-        Bass.free_stream(output_channel) if output_channel != nil && output_channel.to_i != 0 && output_channel != source_channel
-      rescue Exception
-      end
-      begin
-        Bass.free_stream(source_channel) if source_channel != nil && source_channel.to_i != 0
-      rescue Exception
-      end
+      input&.close
     end
 
     private
 
-    def build_output_channel(source_channel)
-      source_channel
-    end
-
-    def close_output_channel
-    end
-
-    def drain_available(channel, buffer)
+    def drain(output, buffer, frames, finishing: false)
       loop do
-        available = Bass::BASS_ChannelGetData.call(channel, nil, 0).to_i
-        break if available <= 0
-        bytes = [available, buffer.bytesize].min
-        bytes -= bytes % @format.bytes_per_frame
-        break if bytes <= 0
-        read = Bass::BASS_ChannelGetData.call(channel, buffer, bytes).to_i
-        break if read <= 0
-        read -= read % @format.bytes_per_frame
-        yield Buffer.new(:data => buffer.byteslice(0, read), :format => @format, :metadata => metadata) if read > 0
-      end
-    end
-
-    def drain_to_end(channel, buffer)
-      loop do
-        read = Bass::BASS_ChannelGetData.call(channel, buffer, buffer.bytesize).to_i
-        break if read <= 0
-        read -= read % @format.bytes_per_frame
-        yield Buffer.new(:data => buffer.byteslice(0, read), :format => @format, :metadata => metadata) if read > 0
+        count = finishing ? frames : [frames, output.available_frames.to_i].min
+        break if count <= 0
+        read = output.read_pcm_into(buffer, frames: count)
+        break if read.to_i <= 0
+        data = buffer.byteslice(0, @format.bytes_for_frames(read))
+        yield Buffer.new(data: data, format: @format, metadata: metadata)
       end
     end
   end
 
-  class BassTempoSource < BassPushSource
+  class TempoSource < ProcessorSource
     def initialize(source, attribute:, value:)
       super(source)
       @attribute = Integer(attribute)
       @value = Float(value)
       raise ArgumentError, "Audio tempo attribute must be finite" if !@value.finite?
-      validate_value
+      if @attribute == Bass::BASS_ATTRIB_TEMPO && @value <= -100.0
+        raise ArgumentError, "Audio tempo must be greater than -100%"
+      end
+      if @attribute == Bass::BASS_ATTRIB_TEMPO_FREQ && @value <= 0.0
+        raise ArgumentError, "Audio tempo frequency must be positive"
+      end
     end
 
     def duration
@@ -191,7 +159,7 @@ module Audio
       when Bass::BASS_ATTRIB_TEMPO
         value / (1.0 + @value / 100.0)
       when Bass::BASS_ATTRIB_TEMPO_FREQ
-        value * @source.format.sample_rate / @value
+        value * @format.sample_rate / @value
       else
         value
       end
@@ -199,51 +167,33 @@ module Audio
 
     private
 
-    def build_output_channel(source_channel)
-      function = Bass.optional_fiddle(Bass::BASSFX, "BASS_FX_TempoCreate", [Bass::F_UINT, Bass::F_UINT], Bass::F_UINT)
-      channel = function.call(source_channel, Bass::BASS_STREAM_DECODE | Bass::BASS_SAMPLE_FLOAT).to_i
-      raise UnsupportedOperation, "BASS_FX tempo processing is unavailable" if channel == 0
-      if Bass::BASS_ChannelSetAttribute.call(channel, @attribute, @value).to_i == 0
-        Bass.free_stream(channel)
+    def with_output(input)
+      handle = Bass::BASS_FX_TempoCreate.call(input.handle, Bass::BASS_STREAM_DECODE | Bass::BASS_SAMPLE_FLOAT)
+      raise UnsupportedOperation, "Tempo processing is unavailable" if handle == 0
+      output = Stream.new(handle, format: @format)
+      if Bass::BASS_ChannelSetAttribute.call(handle, @attribute, @value) == 0
         raise UnsupportedOperation, "Cannot set offline audio attribute: #{Bass.error_name}"
       end
-      channel
-    end
-
-    def validate_value
-      if @attribute == Bass::BASS_ATTRIB_TEMPO && 1.0 + @value / 100.0 <= 0.0
-        raise ArgumentError, "Audio tempo must be greater than -100%"
-      end
-      if @attribute == Bass::BASS_ATTRIB_TEMPO_FREQ && @value <= 0.0
-        raise ArgumentError, "Audio tempo frequency must be positive"
-      end
+      yield output
+    ensure
+      output&.close
     end
   end
 
-  class NativeEffectSource < BassPushSource
+  class NativeEffectSource < ProcessorSource
     def initialize(source, effect)
       super(source)
-      @effect_definition = effect
-      @effect_instance = nil
+      @effect = effect
     end
 
     private
 
-    def build_output_channel(source_channel)
-      @effect_instance = clone_effect(@effect_definition)
-      if !@effect_instance.__send__(:bind, source_channel)
-        raise UnsupportedOperation, "Cannot attach native audio effect"
-      end
-      source_channel
-    end
-
-    def close_output_channel
-      @effect_instance.close if @effect_instance != nil && @effect_instance.respond_to?(:close)
-      @effect_instance = nil
-    end
-
-    def clone_effect(effect)
-      effect.respond_to?(:audio_clone) ? effect.audio_clone : effect.dup
+    def with_output(input)
+      effect = @effect.respond_to?(:audio_clone) ? @effect.audio_clone : @effect.dup
+      raise UnsupportedOperation, "Cannot attach native audio effect" if !effect.__send__(:bind, input.handle)
+      yield input
+    ensure
+      effect.close if effect.respond_to?(:close)
     end
   end
 

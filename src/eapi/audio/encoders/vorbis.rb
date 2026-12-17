@@ -158,14 +158,6 @@ class VorbisAudioEncoder < AudioEncoder
     true
   end
 
-  def source_frequency
-    48000
-  end
-
-  def source_channels(channel)
-    EltenRecorderRuntime.source_limited_channels(channel)
-  end
-
   private
 
   def encoder_modes
@@ -195,11 +187,11 @@ class VorbisAudioEncoder < AudioEncoder
     frames = pcm.bytesize / @sample_bytes
     return if frames <= 0
     buffer = VorbisNative.analysis_buffer.call(@vd, frames)
-    pointer_table = Fiddle::Pointer.new(buffer.to_i)[0, @channels * EltenRecorderStructs::POINTER_SIZE]
+    pointer_table = Fiddle::Pointer.new(buffer.to_i)[0, @channels * EltenNativeStructs::POINTER_SIZE]
     samples = pcm.unpack(@float_input ? "e*" : "s<*")
     scale = @float_input ? 1.0 : 32768.0
     for channel in 0...@channels
-      pointer = Fiddle::Pointer.new(EltenRecorderStructs.pointer_value(pointer_table, channel * EltenRecorderStructs::POINTER_SIZE))
+      pointer = Fiddle::Pointer.new(EltenNativeStructs.pointer_value(pointer_table, channel * EltenNativeStructs::POINTER_SIZE))
       values = Array.new(frames)
       index = channel
       for frame in 0...frames

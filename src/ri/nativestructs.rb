@@ -5,6 +5,7 @@
 # You should have received a copy of the GNU General Public License along with Elten. If not, see <https://www.gnu.org/licenses/>. 
 
 module EltenNativeStructs
+  LONG_SIZE = [0].pack("l!").bytesize
   POINTER_SIZE = [nil].pack("p").size
   POINTER_PACK = POINTER_SIZE == 8 ? "Q" : "L"
   SIGNED_POINTER_PACK = POINTER_SIZE == 8 ? "q" : "l"
@@ -43,6 +44,14 @@ module EltenNativeStructs
       values
     end
 
+    def long_value(buffer, offset = 0)
+      buffer.unpack1("l!", offset: offset)
+    end
+
+    def set_long(buffer, offset, value)
+      buffer[offset, LONG_SIZE] = [value.to_i].pack("l!")
+    end
+
     def dword_buffer(value = 0)
       [value.to_i].pack("L")
     end
@@ -64,28 +73,6 @@ module EltenNativeStructs
 
     def set_pointer(buffer, offset, value)
       buffer[offset, POINTER_SIZE] = pointer_buffer(value || 0)
-    end
-
-    def bass_device_info_buffer
-      "\0" * (POINTER_SIZE == 8 ? 24 : 12)
-    end
-
-    def bass_device_info_values(buffer)
-      [pointer_value(buffer, 0), pointer_value(buffer, POINTER_SIZE), dword_value(buffer, POINTER_SIZE * 2)]
-    end
-
-    def bass_channel_info_buffer
-      "\0" * (POINTER_SIZE == 8 ? 40 : 32)
-    end
-
-    def bass_channel_info_values(buffer)
-      filename_offset = POINTER_SIZE == 8 ? 32 : 28
-      values = []
-      (0...7).each do |i|
-        values.push(dword_value(buffer, i * 4))
-      end
-      values.push(pointer_value(buffer, filename_offset))
-      values
     end
   end
 end

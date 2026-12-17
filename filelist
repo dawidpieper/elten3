@@ -111,6 +111,13 @@ src/platforms/linux/eapi/clipboard.rb :linux
 src/scenes/authentication.rb
 src/eapi/audio/bass.rb
 src/eapi/audio/format.rb
+src/eapi/audio/engine.rb
+src/eapi/audio/stream.rb
+src/eapi/audio/mixer.rb
+src/eapi/audio/splitter.rb
+src/eapi/audio/capture.rb
+src/eapi/audio/effectchain.rb
+src/eapi/audio/broadcast.rb
 src/eapi/audio/source.rb
 src/eapi/audio/sound.rb
 src/eapi/audio/soundpool.rb

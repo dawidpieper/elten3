@@ -22,20 +22,20 @@ class OggNative
     attr_reader :stream_init, :stream_packetin, :stream_pageout, :stream_flush, :stream_clear
 
     def stream_state_buffer
-      "\0" * 512
+      "\0".b * 512
     end
 
     def page_buffer
-      "\0" * page_size
+      "\0".b * page_size
     end
 
     def page_values(buffer)
       layout = page_layout
       [
-        EltenRecorderStructs.pointer_value(buffer, layout[:header]),
-        EltenRecorderStructs.long_value(buffer, layout[:header_len]),
-        EltenRecorderStructs.pointer_value(buffer, layout[:body]),
-        EltenRecorderStructs.long_value(buffer, layout[:body_len])
+        EltenNativeStructs.pointer_value(buffer, layout[:header]),
+        EltenNativeStructs.long_value(buffer, layout[:header_len]),
+        EltenNativeStructs.pointer_value(buffer, layout[:body]),
+        EltenNativeStructs.long_value(buffer, layout[:body_len])
       ]
     end
 
@@ -49,8 +49,7 @@ class OggNative
 
     def packet_data_pointer(data)
       require "fiddle"
-      data = data.to_s.b
-      pointer = Fiddle::Pointer.malloc([data.bytesize, 1].max)
+      pointer = Fiddle::Pointer.malloc([data.bytesize, 1].max, Fiddle::RUBY_FREE)
       pointer[0, data.bytesize] = data if data.bytesize > 0
       pointer
     end
@@ -59,24 +58,24 @@ class OggNative
       packet_pointer = packet_data.to_i
       raise RangeError, "null OGG packet data pointer with #{bytes} bytes" if packet_pointer == 0 && bytes.to_i > 0
       layout = packet_layout
-      buffer = "\0" * layout[:size]
-      EltenRecorderStructs.set_pointer(buffer, layout[:packet], packet_pointer)
-      EltenRecorderStructs.set_long(buffer, layout[:bytes], bytes)
-      EltenRecorderStructs.set_long(buffer, layout[:b_o_s], b_o_s)
-      EltenRecorderStructs.set_long(buffer, layout[:e_o_s], e_o_s)
+      buffer = "\0".b * layout[:size]
+      EltenNativeStructs.set_pointer(buffer, layout[:packet], packet_pointer)
+      EltenNativeStructs.set_long(buffer, layout[:bytes], bytes)
+      EltenNativeStructs.set_long(buffer, layout[:b_o_s], b_o_s)
+      EltenNativeStructs.set_long(buffer, layout[:e_o_s], e_o_s)
       buffer[layout[:granulepos], 8] = [granulepos.to_i].pack("q")
       buffer[layout[:packetno], 8] = [packetno.to_i].pack("q")
       buffer
     end
 
     def packet_set_eos(buffer, e_o_s)
-      EltenRecorderStructs.set_long(buffer, packet_layout[:e_o_s], e_o_s)
+      EltenNativeStructs.set_long(buffer, packet_layout[:e_o_s], e_o_s)
     end
 
     def page_part(pointer, bytes, max_bytes)
       bytes = bytes.to_i
       raise RangeError, "invalid OGG page part length #{bytes}" if bytes < 0 || bytes > max_bytes
-      EltenRecorderStructs.pointer_bytes(pointer, bytes)
+      EltenNativeStructs.pointer_bytes(pointer, bytes)
     end
 
     private
@@ -90,10 +89,10 @@ class OggNative
     def page_layout
       @page_layout ||= begin
         header = 0
-        header_len = header + EltenRecorderStructs::POINTER_SIZE
-        body = align_offset(header_len + EltenRecorderStructs::LONG_SIZE, EltenRecorderStructs::POINTER_SIZE)
-        body_len = body + EltenRecorderStructs::POINTER_SIZE
-        size = align_offset(body_len + EltenRecorderStructs::LONG_SIZE, [EltenRecorderStructs::POINTER_SIZE, EltenRecorderStructs::LONG_SIZE].max)
+        header_len = header + EltenNativeStructs::POINTER_SIZE
+        body = align_offset(header_len + EltenNativeStructs::LONG_SIZE, EltenNativeStructs::POINTER_SIZE)
+        body_len = body + EltenNativeStructs::POINTER_SIZE
+        size = align_offset(body_len + EltenNativeStructs::LONG_SIZE, [EltenNativeStructs::POINTER_SIZE, EltenNativeStructs::LONG_SIZE].max)
         { :header => header, :header_len => header_len, :body => body, :body_len => body_len, :size => size }
       end
     end
@@ -101,12 +100,12 @@ class OggNative
     def packet_layout
       @packet_layout ||= begin
         packet = 0
-        bytes = packet + EltenRecorderStructs::POINTER_SIZE
-        b_o_s = bytes + EltenRecorderStructs::LONG_SIZE
-        e_o_s = b_o_s + EltenRecorderStructs::LONG_SIZE
-        granulepos = align_offset(e_o_s + EltenRecorderStructs::LONG_SIZE, 8)
+        bytes = packet + EltenNativeStructs::POINTER_SIZE
+        b_o_s = bytes + EltenNativeStructs::LONG_SIZE
+        e_o_s = b_o_s + EltenNativeStructs::LONG_SIZE
+        granulepos = align_offset(e_o_s + EltenNativeStructs::LONG_SIZE, 8)
         packetno = granulepos + 8
-        size = align_offset(packetno + 8, [EltenRecorderStructs::POINTER_SIZE, EltenRecorderStructs::LONG_SIZE, 8].max)
+        size = align_offset(packetno + 8, [EltenNativeStructs::POINTER_SIZE, EltenNativeStructs::LONG_SIZE, 8].max)
         { :packet => packet, :bytes => bytes, :b_o_s => b_o_s, :e_o_s => e_o_s, :granulepos => granulepos, :packetno => packetno, :size => size }
       end
     end

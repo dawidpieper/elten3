@@ -319,6 +319,9 @@ def load_notifications_settings
   for i in 0...sets.size
     make_setting(cats[i], :whatsnew_delivery, sets[i])
   end
+  if currentconfig("wn_noteshares") != nil
+    make_setting(p_("Account", "Shared notes"), :whatsnew_delivery, "wn_noteshares")
+  end
   if currentconfig("wn_messagegroupcalls") != nil
     make_setting(p_("Account", "Group voice calls"), :whatsnew_delivery, "wn_messagegroupcalls")
   end

@@ -7,12 +7,11 @@
 class WaveAudioEncoder < AudioEncoder
   def start(output, frequency: 48000, channels: 2, source_channel: nil)
     super(output, :frequency => frequency, :channels => channels, :source_channel => source_channel)
-    @channels = [@channels, 1].max
-    @bits = 16
+    @format = Audio::Format.new(sample_rate: @frequency, channels: @channels, sample_type: :s16le)
     @data_size = 0
-    @sample_bytes = @channels * 2
+    @sample_bytes = @format.bytes_per_frame
     @queue = "".b
-    @output.write(header(0))
+    @output.write(self.class.header(@format, 0))
     self
   end
 
@@ -30,22 +29,14 @@ class WaveAudioEncoder < AudioEncoder
 
   def finish
     feed("".b)
-    @output.rewrite(0, header(@data_size))
+    @output.rewrite(0, self.class.header(@format, @data_size))
     close
   end
 
-  private
-
-  def header(data_size)
-    byte_rate = @frequency * @channels * @bits / 8
-    block_align = @channels * @bits / 8
-    data = "RIFF".b
-    data += [36 + data_size].pack("V")
-    data += "WAVEfmt ".b
-    data += [16].pack("V")
-    data += [1, @channels, @frequency, byte_rate, block_align, @bits].pack("vvVVvv")
-    data += "data".b
-    data += [data_size].pack("V")
-    data
+  def self.header(format, size)
+    type = format.sample_type == :float32le ? 3 : 1
+    fields = [type, format.channels, format.sample_rate, format.bytes_per_second, format.bytes_per_frame, format.bytes_per_sample * 8]
+    "RIFF".b << [36 + size].pack("V") << "WAVEfmt " << [16].pack("V") <<
+      fields.pack("vvVVvv") << "data" << [size].pack("V")
   end
 end

@@ -39,58 +39,13 @@ module EltenAPI
     def play_sound(voice, volume: 100, pitch: 100, pan: 50, ignore_soundtheme: false)
       return unless Configuration.soundthemeactivation == true || FileTest.exist?(voice) || ignore_soundtheme == true
 
-      if volume >= 0
-        volume = volume.to_f * Configuration.volume.to_f / 100.0
-        volume = 100 if volume > 100
-        volume = 1 if volume < 1
-        volume = volume.to_i
-      else
-        volume *= -1
-        volume = 100 if volume > 100
-      end
-
       sound = getsound(voice)
-      if sound != nil
-        stream = Bass.create_file_stream_from_memory(sound, Bass::BASS_STREAM_AUTOFREE)
-      elsif FileTest.exist?(voice)
-        stream = Bass.create_file_stream_from_path(voice, 0, Bass::BASS_STREAM_AUTOFREE)
-      else
-        return
-      end
-      if stream.to_i == 0
-        Log.error("Cannot play sound #{voice.inspect}: #{Bass.error_name}")
-        return
-      end
-
-      Bass.play_autofree_stream(stream) do |channel|
-        Bass::BASS_ChannelSetAttribute.call(channel, 2, volume.to_f / 100.0 * 0.5)
-        if pitch != 100
-          frequency = [0].pack("f")
-          Bass::BASS_ChannelGetAttribute.call(channel, 1, frequency)
-          Bass::BASS_ChannelSetAttribute.call(channel, 1, frequency.unpack1("f") * pitch / 100.0)
-        end
-        Bass::BASS_ChannelSetAttribute.call(channel, 3, pan.to_f / 50.0 - 1.0) if Configuration.usepan == true
-      end
+      return if sound == nil && !FileTest.exist?(voice)
+      Audio.play_once(voice, data: sound, volume: volume, pitch: pitch, pan: pan)
     end
 
     def play_file(file, volume: 100, pitch: 100, pan: 50)
-      return unless FileTest.exist?(file)
-
-      stream = Bass.create_file_stream_from_path(file, 0, 256 | Bass::BASS_STREAM_AUTOFREE)
-      if stream.to_i == 0
-        Log.error("Cannot play file #{file.inspect}: #{Bass.error_name}")
-        return
-      end
-
-      Bass.play_autofree_stream(stream) do |channel|
-        if pitch != 100
-          frequency = [0].pack("f")
-          Bass::BASS_ChannelGetAttribute.call(channel, 1, frequency)
-          Bass::BASS_ChannelSetAttribute.call(channel, 1, frequency.unpack1("f") * pitch / 100.0)
-        end
-        Bass::BASS_ChannelSetAttribute.call(channel, 2, volume.to_f / 100.0)
-        Bass::BASS_ChannelSetAttribute.call(channel, 3, pan.to_f / 50.0 - 1.0)
-      end
+      Audio.play_file(file, volume: volume, pitch: pitch, pan: pan) if FileTest.exist?(file)
     end
 
                       def call_sound_start(ringtone)
@@ -117,7 +72,7 @@ module EltenAPI
                         name = readconfig("SoundCard", "RingtoneDevice", "")
                         unless name.empty?
                           begin
-                            device = Sound.output_devices.find{|output| output.enabled? && output.name == name}
+                            device = Audio.output_devices.find{|output| output.enabled? && output.name == name}
                             return Sound.new(file, loop: true, stream: sound, output_device: device) if device
                           rescue RuntimeError => e
                             Log.warning("Call sound output device: #{e.message}")

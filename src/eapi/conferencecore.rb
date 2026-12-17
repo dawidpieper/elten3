@@ -7,37 +7,7 @@
 
 
 class EltenAPI::Conference::Core
-class << self
-def ogg_stream_state_buffer
-  OggNative.stream_state_buffer
-end
-
-def ogg_page_buffer
-  OggNative.page_buffer
-end
-
-def ogg_page_values(buffer)
-  OggNative.page_values(buffer)
-end
-
-def ogg_flush_pages(stream, output)
-  page=ogg_page_buffer
-  while $ogg_stream_flush.call(stream, page) != 0
-    values=ogg_page_values(page)
-    output.write(EltenNativeStructs.pointer_bytes(values[0], values[1]))
-    output.write(EltenNativeStructs.pointer_bytes(values[2], values[3]))
-  end
-end
-
-def ogg_packet(data, bytes, b_o_s, e_o_s, granulepos, packetno)
-  OggNative.packet(Fiddle::Pointer[data], bytes, b_o_s, e_o_s, granulepos, packetno)
-end
-
-def ogg_packet_set_eos(buffer, e_o_s)
-  OggNative.packet_set_eos(buffer, e_o_s)
-end
-
-def wake_and_join_thread(thread)
+def self.wake_and_join_thread(thread)
   return if thread==nil || thread==Thread.current
   loop do
     begin
@@ -47,59 +17,113 @@ def wake_and_join_thread(thread)
     break if thread.join(0.05)!=nil
   end
 end
-end
 
-class ChannelPosition
-attr_accessor :x, :y, :dir
-attr_reader :mutex
-def initialize
-@x, @y = 0, 0
-@dir = 0
-@mutex=Mutex.new
-end
-end
+  def self.format(channels = 2, float: false)
+    Audio::Format.new(sample_rate: 48000, channels: channels, sample_type: float ? :float32le : :s16le)
+  end
+
+  class AudioGraph
+    attr_reader :channel, :whispers, :streams, :outstreams, :monitor, :upload, :playback,
+                :stream_listener, :microphone, :recording, :effects, :output, :echo, :saver
+
+    def initialize
+      @nodes = []
+      @pcm = EltenAPI::Conference::Core.format
+      @float = @pcm.with(sample_type: :float32le)
+      @channel = mixer
+      @monitor = mixer
+      @outstreams = mixer
+      @monitor.add(@outstreams)
+      @whispers = mixer
+      @whisper_playback = @whispers.playback(low_latency: true)
+
+      listen = mixer
+      @channel_recording = @channel.tap(capacity_frames: 131072)
+      listen.add(@channel)
+      listen.add(@monitor)
+      reference = listen.tap(capacity_frames: 4800)
+      @playback = listen.playback(low_latency: true)
+      @echo = mixer(@pcm)
+      @echo.add(reference, clock: true)
+      @saver = mixer(@float, low_latency: false)
+      @saver.add(@channel_recording)
+
+      @recording = mixer(@pcm)
+      @effects = Audio::EffectChain.new(@recording)
+      @microphone = Audio::PushStream.new(format: @pcm)
+      @upload = mixer(@pcm)
+      @upload.add(@microphone, clock: true)
+      @streams = mixer
+      split = Audio::Splitter.new(@streams, outputs: 2, low_latency: true)
+      @stream_listener = @monitor.add(split.output(0))
+      @upload.add(split.output(1))
+    rescue Exception
+      close
+      raise
+    end
+
+    def reset_capture(volume)
+      @capture&.close
+      @capture = Audio::Capture.try_open
+      return unless @capture
+      @capture.volume = volume
+      @recording.add(@capture)
+    end
+
+    def play(device)
+      @whisper_playback.stop
+      @playback.stop
+      @whisper_playback.output_device = nil
+      @playback.output_device = device
+      @whisper_playback.play
+      @playback.play
+    end
+
+    def channels=(channels)
+      format = @pcm.with(channels: channels)
+      @output&.close
+      @own_recording&.close
+      @output = @upload.open_reader(format: format)
+      @own_recording = Audio::PushStream.new(format: format)
+      @saver.add(@own_recording)
+    end
+
+    def save_output(data)
+      @own_recording.write_frames(data)
+    end
+
+    def read_save(buffer, drain: false)
+      frames = @saver.format.frames_for_bytes(buffer.bytesize)
+      if !drain && @own_recording
+        low, high = [@channel_recording.available_frames, @own_recording.buffered_frames].minmax
+        frames = [frames, [low, high - 12000].max].min
+      end
+      count = @saver.read_pcm_into(buffer, frames: frames)
+      buffer.byteslice(0, @saver.format.bytes_for_frames(count)) if count && count > 0
+    end
+
+    def close
+      @playback&.close
+      @whisper_playback&.close
+      @capture&.close
+      @effects&.close
+      @output&.close
+      @own_recording&.close
+      @microphone&.close
+      @nodes.reverse_each(&:close)
+    end
+
+    private
+
+    def mixer(format = @float, low_latency: format == @float)
+      node = Audio::Mixer.new(format: format, low_latency: low_latency)
+      @nodes << node
+      node
+    end
+  end
 
 class WaitingUser
 attr_accessor :id, :name
-end
-
-class FrameQueue
-Limit = 512
-
-def initialize
-@frames={}
-@mutex=Mutex.new
-end
-
-def push(key, frame)
-@mutex.synchronize do
-@frames[key]=frame
-while @frames.size>Limit
-oldest_key=@frames.each_key.first
-@frames.delete(oldest_key)
-end
-end
-end
-
-def pop_if_above(buffer_size)
-@mutex.synchronize do
-return nil if @frames.size<=buffer_size
-key=@frames.keys.min
-@frames.delete(key)
-end
-end
-
-def take_for_save
-  @mutex.synchronize do
-    @frames.keys.sort.filter_map do |key|
-      entry = @frames[key]
-      received_at = entry.last
-      next if received_at.nil?
-      entry[-1] = nil
-      [entry.first, received_at]
-    end
-  end
-end
 end
 
 class VorbisSave
@@ -149,1228 +173,655 @@ def encode_queued
 end
 end
 
-module SaveSilence
-SaveGap = 0.2
-SaveWindow = 1.5
-SaveIdle = 30
+  class ChannelPosition
+    attr_accessor :x, :y, :dir
+    attr_reader :mutex
 
-def fill_save_silence(time = save_clock)
-  @ogg_mutex.synchronize do
-    next if @ogg.nil?
-    commit_save_frames(time)
-    next if !@save_pending.empty? || time - @received_at.to_f < SaveIdle
-    save_queued_frames(time)
-    fill_save_gap(time)
-  end
-rescue Exception
-  stop_save($!)
-end
-
-private
-
-def save_clock
-  Process.clock_gettime(Process::CLOCK_MONOTONIC)
-end
-
-def save_file_name(text)
-  text.to_s.gsub(/[\\\/:*?"<>|\x00-\x1f]/, "_")
-end
-
-def save_queued_frames(time)
-  @queue.take_for_save.each { |frame, received_at| @save_pending << [frame, 0, received_at, time] }
-  commit_save_frames(time, true)
-end
-
-def save_frame(frame, lostframes, received_at)
-  return if received_at.nil?
-  @ogg_mutex.synchronize do
-    next if @ogg.nil?
-    time = save_clock
-    @save_pending << [frame, lostframes, received_at, time]
-    commit_save_frames(time)
-  end
-rescue Exception
-  stop_save($!)
-end
-
-def stop_save(error)
-  log(2, "Conference: stopping save of #{@username}: #{error.class}: #{error.message}")
-  end_save
-rescue Exception
-  log(2, "Conference: closing save of #{@username} failed: #{$!.class}: #{$!.message}")
-end
-
-def start_save_timeline
-  @save_started_at = @save_heard_at = save_clock
-  @save_pending = []
-end
-
-def commit_save_frames(time, all = false)
-  until @save_pending.empty?
-    frame, lostframes, received_at, saved_at = @save_pending.first
-    if received_at < @save_started_at
-      @save_pending.shift
-      next
+    def initialize
+      @x = @y = @dir = 0
+      @mutex = Mutex.new
     end
-    samples = opus_packet_samples(frame)
-    if received_at - @save_heard_at >= SaveGap
-      break if !all && time - saved_at < SaveWindow
-      add_save_silence(save_gap_frames(samples), samples)
-    else
-      add_save_silence(lostframes, samples)
+
+    def self.relative(x, y, listener_x, listener_y, dir, rotate_axes: false)
+      rx = (x - listener_x) / 8.0
+      ry = (y - listener_y) / 8.0
+      return [rx, ry] if dir == 0 || (!rotate_axes && (rx == 0 || ry == 0))
+
+      angle = -dir * Math::PI / 180
+      sn, cs = Math.sin(angle), Math.cos(angle)
+      [rx * cs - ry * sn, rx * sn + ry * cs]
     end
-    @save_pending.shift
-    @granulepos += samples
-    ogg_addpacket(frame)
-    @save_heard_at = received_at if received_at > @save_heard_at
+
+    def self.gain(rx, ry)
+      [1 - Math.hypot(rx, ry) / 2, 0].max
+    end
   end
-end
 
-def save_gap_frames(unit)
-  return 0 if unit <= 0
-  first_at = @save_pending.first[2]
-  position = @granulepos
-  missing = nil
-  @save_pending.each_with_index do |(frame, lostframes, received_at), i|
-    break if received_at - first_at > SaveWindow
-    samples = opus_packet_samples(frame)
-    position += (i > 0 ? [lostframes, 0].max * samples : 0) + samples
-    gap = ((received_at - @save_started_at) * 48000).to_i - position
-    missing = gap if missing.nil? || gap < missing
-  end
-  missing / unit
-end
+  class FrameQueue
+    Limit = 512
 
-def fill_save_gap(time)
-  samples = save_frame_samples
-  return if samples <= 0
-  missing = ((time - @save_started_at) * 48000).to_i - samples - @granulepos
-  add_save_silence(missing / samples)
-end
+    def initialize
+      @frames = {}
+      @mutex = Mutex.new
+    end
 
-def add_save_silence(frames, samples = save_frame_samples)
-  return if frames <= 0 || samples <= 0
-  total = frames * samples
-  [2880, 960, 480, 240, 120].each do |size|
-    count, total = total.divmod(size)
-    write_silence_packets(count, size)
-  end
-end
+    def push(key, frame)
+      @mutex.synchronize do
+        @frames[key] = frame
+        @frames.shift if @frames.size > Limit
+      end
+    end
 
-def write_silence_packets(count, samples)
-  return if count <= 0
-  @silence_packets ||= {}
-  packet = @silence_packets[samples] ||= encode_silence(samples)
-  count.times do
-    @granulepos += samples
-    ogg_addpacket(packet)
-  end
-end
+    def pop_if_above(buffer_size)
+      @mutex.synchronize do
+        @frames.delete(@frames.keys.min) if @frames.size > buffer_size
+      end
+    end
 
-def encode_silence(samples)
-  encoder = Opus::Encoder.new(48000, @channels)
-  packet = encoder.encode("\0" * (samples * 2 * @channels), samples)
-  raise RuntimeError, "Opus could not encode #{samples} samples of silence" if packet.empty?
-  packet
-ensure
-  encoder&.free
-end
-
-def save_frame_samples
-  (@framesize * 48).to_i
-end
-
-def opus_packet_samples(packet)
-  toc = packet.to_s.getbyte(0)
-  return save_frame_samples if toc.nil?
-  config = toc >> 3
-  frame = if config < 12
-    [480, 960, 1920, 2880][config % 4]
-  elsif config < 16
-    [480, 960][config % 2]
-  else
-    [120, 240, 480, 960][config % 4]
-  end
-  count = case toc & 3
-  when 0 then 1
-  when 3 then packet.getbyte(1).to_i & 0x3f
-  else 2
-  end
-  samples = frame * count
-  samples > 0 && samples <= 5760 ? samples : save_frame_samples
-end
-end
-
-class Transmitter
-include SaveSilence
-attr_reader :decoder, :stream
-attr_reader :listener_x, :listener_y, :transmitter_x, :transmitter_y
-attr_reader :username
-attr_reader :losses
-attr_accessor :speech_requested
-attr_accessor :chat_temp
-def initialize(channels, framesize, preskip, starttime, spatialization, position, username, volume=nil)
-@channels=channels
-@framesize=framesize
-@lastframetime=starttime
-@preskip=preskip
-@listener_dir=0
-@listener_x=-1
-@listener_y=-1
-@position=position
-@absolute_x=0
-@absolute_y=0
-@transmitter_x=-1
-@transmitter_y=-1
-@decoder = Opus::Decoder.new(48000, channels)
-@losses=[]
-@vst_lastpriority = 2**31
-@vsts=[]
-@pvsts=[]
-flags=0x200000
-flags|=256 if spatialization==1 || spatialization==2
-ch=@channels
-ch=2 if spatialization==1 || spatialization==2
-@stream = Bass::BASS_StreamCreate.call(48000, ch, flags, -1, nil)
-@whisper = Bass::BASS_StreamCreate.call(48000, ch, flags, -1, nil)
-@preprocessor=nil
-@vst_target = @stream
-@predecoder=nil
-@preencoder=nil
-@username=username
-@hrtf=nil
-@hrtf_effect=nil
-@spatialization=spatialization
-@speech_requested=false
-@mutex = Mutex.new
-setvolume(volume)
-@sec=0
-@fsec=0
-@queue=FrameQueue.new
-@starttime=Time.now.to_f
-@lasttime=Time.now.to_f
-@ogg_mutex=Mutex.new
-@closing=false
-@thread=Thread.new{thread}
-@chat_temp=""
-end
-def set_mixer(mixer, whispermixer)
-return if @channel_mixer==mixer
-@channel_mixer=mixer
-@mutex.synchronize {
-Bass::BASS_Mixer_StreamAddChannel.call(mixer, @stream, 0)
-Bass::BASS_Mixer_StreamAddChannel.call(whispermixer, @whisper, 0)
-}
-end
-def setvolume(volume)
-if volume.is_a?(Array)
-vol=volume[0]
-@volume=vol
-else
-@volume=100
-end
-update_position
-end
-def move_absolute(x,y)
-@absolute_x, @absolute_y = x,y
-end
-def move(nx, ny)
-return if nx<=0||ny<=0
-@transmitter_x=nx
-@transmitter_y=ny
-update_position
-end	
-def update_position
-@listener_x=@position.x
-@listener_y=@position.y
-@listener_dir = @position.dir
-if @spatialization==0 || @spatialization==1
-if @listener_y>0 && @listener_x>0 && @transmitter_x>0 && @transmitter_y>0
-@rx=(@transmitter_x-@listener_x)/8.0
-@ry=(@transmitter_y-@listener_y)/8.0
-if @position.dir!=0
-sn = Math::sin(Math::PI/180*-@listener_dir)
-cs = Math::cos(Math::PI/180*-@listener_dir)
-px = @rx * cs - @ry * sn; 
-py = @rx * sn + @ry * cs;
-@rx=px
-@ry=py
-end
-pos=@rx
-pos=-1 if pos<-1
-pos=1 if pos>1
-vl=@volume/100.0
-if @volume>100
-vl=1+(@volume-100)/10.0
-end
-vol=(1-Math::sqrt((@ry.abs*0.5)**2+(@rx.abs*0.5)**2))*vl
-vol=0 if vol<0
-@mutex.synchronize {
-if @spatialization==0
-Bass::BASS_ChannelSetAttribute.call(@stream, 3, pos)
-Bass::BASS_ChannelSetAttribute.call(@whisper, 3, pos)
-end
-if @spatialization==0 || @spatialization==1
-Bass::BASS_ChannelSetAttribute.call(@stream, 2, vol)
-Bass::BASS_ChannelSetAttribute.call(@whisper, 2, vol)
-end
-}
-end
-end
-end
-def set_hrtf(hrtf)
-@mutex.synchronize {
-return if @hrtf.equal?(hrtf) && (@hrtf==nil || (@hrtf_effect.is_a?(Integer) && @hrtf_effect>=0))
-@hrtf.remove_effect(@hrtf_effect) if @hrtf!=nil && @hrtf_effect.is_a?(Integer) && @hrtf_effect>=0
-@hrtf=hrtf
-@hrtf_effect=nil
-if @hrtf!=nil
-effect=@hrtf.add_effect(@channels)
-@hrtf_effect=effect if effect.is_a?(Integer) && effect>=0
-end
-}
-end
-def reset
-@mutex.synchronize {
-@decoder.reset
-}
-end
-def begin_save(dir, id, savetime)
-@ogg_mutex.synchronize {
-next if @ogg || @closing
-msec=((Time.now.to_f-savetime)*1000).round
-file = "#{dir}/transmitters/#{msec}_#{id}_#{save_file_name(@username)}.opus"
-@ogg_file=File.open(file, "wb")
-@lastframetime=savetime
-@ogg=EltenAPI::Conference::Core.ogg_stream_state_buffer
-@ogg_lastpacket=nil
-$ogg_stream_init.call(@ogg, rand(2**32)-2**31)
-head="OpusHead".b
-head+=[1].pack("C")
-head+=[@channels].pack("C")
-head+=[@preskip].pack("S")
-head+=[48000].pack("I")
-head+=[0].pack("S")
-head+=[0].pack("C")
-@packetno=0
-@granulepos=0
-start_save_timeline
-ogg_addpacket(head, true, false)
-tags="OpusTags".b
-ver=Opus.version.to_s.b
-tags+=[ver.bytesize].pack("I")
-tags+=ver
-tags+=[1].pack("I")
-encinfo="ENCODER=ELTEN"
-tags+=[encinfo.bytesize].pack("I")
-tags+=encinfo
-ogg_addpacket(tags, false, false, false)
-ogg_flush_headers
-}
-end
-def ogg_flush_headers
-return if @ogg_lastpacket==nil
-$ogg_stream_packetin.call(@ogg, @ogg_lastpacket)
-@ogg_lastpacket=@ogg_lastpacket_data=nil
-EltenAPI::Conference::Core.ogg_flush_pages(@ogg, @ogg_file)
-end
-def ogg_addpacket(data, b_o_s=false, e_o_s=false, writepages=true)
-if @ogg_lastpacket!=nil
-$ogg_stream_packetin.call(@ogg, @ogg_lastpacket);
-if writepages
-og=EltenAPI::Conference::Core.ogg_page_buffer
-while $ogg_stream_pageout.call(@ogg, og) != 0
-page=EltenAPI::Conference::Core.ogg_page_values(og)
-head=EltenNativeStructs.pointer_bytes(page[0], page[1])
-body=EltenNativeStructs.pointer_bytes(page[2], page[3])
-@ogg_file.write(head)
-@ogg_file.write(body)
-end
-end
-end
-if data!=nil
-@packetno+=1
-@ogg_lastpacket_data=data
-@ogg_lastpacket=EltenAPI::Conference::Core.ogg_packet(@ogg_lastpacket_data, data.bytesize, (b_o_s)?(1):(0), (e_o_s)?(1):(0), @granulepos, @packetno)
-end
-end
-def end_save
-  @ogg_mutex.synchronize do
-    next if @ogg.nil?
-    begin
-      time = save_clock
-      save_queued_frames(time)
-      fill_save_gap(time)
-      add_save_silence(1) if @ogg_lastpacket.nil?
-      ogg_addpacket("") if @ogg_lastpacket.nil?
-      EltenAPI::Conference::Core.ogg_packet_set_eos(@ogg_lastpacket, 1)
-      ogg_addpacket(nil)
-    ensure
-      begin
-        @ogg_file.close
-      ensure
-        $ogg_stream_clear.call(@ogg)
-        @ogg = @ogg_file = @ogg_lastpacket = @ogg_lastpacket_data = nil
+    def take_for_save
+      @mutex.synchronize do
+        @frames.keys.sort.filter_map do |key|
+          entry = @frames[key]
+          received_at = entry.last
+          next if received_at.nil?
+          entry[-1] = nil
+          [entry.first, received_at]
+        end
       end
     end
   end
-end
-def put(frame, type=1, x=-1, y=-1, frame_id=0, index=-1)
-return if @closing
-@lastindex||=0
-if @thread!=nil && @thread.status!=false
-n=index
-n+=65535 if n<100
-if @lastindex<index || index<100
-@received_at = save_clock
-@lastqueue = [frame, type, x, y, index, frame_id, @received_at]
-@queue.push(n, @lastqueue)
-@thread.wakeup
-@lastindex=index
-end
-end
-end
-def free
-@closing=true
-EltenAPI::Conference::Core.wake_and_join_thread(@thread)
-@thread=nil
-begin
-  end_save
-rescue Exception
-  log(2, "Conference: Transmitter save close error: #{$!.class}: #{$!.message}")
-end
-begin
-set_hrtf(nil)
-rescue Exception
-log(2, "Conference: Transmitter HRTF free error: "+$!.to_s+" "+$@.to_s)
-end
-@mutex.synchronize {
-Bass::BASS_StreamFree.call(@stream)
-Bass::BASS_StreamFree.call(@whisper)
-Bass::BASS_StreamFree.call(@preprocessor) if @preprocessor!=nil
-@predecoder.free if @predecoder!=nil
-@preencoder.free if @preencoder!=nil
-@decoder.free
-@stream=nil
-@preprocessor = @preencoder = @predecoder = @decoder=nil
-}
-rescue Exception
-log(2, "Conference: Transmitter free error: "+$!.to_s+" "+$@.to_s)
-end
-def set_vst_target(target=:stream)
-t=nil
-if target == :preprocessor
-preprocessor_init
-end
-if target==:stream
-t=@stream
-elsif target==:preprocessor && @preprocessor!=nil
-t=@preprocessor
-end
-return if t==nil
-@vst_target = t
-for i in 0...@vsts.size
-v=Bass::VST.new(@vsts[i].file, t, @vsts[i].priority)
-v.import(:bank, @vsts[i].export(:bank))
-@vsts[i].free
-@vsts[i]=v
-end
-end
-def preprocessor_init
-if @preprocessor==nil
-@preprocessor = Bass::BASS_StreamCreate.call(48000, @channels, 0x200000, -1, nil)
-@predecoder = Opus::Decoder.new(48000, @channels)
-@preencoder = Opus::Encoder.new(48000, @channels)
-end
-end
-def preprocess(frame, bitrate=128)
-preprocessor_init
-dt = @predecoder.decode(frame)
-@preencoder.bitrate = bitrate*1000
-Bass::BASS_StreamPutData.call(@preprocessor, dt, dt.bytesize)
-nd=""
-while nd.bytesize<dt.bytesize
-plc="\0"*(dt.bytesize-nd.bytesize)
-Bass::BASS_ChannelGetData.call(@preprocessor, plc, plc.bytesize)
-nd+=plc
-end
-nframe = @preencoder.encode(nd, dt.bytesize/2.0/@channels)
-nframe
-end
-def vsts
-@vsts
-end
-def vst_remove(index)
-v=@vsts[index]
-if v!=nil
-@vsts.delete_at(index)
-v.free
-end
-end
-def vst_add(file)
-return if @vst_lastpriority<8
-@vst_lastpriority-=1
-v=Bass::VST.new(file, @vst_target, @vst_lastpriority)
-@vsts.push(v)
-end
-def vst_move(index, pos)
-@vsts.insert(pos, @vsts.delete_at(index))
-vsts_reprioritize
-end
-def vsts_reprioritize
-@vst_lastpriority = 2**31
-for i in 0...@vsts.size
-@vst_lastpriority -= 1
-@vsts[i].priority=@vst_lastpriority
-end
-end
-private
-def thread
-last_frame_id=0
-until @closing
-sleep(0.001)
-break if @closing
-ab=$conferencesaudiobuffer||0
-ab=0 if ab<0
-ab=400 if ab>400
-while !@closing
-ar = @queue.pop_if_above(ab)
-break if ar==nil
-frame, type, x, y, index, frame_id, received_at = ar
-fid=frame_id
-fid+=60000 if fid>0 && fid<100 && last_frame_id>59000
-lostframes=0
-if last_frame_id!=0
-if frame_id==0
-lostframes=((Time.now.to_f-@lastframetime-@framesize/1000.0)/(@framesize/1000.0)).floor
-else
-lostframes = fid-last_frame_id-1
-@losses.push(lostframes)
-@losses.delete_at(0) while @losses.size>6000
-lf=lostframes
-lf=3 if lf>3
-lf.times {
-pcm=""
-if lostframes==1
-pcm=@decoder.decode(nil) if @decoder!=nil
-else
-pcm=@decoder.decode(frame, true) if @decoder!=nil
-end
-out=""
-if @spatialization==1 || @spatialization==2
-out = pcm.unpack("s*").map{|s|s/32768.0}.pack("f*")
-suc=false
-if @hrtf!=nil && ((@rx!=nil && @ry!=nil) || @spatialization==2)
-suc=true
-if @spatialization==1 && (@rx!=0 || @ry!=0)
-rx=@rx
-rz=@ry
-ry=0
-ry=-0.2 if @spatialization==2
-rz=-0.075 if rz==0
-@hrtf.set_bilinear(@hrtf_effect, ($usebilinearhrtf==1))
-out=@hrtf.process(@hrtf_effect, out, rx, ry, rz)
-elsif @spatialization==2
-rx=@absolute_x
-rz=@absolute_y
-ry=0
-@hrtf.set_bilinear(@hrtf_effect, ($usebilinearhrtf==1))
-out=@hrtf.process(@hrtf_effect, out, rx, ry, rz)
-else
-rx=@rx
-rz=@ry
-ry=0
-rz=-0.075 if rz==0
-@hrtf.set_bilinear(@hrtf_effect, ($usebilinearhrtf==1))
-out=@hrtf.process(@hrtf_effect, out, rx, ry, rz)
-end
-else
-rout = out.unpack("f*")
-fout=[]
-rout.each{|f|fout.push(f,f)}
-out=fout.pack("f*")
-end
-else
-out=pcm
-end
-stream=@stream
-stream=@whisper if type==3
-Bass::BASS_StreamPutData.call(stream, out, out.bytesize) if stream!=nil
-}
-end
-end
-last_frame_id=frame_id
-if x!=nil && y!=nil && x>0 && y>0
-if @spatialization==0 || @spatialization==1
-if x!=@transmitter_x || y!=@transmitter_y || @listener_x!=@position.x || @listener_y!=@position.y || @listener_dir!=@position.dir
-@position.mutex.synchronize {
-move(x,y)
-}
-end
-end
-end
-save_frame(frame, frame_id == 0 ? 0 : lostframes, received_at)
-@lastframetime=Time.now.to_f
-@mutex.synchronize {
-pcm=""
-pcm=@decoder.decode(frame) if @decoder!=nil
-if @sec!=Time.now.to_i
-@sec=Time.now.to_i
-@fsec=0
-end
-@fsec+=1
-out=""
-if @spatialization==1 || @spatialization==2
-out = pcm.unpack("s*").map{|s|s/32768.0}.pack("f*")
-suc=false
-if @hrtf!=nil && ((@rx!=nil && @ry!=nil) || @spatialization==2)
-if @spatialization!=2
-suc=true
-rx=@rx
-rz=@ry
-ry=0
-rz=-0.075 if rz==0
-@hrtf.set_bilinear(@hrtf_effect, ($usebilinearhrtf==1))
-out=@hrtf.process(@hrtf_effect, out, rx, ry, rz)
-else
-rx=@absolute_x
-rz=@absolute_y
-ry=0
-@hrtf.set_bilinear(@hrtf_effect, ($usebilinearhrtf==1))
-out=@hrtf.process(@hrtf_effect, out, rx, ry, rz)
-end
-else
-rout = out.unpack("f*")
-fout=[]
-rout.each{|f|fout.push(f,f)}
-out=fout.pack("f*")
-end
-else
-out=pcm
-end
-stream=@stream
-stream=@whisper if type==3
-ps=0
-ps=Bass::BASS_StreamPutData.call(stream, out, out.bytesize) if @stream!=nil
-ps+=Bass::BASS_ChannelGetData.call(stream, nil, 0) if stream!=nil
-fl=2
-fl=4 if @spatialization==1 || @spatialization==2
-ch=@channels
-ch=2 if @spatialization==1 || @spatialization==2
-acs = ($conferencesaudiobuffercutoff||250) / 1000.0
-acs = 0.01 if acs<0.01
-if ps-out.bytesize>48000*ch*fl*acs
-dt="\0"*ps
-Bass::BASS_ChannelGetData.call(stream, dt, dt.bytesize)
-end
-}
-end
-Thread.stop if !@closing
-end
-rescue Exception
-log(2, "Conference: Decoding error: "+$!.to_s+" "+$@.to_s) if !@closing
-end
-end
 
-class Stream
-include SaveSilence
-attr_reader :decoder, :stream
-attr_reader :listener_x, :listener_y, :stream_x, :stream_y, :user_x, :user_y
-attr_reader :streamid, :userid, :username
-attr_accessor :name
-attr_reader :losses
-def initialize(channels, framesize, preskip, starttime, spatialization, position, x, y, streamid, name, userid, username, volume=nil, master_volume=100)
-@channels=channels
-@framesize=framesize
-@lastframetime=starttime
-@preskip=preskip
-@listener_dir=0
-@listener_x=-1
-@listener_y=-1
-@position=position
-@stream_x=x
-@stream_y=y
-@user_x=stream_x
-@user_y=stream_y
-@streamid=streamid
-@name=name
-@decoder = Opus::Decoder.new(48000, channels)
-@losses=[]
-@vst_lastpriority = 2**31
-@vsts=[]
-@pvsts=[]
-	flags=0x200000
-flags|=256 if spatialization==1 || spatialization==2
-ch=@channels
-ch=2 if spatialization==1 || spatialization==2
-@stream = Bass::BASS_StreamCreate.call(48000, ch, flags, -1, nil)
-@preprocessor=nil
-@vst_target = @stream
-@predecoder=nil
-@preencoder=nil
-@userid=userid
-@username=username
-@hrtf=nil
-@hrtf_effect=nil
-@channel_mixer=nil
-@spatialization=spatialization
-@mutex = Mutex.new
-@master_volume=[[master_volume, 0].max, 100].min
-setvolume(volume)
-@sec=0
-@fsec=0
-@queue=FrameQueue.new
-@starttime=Time.now.to_f
-@lasttime=Time.now.to_f
-@ogg_mutex=Mutex.new
-@closing=false
-@thread=Thread.new{thread}
-end
-def set_mixer(mixer)
-@mutex.synchronize {
-return if @channel_mixer==mixer
-result=Bass::BASS_Mixer_StreamAddChannel.call(mixer, @stream, 0)
-@channel_mixer=mixer if result!=0
-result
-}
-end
-def setvolume(volume)
-if volume.is_a?(Array)
-vol=volume[0]
-@volume=vol
-else
-@volume=100
-end
-update_position
-end
-def master_volume=(volume)
-@master_volume=[[volume, 0].max, 100].min
-update_position
-@master_volume
-end
-def set_user_position(x,y)
-@user_x, @user_y = x, y
-update_position
-end
-def move(nx, ny)
-return if nx<=0||ny<=0
-@stream_x=nx
-@stream_y=ny
-update_position
-end	
-def update_position
-@listener_x=@position.x
-@listener_y=@position.y
-@listener_dir = @position.dir
-vl=@volume/100.0
-if @volume>100
-vl=1+(@volume-100)/10.0
-end
-vl*=@master_volume/100.0
-vol=vl
-pos=nil
-if (@spatialization==0 || @spatialization==1) && @listener_y>0 && @listener_x>0
-if @stream_x>0
-@rx=(@stream_x-@listener_x)/8.0
-@ry=(@stream_y-@listener_y)/8.0
-elsif @stream_x==-1
-@rx=0
-@ry=0
-else
-@rx=(@user_x-@listener_x)/8.0
-@ry=(@user_y-@listener_y)/8.0
-end
-if @position.dir!=0 && @rx!=0 && @ry!=0
-sn = Math::sin(Math::PI/180*-@listener_dir)
-cs = Math::cos(Math::PI/180*-@listener_dir)
-px = @rx * cs - @ry * sn; 
-py = @rx * sn + @ry * cs;
-@rx=px
-@ry=py
-end
-pos=@rx
-pos=-1 if pos<-1
-pos=1 if pos>1
-vol=(1-Math::sqrt((@ry.abs*0.5)**2+(@rx.abs*0.5)**2))*vl
-vol=0 if vol<0
-end
-@mutex.synchronize {
-if @spatialization==0 && pos!=nil
-Bass::BASS_ChannelSetAttribute.call(@stream, 3, pos)
-end
-Bass::BASS_ChannelSetAttribute.call(@stream, 2, vol)
-}
-end
-def set_hrtf(hrtf)
-@mutex.synchronize {
-return if @hrtf.equal?(hrtf) && (@hrtf==nil || (@hrtf_effect.is_a?(Integer) && @hrtf_effect>=0))
-@hrtf.remove_effect(@hrtf_effect) if @hrtf!=nil && @hrtf_effect.is_a?(Integer) && @hrtf_effect>=0
-@hrtf=hrtf
-@hrtf_effect=nil
-if @hrtf!=nil
-effect=@hrtf.add_effect(@channels)
-@hrtf_effect=effect if effect.is_a?(Integer) && effect>=0
-end
-}
-end
-def reset
-@mutex.synchronize {
-@decoder.reset
-}
-end
-def begin_save(dir, id, savetime)
-@ogg_mutex.synchronize {
-next if @ogg || @closing
-msec=((Time.now.to_f-savetime)*1000).round
-file = "#{dir}/streams/#{msec}_#{id}_#{save_file_name(@username)}_#{save_file_name(@streamid)}.opus"
-@ogg_file=File.open(file, "wb")
-@lastframetime=savetime
-@ogg=EltenAPI::Conference::Core.ogg_stream_state_buffer
-@ogg_lastpacket=nil
-$ogg_stream_init.call(@ogg, rand(2**32)-2**31)
-head="OpusHead".b
-head+=[1].pack("C")
-head+=[@channels].pack("C")
-head+=[@preskip].pack("S")
-head+=[48000].pack("I")
-head+=[0].pack("S")
-head+=[0].pack("C")
-@packetno=0
-@granulepos=0
-start_save_timeline
-ogg_addpacket(head, true, false)
-tags="OpusTags".b
-ver=Opus.version.to_s.b
-tags+=[ver.bytesize].pack("I")
-tags+=ver
-tags+=[1].pack("I")
-encinfo="ENCODER=ELTEN"
-tags+=[encinfo.bytesize].pack("I")
-tags+=encinfo
-ogg_addpacket(tags, false, false, false)
-ogg_flush_headers
-}
-end
-def ogg_flush_headers
-return if @ogg_lastpacket==nil
-$ogg_stream_packetin.call(@ogg, @ogg_lastpacket)
-@ogg_lastpacket=@ogg_lastpacket_data=nil
-EltenAPI::Conference::Core.ogg_flush_pages(@ogg, @ogg_file)
-end
-def ogg_addpacket(data, b_o_s=false, e_o_s=false, writepages=true)
-if @ogg_lastpacket!=nil
-$ogg_stream_packetin.call(@ogg, @ogg_lastpacket);
-if writepages
-og=EltenAPI::Conference::Core.ogg_page_buffer
-while $ogg_stream_pageout.call(@ogg, og) != 0
-page=EltenAPI::Conference::Core.ogg_page_values(og)
-head=EltenNativeStructs.pointer_bytes(page[0], page[1])
-body=EltenNativeStructs.pointer_bytes(page[2], page[3])
-@ogg_file.write(head)
-@ogg_file.write(body)
-end
-end
-end
-if data!=nil
-@packetno+=1
-@ogg_lastpacket_data=data
-@ogg_lastpacket=EltenAPI::Conference::Core.ogg_packet(@ogg_lastpacket_data, data.bytesize, (b_o_s)?(1):(0), (e_o_s)?(1):(0), @granulepos, @packetno)
-end
-end
-def end_save
-  @ogg_mutex.synchronize do
-    next if @ogg.nil?
-    begin
-      time = save_clock
-      save_queued_frames(time)
-      fill_save_gap(time)
-      add_save_silence(1) if @ogg_lastpacket.nil?
-      ogg_addpacket("") if @ogg_lastpacket.nil?
-      EltenAPI::Conference::Core.ogg_packet_set_eos(@ogg_lastpacket, 1)
-      ogg_addpacket(nil)
+  module SaveSilence
+    SaveGap = 0.2
+    SaveWindow = 1.5
+    SaveIdle = 30
+
+    def begin_save(dir, id, savetime)
+      @ogg_mutex.synchronize do
+        return if @ogg || @closing
+        msec = ((Time.now.to_f - savetime) * 1000).round
+        @ogg_file = File.open(File.join(dir, save_path(msec, id)), "wb")
+        begin
+          @ogg = OpusOggWriter.new(@ogg_file, @channels, @preskip)
+          start_save_timeline
+        rescue Exception
+          @ogg_file.close
+          raise
+        end
+      end
+    end
+
+    def end_save
+      @ogg_mutex.synchronize do
+        return unless @ogg
+        begin
+          time = save_clock
+          save_queued_frames(time)
+          fill_save_gap(time)
+          add_save_silence(1) if @ogg.granulepos == 0
+        ensure
+          begin
+            @ogg.close
+          ensure
+            @ogg_file.close
+            @ogg = @ogg_file = nil
+          end
+        end
+      end
+    end
+
+    def fill_save_silence(time = save_clock)
+      @ogg_mutex.synchronize do
+        next if @ogg.nil?
+        commit_save_frames(time)
+        next if !@save_pending.empty? || time - @received_at.to_f < SaveIdle
+        save_queued_frames(time)
+        fill_save_gap(time)
+      end
+    rescue Exception
+      stop_save($!)
+    end
+
+    private
+
+    def save_clock
+      Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+
+    def save_file_name(text)
+      text.to_s.gsub(/[\\\/:*?"<>|\x00-\x1f]/, "_")
+    end
+
+    def save_queued_frames(time)
+      @queue.take_for_save.each { |frame, received_at| @save_pending << [frame, 0, received_at, time] }
+      commit_save_frames(time, true)
+    end
+
+    def save_frame(frame, lostframes, received_at)
+      return if received_at.nil?
+      @ogg_mutex.synchronize do
+        next if @ogg.nil?
+        time = save_clock
+        @save_pending << [frame, lostframes, received_at, time]
+        commit_save_frames(time)
+      end
+    rescue Exception
+      stop_save($!)
+    end
+
+    def stop_save(error)
+      log(2, "Conference: stopping save of #{@username}: #{error.class}: #{error.message}")
+      end_save
+    rescue Exception
+      log(2, "Conference: closing save of #{@username} failed: #{$!.class}: #{$!.message}")
+    end
+
+    def start_save_timeline
+      @save_started_at = @save_heard_at = save_clock
+      @save_pending = []
+    end
+
+    def commit_save_frames(time, all = false)
+      until @save_pending.empty?
+        frame, lostframes, received_at, saved_at = @save_pending.first
+        if received_at < @save_started_at
+          @save_pending.shift
+          next
+        end
+        samples = opus_packet_samples(frame)
+        if received_at - @save_heard_at >= SaveGap
+          break if !all && time - saved_at < SaveWindow
+          add_save_silence(save_gap_frames(samples), samples)
+        else
+          add_save_silence(lostframes, samples)
+        end
+        @save_pending.shift
+        @ogg.write_packet(frame, samples)
+        @save_heard_at = received_at if received_at > @save_heard_at
+      end
+    end
+
+    def save_gap_frames(unit)
+      return 0 if unit <= 0
+      first_at = @save_pending.first[2]
+      position = @ogg.granulepos
+      missing = nil
+      @save_pending.each_with_index do |(frame, lostframes, received_at), i|
+        break if received_at - first_at > SaveWindow
+        samples = opus_packet_samples(frame)
+        position += (i > 0 ? [lostframes, 0].max * samples : 0) + samples
+        gap = ((received_at - @save_started_at) * 48000).to_i - position
+        missing = gap if missing.nil? || gap < missing
+      end
+      missing / unit
+    end
+
+    def fill_save_gap(time)
+      samples = save_frame_samples
+      return if samples <= 0
+      missing = ((time - @save_started_at) * 48000).to_i - samples - @ogg.granulepos
+      add_save_silence(missing / samples)
+    end
+
+    def add_save_silence(frames, samples = save_frame_samples)
+      return if frames <= 0 || samples <= 0
+      total = frames * samples
+      [2880, 960, 480, 240, 120].each do |size|
+        count, total = total.divmod(size)
+        write_silence_packets(count, size)
+      end
+    end
+
+    def write_silence_packets(count, samples)
+      return if count <= 0
+      @silence_packets ||= {}
+      packet = @silence_packets[samples] ||= encode_silence(samples)
+      count.times { @ogg.write_packet(packet, samples) }
+    end
+
+    def encode_silence(samples)
+      encoder = Opus::Encoder.new(48000, @channels)
+      packet = encoder.encode("\0" * (samples * 2 * @channels), samples)
+      raise RuntimeError, "Opus could not encode #{samples} samples of silence" if packet.empty?
+      packet
     ensure
+      encoder&.free
+    end
+
+    def save_frame_samples
+      (@framesize * 48).to_i
+    end
+
+    def opus_packet_samples(packet)
+      toc = packet.to_s.getbyte(0)
+      return save_frame_samples if toc.nil?
+      config = toc >> 3
+      frame = if config < 12
+        [480, 960, 1920, 2880][config % 4]
+      elsif config < 16
+        [480, 960][config % 2]
+      else
+        [120, 240, 480, 960][config % 4]
+      end
+      count = case toc & 3
+      when 0 then 1
+      when 3 then packet.getbyte(1).to_i & 0x3f
+      else 2
+      end
+      samples = frame * count
+      samples > 0 && samples <= 5760 ? samples : save_frame_samples
+    end
+  end
+
+  class SpatialReceiver
+    attr_reader :stream, :listener_x, :listener_y
+
+    def initialize(position, spatialization, channels, format)
+      @position, @spatialization, @channels = position, spatialization, channels
+      @mutex = Mutex.new
+      @stream = Audio::PushStream.new(format: format)
+    end
+
+    def set_mixer(mixer, whisper_mixer = nil)
+      @mutex.synchronize do
+        return if @closing || @target_mixer == mixer
+        mixer.add(@stream)
+        whisper_mixer.add(@whisper) if @whisper
+        @target_mixer = mixer
+      end
+    end
+
+    def update_position
+      @mutex.synchronize do
+        return if @closing
+        @listener_x, @listener_y, @listener_dir = @position.x, @position.y, @position.dir
+        update_gain
+      end
+    end
+
+    def set_hrtf(hrtf)
+      @mutex.synchronize do
+        return if @hrtf.equal?(hrtf) && (!hrtf || @hrtf_effect)
+        @hrtf.remove_effect(@hrtf_effect) if @hrtf_effect
+        @hrtf = hrtf
+        effect = @hrtf&.add_effect(@channels)
+        @hrtf_effect = effect && effect >= 0 ? effect : nil
+      end
+    end
+
+    def free
+      return if @closing
+      @closing = true
+      EltenAPI::Conference::Core.wake_and_join_thread(@thread)
       begin
-        @ogg_file.close
+        set_hrtf(nil)
       ensure
-        $ogg_stream_clear.call(@ogg)
-        @ogg = @ogg_file = @ogg_lastpacket = @ogg_lastpacket_data = nil
+        @mutex.synchronize { close_audio }
+      end
+    rescue Exception
+      log(2, "Conference: #{self.class} free error: #{$!.class}: #{$!.message}")
+    end
+
+    private
+
+    def close_audio
+      @stream&.close
+    end
+
+    def listener_moved?
+      @listener_x != @position.x || @listener_y != @position.y || @listener_dir != @position.dir
+    end
+
+    def update_gain
+      return if @listener_x <= 0 || @listener_y <= 0 || @transmitter_x <= 0 || @transmitter_y <= 0
+      @rx, @ry = ChannelPosition.relative(@transmitter_x, @transmitter_y, @listener_x, @listener_y, @listener_dir, rotate_axes: true)
+      return if @spatialization == 2
+
+      apply_gain(ChannelPosition.gain(@rx, @ry))
+    end
+
+    def apply_gain(gain)
+      if @spatialization == 0 && @rx
+        pan = @rx.clamp(-1, 1)
+        @stream.pan = pan
+        @whisper.pan = pan if @whisper
+      end
+      @stream.volume = gain
+      @whisper.volume = gain if @whisper
+    end
+
+    def spatialize(pcm)
+      x = @absolute_x || @rx
+      y = @absolute_y || (@ry == 0 ? -0.075 : @ry)
+      @hrtf.set_bilinear(@hrtf_effect, $usebilinearhrtf == 1)
+      @hrtf.process(@hrtf_effect, pcm, x, 0, y)
+    end
+  end
+
+  class Receiver < SpatialReceiver
+    include SaveSilence
+
+    attr_reader :decoder, :losses, :username, :volume, :effects
+
+    def initialize(channels, framesize, preskip, spatialization, position, username, volume, whisper: false)
+      @framesize, @preskip, @username = framesize, preskip, username
+      @pcm_format = EltenAPI::Conference::Core.format(channels)
+      format = spatialization == 0 ? @pcm_format : EltenAPI::Conference::Core.format(float: true)
+      super(position, spatialization, channels, format)
+      @whisper = Audio::PushStream.new(format: format) if whisper
+      @effects = Audio::EffectChain.new(@stream)
+      @decoder = Opus::Decoder.new(48000, channels)
+      @ogg_mutex = Mutex.new
+      @queue = FrameQueue.new
+      @losses = []
+      @lastindex = @last_frame_id = 0
+      setvolume(volume)
+      @thread = Thread.new { receive }
+    rescue Exception
+      @decoder&.free
+      @whisper&.close
+      @stream&.close
+      raise
+    end
+
+    def setvolume(volume)
+      @volume = volume.is_a?(Array) ? volume.first : 100
+      update_position
+    end
+
+    def reset
+      @mutex.synchronize { @decoder.reset }
+    end
+
+    def set_vst_target(target = :stream)
+      @mutex.synchronize do
+        @effects.target = target == :preprocessor ? preprocessor : @stream
+      end
+    end
+
+    def preprocess(frame, bitrate = 128)
+      @mutex.synchronize do
+        processor = preprocessor
+        pcm = @predecoder.decode(frame)
+        return "".b if pcm.empty?
+        frames = processor.write_frames(pcm)
+        processed = "\0".b * pcm.bytesize
+        processor.read_pcm_into(processed, frames: frames)
+        @preencoder.bitrate = bitrate * 1000
+        @preencoder.encode(processed, frames)
+      end
+    end
+
+    def put(frame, type = 1, x = -1, y = -1, frame_id = 0, index = -1)
+      return if @closing || !@thread.alive? || (index <= @lastindex && index >= 100)
+      @received_at = save_clock
+      key = index < 100 ? index + 65535 : index
+      @queue.push(key, [frame, type, x, y, frame_id, @received_at])
+      @lastindex = index
+      @thread.wakeup
+    end
+
+    private
+
+    def close_audio
+      begin
+        end_save
+      rescue Exception
+        log(2, "Conference: #{@username} save close error: #{$!.class}: #{$!.message}")
+      end
+      @effects.close
+      @preprocessor&.close
+      @predecoder&.free
+      @preencoder&.free
+      @decoder.free
+      @whisper&.close
+      super
+    end
+
+    def preprocessor
+      @predecoder ||= Opus::Decoder.new(48000, @channels)
+      @preencoder ||= Opus::Encoder.new(48000, @channels)
+      @preprocessor ||= Audio::PushStream.new(format: @pcm_format)
+    end
+
+    def apply_gain(gain)
+      level = @volume > 100 ? 1 + (@volume - 100) / 10.0 : @volume / 100.0
+      super(gain * level)
+    end
+
+    def receive
+      until @closing
+        sleep(0.001)
+        buffer = ($conferencesaudiobuffer || 0).clamp(0, 400)
+        while !@closing && (packet = @queue.pop_if_above(buffer))
+          process_frame(*packet)
+        end
+        Thread.stop unless @closing
+      end
+    rescue Exception
+      log(2, "Conference: Decoding error: #{$!} #{$@}") unless @closing
+    end
+
+    def process_frame(frame, type, x, y, frame_id, received_at)
+      output = type == 3 ? @whisper : @stream
+      lost = 0
+      if @last_frame_id != 0 && frame_id != 0
+        lost = frame_id - @last_frame_id - 1
+        lost += 60000 if frame_id < 100 && @last_frame_id > 59000
+        @losses << lost
+        @losses.shift if @losses.size > 6000
+        @mutex.synchronize do
+          [lost, 3].min.times do
+            pcm = lost == 1 ? @decoder.decode(nil) : @decoder.decode(frame, true)
+            write_audio(output, pcm)
+          end
+        end
+      end
+      @last_frame_id = frame_id
+      update_source(x, y)
+      save_frame(frame, lost, received_at)
+      @mutex.synchronize do
+        written = write_audio(output, @decoder.decode(frame))
+        pending = output.buffered_frames
+        output.discard_frames(pending) if pending - written > buffer_cutoff
+      end
+    end
+
+    def write_audio(output, pcm)
+      return 0 if pcm.empty?
+      return output.write_frames(pcm) if @spatialization == 0
+
+      samples = Audio::PCM.decode(pcm, @pcm_format)
+      if @hrtf_effect && (@absolute_x || (@rx && @stream_x != -1))
+        pcm = spatialize(samples.pack("e*"))
+      elsif @channels == 1
+        stereo = []
+        samples.each { |sample| stereo << sample << sample }
+        pcm = stereo.pack("e*")
+      else
+        pcm = samples.pack("e*")
+      end
+      output.write_frames(pcm)
+    end
+  end
+
+  class Transmitter < Receiver
+    attr_reader :transmitter_x, :transmitter_y
+    attr_accessor :speech_requested, :chat_temp
+
+    def initialize(channels, framesize, preskip, spatialization, position, username, volume = nil)
+      @transmitter_x = @transmitter_y = -1
+      @absolute_x = @absolute_y = 0 if spatialization == 2
+      @speech_requested = false
+      @chat_temp = ""
+      super(channels, framesize, preskip, spatialization, position, username, volume, whisper: true)
+    end
+
+    def move_absolute(x, y)
+      @absolute_x, @absolute_y = x, y
+    end
+
+    def move(x, y)
+      return if x <= 0 || y <= 0
+      @transmitter_x, @transmitter_y = x, y
+      update_position
+    end
+
+    private
+
+    def save_path(msec, id)
+      "transmitters/#{msec}_#{id}_#{save_file_name(@username)}.opus"
+    end
+
+    def buffer_cutoff
+      @pcm_format.frames_for_seconds([($conferencesaudiobuffercutoff || 250) / 1000.0, 0.01].max)
+    end
+
+    def update_source(x, y)
+      return if @spatialization == 2 || !x || !y
+      move(x, y) if x != @transmitter_x || y != @transmitter_y || listener_moved?
+    end
+  end
+
+  class Stream < Receiver
+    attr_reader :stream_x, :stream_y, :user_x, :user_y, :streamid, :userid
+    attr_accessor :name
+
+    def initialize(channels, framesize, preskip, spatialization, position, x, y, streamid, name, userid, username, volume = nil, master_volume = 100)
+      @stream_x = @user_x = x
+      @stream_y = @user_y = y
+      @streamid, @name, @userid = streamid, name, userid
+      @master_volume = master_volume.clamp(0, 100)
+      super(channels, framesize, preskip, spatialization, position, username, volume)
+    end
+
+    def put(frame, frame_id = 0, index = -1)
+      super(frame, 1, nil, nil, frame_id, index)
+    end
+
+    def master_volume=(volume)
+      @master_volume = volume.clamp(0, 100)
+      update_position
+    end
+
+    def set_user_position(x, y)
+      @user_x, @user_y = x, y
+      update_position
+    end
+
+    def move(x, y)
+      return if x <= 0 || y <= 0
+      @stream_x, @stream_y = x, y
+      update_position
+    end
+
+    private
+
+    def save_path(msec, id)
+      "streams/#{msec}_#{id}_#{save_file_name(@username)}_#{save_file_name(@streamid)}.opus"
+    end
+
+    def buffer_cutoff
+      @pcm_format.frames_for_seconds(0.25)
+    end
+
+    def update_source(_x, _y)
+      update_position if listener_moved?
+    end
+
+    def update_gain
+      gain = @master_volume / 100.0
+      if @spatialization != 2 && @listener_x > 0 && @listener_y > 0
+        if @stream_x == -1
+          @rx = @ry = 0
+        else
+          x, y = @stream_x > 0 ? [@stream_x, @stream_y] : [@user_x, @user_y]
+          @rx, @ry = ChannelPosition.relative(x, y, @listener_x, @listener_y, @listener_dir)
+        end
+        gain *= ChannelPosition.gain(@rx, @ry)
+      end
+      apply_gain(gain)
+    end
+  end
+
+  class ChannelObject < SpatialReceiver
+    attr_reader :id, :resid, :transmitter_x, :transmitter_y
+
+    def initialize(id, resid, position, x, y, spatialization, framesize)
+      @id, @resid, @framesize = id, resid, framesize
+      @transmitter_x, @transmitter_y = x, y
+      super(position, spatialization, 2, EltenAPI::Conference::Core.format(float: true))
+      update_position
+      @thread = Thread.new { play }
+    rescue Audio::Error => error
+      playback_failure(error)
+    end
+
+    def take_playback_failure
+      return false if @closing || !@playback_failed || @failure_reported
+      @failure_reported = true
+    end
+
+    def set_mixer(mixer)
+      super unless @playback_failed
+    rescue Audio::Error => error
+      playback_failure(error)
+    end
+
+    private
+
+    def playback_failure(error)
+      return if @closing || @playback_failed
+      @playback_failed = true
+      log(2, "Conference: object #{@id} playback failed: #{error}")
+    end
+
+    def play
+      url = @resid.start_with?("$") ? EltenLink::ConferenceResources.download_url(@resid[1..]) : @resid
+      source = Audio::Decoder.new(url: url, loop: true, float: true)
+      return if @closing
+      mixer = Audio::Mixer.new(format: @stream.format)
+      mixer.add(source)
+      reader = mixer.open_reader
+      render(reader)
+    rescue Exception => error
+      playback_failure(error)
+    ensure
+      reader&.close
+      mixer&.close
+      source&.close
+    end
+
+    def render(reader)
+      format = @stream.format
+      frames = format.frames_for_seconds(@framesize / 1000.0)
+      size = format.bytes_for_frames(frames)
+      buffer = "\0".b * size
+      queue = "".b
+      delay = @framesize / 1000.0 - 0.02
+      limit = format.frames_for_seconds(0.1)
+      until @closing
+        read = reader.read_pcm_into(buffer, frames: frames)
+        break if read.nil?
+        queue << buffer.byteslice(0, format.bytes_for_frames(read))
+        if queue.bytesize < size
+          sleep(0.01)
+          next
+        end
+        pcm = queue.slice!(0, size)
+        update_position if listener_moved?
+        @mutex.synchronize do
+          if @spatialization != 0 && @hrtf_effect && @rx
+            pcm = spatialize(pcm)
+          end
+          @stream.write_frames(pcm)
+        end
+        buffered = @stream.buffered_frames
+        sleep(delay > 0 ? delay : 0.001)
+        sleep(0.02) if buffered > limit
       end
     end
   end
-end
-def put(frame, frame_id=0, index=-1)
-return if @closing
-@lastindex||=0
-if @thread!=nil && @thread.status!=false
-n=index
-n+=65535 if n<100
-if @lastindex<index || index<100
-@received_at = save_clock
-@lastqueue = [frame, index, frame_id, @received_at]
-@queue.push(n, @lastqueue)
-@thread.wakeup
-@lastindex=index
-end
-end
-end
-def free
-@closing=true
-EltenAPI::Conference::Core.wake_and_join_thread(@thread)
-@thread=nil
-begin
-  end_save
-rescue Exception
-  log(2, "Conference: Stream save close error: #{$!.class}: #{$!.message}")
-end
-begin
-set_hrtf(nil)
-rescue Exception
-log(2, "Conference: Stream HRTF free error: "+$!.to_s+" "+$@.to_s)
-end
-@mutex.synchronize {
-Bass::BASS_StreamFree.call(@stream)
-Bass::BASS_StreamFree.call(@preprocessor) if @preprocessor!=nil
-@predecoder.free if @predecoder!=nil
-@preencoder.free if @preencoder!=nil
-@decoder.free
-@stream=nil
-@preprocessor = @preencoder = @predecoder = @decoder=nil
-}
-rescue Exception
-log(2, "Conference: Transmitter free error: "+$!.to_s+" "+$@.to_s)
-end
-def set_vst_target(target=:stream)
-t=nil
-if target == :preprocessor
-preprocessor_init
-end
-if target==:stream
-t=@stream
-elsif target==:preprocessor && @preprocessor!=nil
-t=@preprocessor
-end
-return if t==nil
-@vst_target = t
-for i in 0...@vsts.size
-v=Bass::VST.new(@vsts[i].file, t, @vsts[i].priority)
-v.import(:bank, @vsts[i].export(:bank))
-@vsts[i].free
-@vsts[i]=v
-end
-end
-def preprocessor_init
-if @preprocessor==nil
-@preprocessor = Bass::BASS_StreamCreate.call(48000, @channels, 0x200000, -1, nil)
-@predecoder = Opus::Decoder.new(48000, @channels)
-@preencoder = Opus::Encoder.new(48000, @channels)
-end
-end
-def preprocess(frame, bitrate=128)
-preprocessor_init
-dt = @predecoder.decode(frame)
-@preencoder.bitrate = bitrate*1000
-Bass::BASS_StreamPutData.call(@preprocessor, dt, dt.bytesize)
-nd=""
-while nd.bytesize<dt.bytesize
-plc="\0"*(dt.bytesize-nd.bytesize)
-Bass::BASS_ChannelGetData.call(@preprocessor, plc, plc.bytesize)
-nd+=plc
-end
-nframe = @preencoder.encode(nd, dt.bytesize/2.0/@channels)
-nframe
-end
-def vsts
-@vsts
-end
-def vst_remove(index)
-v=@vsts[index]
-if v!=nil
-@vsts.delete_at(index)
-v.free
-end
-end
-def vst_add(file)
-return if @vst_lastpriority<8
-@vst_lastpriority-=1
-v=Bass::VST.new(file, @vst_target, @vst_lastpriority)
-@vsts.push(v)
-end
-def vst_move(index, pos)
-@vsts.insert(pos, @vsts.delete_at(index))
-vsts_reprioritize
-end
-def vsts_reprioritize
-@vst_lastpriority = 2**31
-for i in 0...@vsts.size
-@vst_lastpriority -= 1
-@vsts[i].priority=@vst_lastpriority
-end
-end
-def volume
-@volume
-end
-private
-def thread
-last_frame_id=0
-until @closing
-sleep(0.001)
-break if @closing
-ab=$conferencesaudiobuffer||0
-ab=0 if ab<0
-ab=400 if ab>400
-while !@closing
-ar = @queue.pop_if_above(ab)
-break if ar==nil
-frame, index, frame_id, received_at = ar
-fid=frame_id
-fid+=60000 if fid>0 && fid<100 && last_frame_id>59000
-lostframes=0
-if last_frame_id!=0
-if frame_id==0
-lostframes=((Time.now.to_f-@lastframetime-@framesize/1000.0)/(@framesize/1000.0)).floor
-else
-lostframes = fid-last_frame_id-1
-@losses.push(lostframes)
-@losses.delete_at(0) while @losses.size>6000
-lf=lostframes
-lf=3 if lf>3
-lf.times {
-pcm=""
-if lostframes==1
-pcm=@decoder.decode(nil) if @decoder!=nil
-else
-pcm=@decoder.decode(frame, true) if @decoder!=nil
-end
-out=""
-if @spatialization==1 || @spatialization==2
-out = pcm.unpack("s*").map{|s|s/32768.0}.pack("f*")
-suc=false
-if @hrtf!=nil && @rx!=nil && @ry!=nil && @stream_x!=-1 && (@spatialization==1)
-suc=true
-if @spatialization==1 || (@rx!=0 || @ry!=0)
-rx=@rx
-rz=@ry
-ry=0
-ry=-0.2 if @spatialization==2
-rz=-0.075 if rz==0
-@hrtf.set_bilinear(@hrtf_effect, ($usebilinearhrtf==1))
-out=@hrtf.process(@hrtf_effect, out, rx, ry, rz)
-else
-rx=@rx
-rz=@ry
-ry=0
-rz=-0.075 if rz==0
-@hrtf.set_bilinear(@hrtf_effect, ($usebilinearhrtf==1))
-out=@hrtf.process(@hrtf_effect, out, rx, ry, rz)
-end
-elsif @channels==1
-rout = out.unpack("f*")
-fout=[]
-rout.each{|f|fout.push(f,f)}
-out=fout.pack("f*")
-end
-else
-out=pcm
-end
-stream=@stream
-Bass::BASS_StreamPutData.call(stream, out, out.bytesize) if stream!=nil
-}
-end
-end
-last_frame_id=frame_id
-update_position if @listener_x!=@position.x || @listener_y!=@position.y || @listener_dir != @position.dir
-save_frame(frame, frame_id == 0 ? 0 : lostframes, received_at)
-@lastframetime=Time.now.to_f
-@mutex.synchronize {
-pcm=""
-pcm=@decoder.decode(frame) if @decoder!=nil
-if @sec!=Time.now.to_i
-@sec=Time.now.to_i
-@fsec=0
-end
-@fsec+=1
-out=""
-if @spatialization==1 || @spatialization==2
-out = pcm.unpack("s*").map{|s|s/32768.0}.pack("f*")
-suc=false
-if @hrtf!=nil && @rx!=nil && @ry!=nil && @stream_x!=-1
-suc=true
-rx=@rx
-rz=@ry
-ry=0
-rz=-0.075 if rz==0
-@hrtf.set_bilinear(@hrtf_effect, ($usebilinearhrtf==1))
-out=@hrtf.process(@hrtf_effect, out, rx, ry, rz)
-elsif @channels==1
-rout = out.unpack("f*")
-fout=[]
-rout.each{|f|fout.push(f,f)}
-out=fout.pack("f*")
-end
-else
-out=pcm
-end
-stream=@stream
-ps=0
-ps=Bass::BASS_StreamPutData.call(stream, out, out.bytesize) if @stream!=nil
-ps+=Bass::BASS_ChannelGetData.call(stream, nil, 0) if stream!=nil
-fl=2
-fl=4 if @spatialization==1 || @spatialization==2
-ch=@channels
-ch=2 if @spatialization==1 || @spatialization==2
-if ps-out.bytesize>48000*ch*fl*0.25
-dt="\0"*ps
-Bass::BASS_ChannelGetData.call(stream, dt, dt.bytesize)
-end
-}
-end
-Thread.stop if !@closing
-end
-rescue Exception
-log(2, "Conference: Decoding error: "+$!.to_s+" "+$@.to_s) if !@closing
-end
-end
-
-class ChannelObject
-attr_reader :stream
-attr_reader :listener_x, :listener_y, :transmitter_x, :transmitter_y
-attr_reader :id, :resid
-def initialize(id, resid, position, transmitter_x, transmitter_y, spatialization, framesize)
-@id, @resid, @framesize = id, resid, framesize
-@transmitter_x, @transmitter_y, @position = transmitter_x, transmitter_y, position
-@listener_x, @listener_y, @listener_dir = position.x, position.y, position.dir
-@stream = Bass::BASS_StreamCreate.call(48000, 2, 0x200000|256, -1, nil)
-@url=resid
-@url=EltenLink::ConferenceResources.download_url(resid[1..-1]) if resid[0..0]=="$"
-@source=0
-@source_mixer = Bass::BASS_Mixer_StreamCreate.call(48000, 2, 0x1000|0x200000|256)
-@hrtf=nil
-@hrtf_effect=nil
-@target_mixer=nil
-@spatialization=spatialization
-@mutex = Mutex.new
-@closing=false
-update_position
-@thread=Thread.new{thread}
-end
-def set_mixer(mixer)
-@mutex.synchronize {
-return if @target_mixer==mixer
-result=Bass::BASS_Mixer_StreamAddChannel.call(mixer, @stream, 0)
-@target_mixer=mixer if result!=0
-result
-}
-end
-def update_position
-@listener_x, @listener_y, @listener_dir = @position.x, @position.y, @position.dir
-if @listener_y>0 && @listener_x>0 && @transmitter_x>0 && @transmitter_y>0
-@rx=(@transmitter_x-@listener_x)/8.0
-@ry=(@transmitter_y-@listener_y)/8.0
-if @position.dir!=0
-sn = Math::sin(Math::PI/180*-@listener_dir)
-cs = Math::cos(Math::PI/180*-@listener_dir)
-px = @rx * cs - @ry * sn; 
-py = @rx * sn + @ry * cs;
-@rx=px
-@ry=py
-end
-@rx=@ry=0 if @transmitter_x==0||@transmitter_y==0
-pos=@rx
-pos=-1 if pos<-1
-pos=1 if pos>1
-vol=(1-Math::sqrt((@ry.abs*0.5)**2+(@rx.abs*0.5)**2))
-vol=0 if vol<0
-@mutex.synchronize {
-if @spatialization==0
-Bass::BASS_ChannelSetAttribute.call(@stream, 3, pos)
-end
-if @spatialization==0 || @spatialization==1
-Bass::BASS_ChannelSetAttribute.call(@stream, 2, vol)
-end
-}
-end
-end
-def set_hrtf(hrtf)
-@mutex.synchronize {
-return if @hrtf.equal?(hrtf) && (@hrtf==nil || (@hrtf_effect.is_a?(Integer) && @hrtf_effect>=0))
-@hrtf.remove_effect(@hrtf_effect) if @hrtf!=nil && @hrtf_effect.is_a?(Integer) && @hrtf_effect>=0
-@hrtf=hrtf
-@hrtf_effect=nil
-if @hrtf!=nil
-effect=@hrtf.add_effect(2)
-@hrtf_effect=effect if effect.is_a?(Integer) && effect>=0
-end
-}
-end
-def free
-@closing=true
-EltenAPI::Conference::Core.wake_and_join_thread(@thread)
-@thread=nil
-begin
-set_hrtf(nil)
-rescue Exception
-log(2, "Conference: Object HRTF free error: "+$!.to_s+" "+$@.to_s)
-end
-@mutex.synchronize {
-Bass::BASS_StreamFree.call(@stream)
-Bass::BASS_StreamFree.call(@source) if @source!=nil && @source!=0
-Bass::BASS_StreamFree.call(@source_mixer)
-@stream=@source=nil
-}
-rescue Exception
-log(2, "Conference: Object free error: "+$!.to_s+" "+$@.to_s)
-end
-private
-def thread
-@source = Bass.create_url_stream(@url, 0, 0x200000|4|256, 0, 0)
-Bass::BASS_Mixer_StreamAddChannel.call(@source_mixer, @source, 0)
-queue="".b
-fsize=(48*@framesize*2*4).to_i
-buf="\0"*fsize
-until @closing
-if (sz=Bass::BASS_ChannelGetData.call(@source_mixer, buf, fsize))>0
-queue += buf.byteslice(0...sz)
-end
-processed=false
-while queue.size>=fsize
-processed=true
-frame=queue.byteslice(0...fsize)
-queue=queue.byteslice(fsize..-1)
-update_position if @listener_x!=@position.x || @listener_y!=@position.y || @listener_dir != @position.dir
-@mutex.synchronize {
-out=frame
-spt=false
-if (@spatialization==1 || @spatialization==2) && @transmitter_x!=0 && @transmitter_y!=0
-suc=false
-if @hrtf!=nil && @rx!=nil && @ry!=nil
-spt=true
-suc=true
-rx=@rx
-rz=@ry
-ry=0
-rz=-0.075 if rz==0
-@hrtf.set_bilinear(@hrtf_effect, ($usebilinearhrtf==1))
-out=@hrtf.process(@hrtf_effect, out, rx, ry, rz)
-end
-end
-ps=0
-ps=Bass::BASS_StreamPutData.call(@stream, out, out.bytesize) if @stream!=nil
-ps+=Bass::BASS_ChannelGetData.call(@stream, nil, 0) if @stream!=nil
-t=ps/48000.0/4/2.0
-sl=@framesize/1000.0-0.02
-sl=0.001 if sl<=0
-sleep(sl)
-if t>0.1
-sleep(0.02)
-end
-}
-end
-sleep(0.01) if !processed
-end
-rescue Exception
-log(2, "Conference: ChannelObject error: "+$!.to_s+" "+$@.to_s) if !@closing
-end
-end
 
 class ChatMessage
 attr_accessor :userid, :username, :message, :time
@@ -1380,347 +831,235 @@ def initialize(userid=0, username="", message="")
 end
 end
 
-class StreamSource
-def initialize
-raise(RuntimeError, "Abstract class")
-end
-def set_mixer(mixer)
-if @mixer!=mixer
-Bass::BASS_Mixer_StreamAddChannel.call(mixer, @stream, 0)
-@mixer=mixer
-end
-end
-def free
-Bass::BASS_StreamFree.call(@stream)
-end
-def stream
-@stream
-end
-def name
-@name||""
-end
-def name=(n)
-@name=n
-end
-def volume
-vol=0
-vl=[0].pack("f")
-Bass::BASS_ChannelGetAttribute.call(@stream, 2, vl)
-vol=(vl.unpack("f").first*100).round
-return vol
-end
-def volume=(vol)
-vol=100 if vol>100
-vol=0 if vol<0
-Bass::BASS_ChannelSetAttribute.call(@stream, 2, (vol/100.0))
-vol
-end
-def frequency
-@freq||=0
-return @freq if @freq!=0
-frq=[0].pack('f')
-Bass::BASS_ChannelGetAttribute.call(@stream,1,frq)
-return (@freq=frq.unpack("f")[0].to_i)
-end
-def position;return 0;end
-def position=(ps);return 0;end
-def scrollable?;false;end
-def toggleable?;false;end
-def toggle;end
-def playing?;false;end
-def play;end
-def pause;end
-end
+  class StreamSource
+    attr_reader :stream
+    attr_accessor :name
 
-class StreamSourceFile < StreamSource
-attr_reader :file
-def initialize(file)
-@file=file
-@name=File.basename(file, File.extname(file)).encode("UTF-8", invalid: :replace, undef: :replace)
-@stream=Bass.create_file_stream_from_path(file, 0, 256|0x200000)
-@paused=false
-end
-def position
-bpos = Bass::BASS_ChannelGetPosition.call(@stream, 0)
-pos=Bass::BASS_ChannelBytes2Seconds.call(@stream, bpos)
-return pos
-end
-def position=(pos)
-pos=0 if pos<0
-bpos=Bass::BASS_ChannelSeconds2Bytes.call(@stream, pos)
-Bass::BASS_ChannelSetPosition.call(@stream, bpos, 0)
-return pos
-end
-def scrollable?;true;end
-def toggleable?;true;end
-def toggle
-if playing?
-pause
-else
-play
-end
-end
-def playing?
-@paused!=true
-end
-def play
-return if @mixer==nil || @mixer==0
-if @paused
-  flags = Bass::BASS_Mixer_ChannelFlags.call(@stream, 0, Bass::BASS_MIXER_CHAN_PAUSE)
-  @paused=false if flags!=-1 && flags!=0xffffffff
-else
-  @paused=false if Bass::BASS_Mixer_StreamAddChannel.call(@mixer, @stream, 0)!=0
-end
-end
-def pause
-flags = Bass::BASS_Mixer_ChannelFlags.call(@stream, Bass::BASS_MIXER_CHAN_PAUSE, Bass::BASS_MIXER_CHAN_PAUSE)
-@paused=true if flags!=-1 && flags!=0xffffffff
-end
-end
+    def set_mixer(mixer)
+      return if @input&.mixer == mixer
+      @input&.remove
+      @input = mixer.add(@stream)
+    end
 
-class StreamSourceURL < StreamSourceFile
-attr_reader :url
-def initialize(url)
-@url=url
-@name=@url
-@stream = Bass.create_url_stream(@url, 0, 256|0x200000, 0, 0)
-@paused=false
-end
-end
+    def volume
+      (@stream.volume * 100).round
+    end
 
-class StreamSourceCard < StreamSource
-attr_reader :cardid
-def initialize(cardid)
-@cardid=cardid
-@name="card"
-if defined?(EltenSystemHelpers) && EltenSystemHelpers.respond_to?(:prepare_os_microphone) && EltenSystemHelpers.prepare_os_microphone != true
-  raise RuntimeError, "Microphone access denied"
-end
-r=Bass::BASS_RecordInit.call(cardid)
-if r==0
-fl=Bass::BASS_GetConfig.call(66)
-t=0
-t=1 if fl==0
-Bass::BASS_SetConfig.call(66, t)
-log(1, "Conference, Record fallback to Wasapi") if fl==0
-log(1, "Conference, Record fallback to DirectSound") if fl==1
-r=Bass::BASS_RecordInit.call(cardid)
-Bass::BASS_SetConfig.call(66, fl)
-end
-Bass::BASS_RecordSetDevice.call(cardid)
-@stream = try_record
-Bass.record_resetdevice
-end
-def free
-Bass::BASS_ChannelStop.call(@stream)
-end
-def try_record
-r=Bass::BASS_RecordStart.call(0, 0, 256, 0, 0)
-if r==0
-r=Bass::BASS_RecordStart.call(0, 0, 0, 0, 0)
-end
-if r==0
-for freq in [192000, 176400, 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 8000]
-r=Bass::BASS_RecordStart.call(freq, 0, 256, 0, 0)
-break if r!=0
-for ch in (1..16).to_a.reverse
-r=Bass::BASS_RecordStart.call(freq, ch, 256, 0, 0)
-break if r!=0
-r=Bass::BASS_RecordStart.call(freq, ch, 0, 0, 0)
-break if r!=0
-end
-break if r!=0
-end
-end
-if r==0
-err=nil
-case Bass::BASS_ErrorGetCode.call
-when 8
-err="BASS_RecordInit has not been successfully called"
-when 46
-err="The device is busy. An existing recording may need to be stopped before starting another one"
-when 37
-err="The recording device is not available. Another application may already be recording with it, or it could be a half-duplex device that is currently being used for playback"
-when 6
-err="The requested format is not supported."
-when 1
-err="There is insufficient memory"
-when -1
-err="Some other mystery problem!"
-end
-if err!=nil
-log(2, "Failed to prepare audio input: #{err}")
-end
-end
-return r
-end
-end
+    def volume=(value)
+      @stream.volume = value.clamp(0, 100) / 100.0
+    end
 
-class OutStream
-attr_accessor :x, :y, :frame_id, :bytes_remaining
-attr_reader :name, :id, :mutex, :buf, :channels, :output, :listener, :encoder, :sources, :locally_muted, :start_time
-def initialize(name, id, channels, x, y, master_volume=100)
-@name, @id, @x, @y = name.encode("UTF-8", invalid: :replace, undef: :replace), id, x, y
-@buf = ""
-@bytes_remaining=0
-@mutex = Mutex.new
-@encoder = Opus::Encoder.new(48000, channels)
-@mixer = Bass::BASS_Mixer_StreamCreate.call(48000, channels, 0x1000|0x200000)
-@output = Bass::BASS_Mixer_StreamCreate.call(48000, channels, 0x1000|0x200000)
-@start_time=Time.now.to_f
-Bass::BASS_ChannelSetAttribute.call(@mixer, 5, 1)
-Bass::BASS_ChannelSetAttribute.call(@mixer, 13, 0.1)
-@channels = channels
-@frame_id = 0
-@out = Bass::BASS_Split_StreamCreate.call(@mixer, 0x200000, nil)
-@listener = Bass::BASS_Split_StreamCreate.call(@mixer, 0x200000, nil)
-Bass::BASS_Mixer_StreamAddChannel.call(@output, @out, 0)
-@sources=[]
-@locally_muted=false
-@relvolume=1
-@target_mixer=nil
-@master_volume=[[master_volume, 0].max, 100].min
-self.volume=100
-end
-def add_source(source)
-source.set_mixer(@mixer)
-@sources.push(source)
-return source
-end
-def add_file(file)
-s=StreamSourceFile.new(file)
-s.volume=100
-add_source(s)
-return s
-end
-def add_url(url)
-s=StreamSourceURL.new(url)
-s.volume=100
-add_source(s)
-return s
-end
-def add_card(cardid)
-s=StreamSourceCard.new(cardid)
-s.volume=100
-add_source(s)
-return s
-end
-def remove_source(index)
-s=@sources[index]
-if s!=nil
-s.free
-@sources.delete(s)
-end
-end
-def toggle_source(source)
-return nil if !@sources.include?(source)
-@mutex.synchronize {
-source.toggle
-if !active_source?
-@bytes_remaining=0
-end
-}
-end
-def active_source?
-@sources.any?{|source|!source.toggleable? || source.playing?}
-end
-def set_user_position(x, y, dir)
-rx=0
-ry=0
-if x>0 && y>0
-if @x>0
-rx=(@x-x)/8.0
-ry=(@y-y)/8.0
-elsif @x==-1
-rx=0
-ry=0
-else
-rx=0
-ry=0
-end
-if dir!=0 && rx!=0 && ry!=0
-sn = Math::sin(Math::PI/180*-dir)
-cs = Math::cos(Math::PI/180*-dir)
-px = rx * cs - ry * sn
-py = rx * sn + ry * cs
-rx=px
-ry=py
-end
-pos=rx
-pos=-1 if pos<-1
-pos=1 if pos>1
-@relvolume=(1-Math::sqrt((ry.abs*0.5)**2+(rx.abs*0.5)**2))
-@relvolume=0 if @relvolume<0
-@mutex.synchronize {
-Bass::BASS_ChannelSetAttribute.call(@listener, 3, pos)
-}
-self.volume=volume
-end
-end
-def volume
-vol=0
-@mutex.synchronize {
-vl=[0].pack("f")
-Bass::BASS_ChannelGetAttribute.call(@out, 2, vl)
-vol=(vl.unpack("f").first*100).round
-}
-return vol
-end
-def volume=(vol)
-vol=100 if vol>100
-vol=0 if vol<0
-@mutex.synchronize {
-Bass::BASS_ChannelSetAttribute.call(@out, 2, (vol/100.0))
-if !@locally_muted
-Bass::BASS_ChannelSetAttribute.call(@listener, 2, (vol/100.0*@master_volume/100.0*@relvolume))
-end
-}
-vol
-end
-def master_volume=(vol)
-vol=100 if vol>100
-vol=0 if vol<0
-@master_volume=vol
-unless @locally_muted
-current_volume=volume
-@mutex.synchronize {
-Bass::BASS_ChannelSetAttribute.call(@listener, 2, (current_volume/100.0*@master_volume/100.0*@relvolume))
-}
-end
-vol
-end
-def locally_muted=(mt)
-if mt==true
-@mutex.synchronize {
-Bass::BASS_ChannelSetAttribute.call(@listener, 2, 0)
-}
-else
-vol=volume
-@mutex.synchronize {
-Bass::BASS_ChannelSetAttribute.call(@listener, 2, (vol/100.0*@master_volume/100.0*@relvolume))
-}
-end
-@locally_muted = (mt==true)
-end
-def set_mixer(mixer)
-@mutex.synchronize {
-return if @target_mixer==mixer
-result=Bass::BASS_Mixer_StreamAddChannel.call(mixer, @listener, 0)
-@target_mixer=mixer if result!=0
-result
-}
-end
-def free
-@sources.each{|s|s.free}
-@sources.clear
-Bass::BASS_StreamFree.call(@mixer) if @mixer!=nil
-Bass::BASS_StreamFree.call(@output) if @output!=nil
-@encoder.free if @encoder!=nil
-@channels=0
-@mixer=@output=nil
-@encoder=nil
-end
-end
+    def frequency
+      @stream.format.sample_rate
+    end
+
+    def scrollable?
+      false
+    end
+
+    def toggleable?
+      false
+    end
+
+    def free
+      @stream.close
+    end
+  end
+
+  class StreamSourceFile < StreamSource
+    attr_reader :file
+
+    def initialize(file)
+      @file = file
+      @name = File.basename(file, File.extname(file)).encode("UTF-8", invalid: :replace, undef: :replace)
+      @stream = Audio::Decoder.new(file: file, float: true)
+    end
+
+    def position
+      @stream.position
+    end
+
+    def position=(seconds)
+      @stream.position = [seconds, 0].max
+    end
+
+    def scrollable?
+      true
+    end
+
+    def toggleable?
+      true
+    end
+
+    def playing?
+      !@input&.paused?
+    end
+
+    def play
+      @input&.resume
+    end
+
+    def pause
+      @input&.pause
+    end
+
+    def toggle
+      playing? ? pause : play
+    end
+  end
+
+  class StreamSourceURL < StreamSourceFile
+    attr_reader :url
+
+    def initialize(url)
+      @url = @name = url
+      @stream = Audio::Decoder.new(url: url, float: true)
+    end
+  end
+
+  class StreamSourceCard < StreamSource
+    attr_reader :cardid
+
+    def initialize(cardid)
+      @cardid = cardid
+      @name = "card"
+      @stream = Audio::Capture.open(device: cardid)
+    end
+  end
+
+  module StreamSources
+    def add_source(source, mixer = @stream_mixer)
+      source.set_mixer(mixer)
+      @sources << source
+      source
+    rescue Exception
+      source.free
+      raise
+    end
+
+    def add_file(file)
+      add_source(StreamSourceFile.new(file))
+    end
+
+    def add_url(url)
+      add_source(StreamSourceURL.new(url))
+    end
+
+    def add_card(cardid)
+      add_source(StreamSourceCard.new(cardid))
+    end
+
+    def remove_source(index)
+      @sources.delete_at(index)&.free
+    end
+  end
+
+  include StreamSources
+
+  class OutStream
+    include StreamSources
+
+    attr_accessor :x, :y, :frame_id, :frames_remaining
+    attr_reader :name, :id, :mutex, :buf, :channels, :output, :listener, :encoder, :sources,
+                :locally_muted, :start_time, :volume
+
+    def initialize(name, id, channels, x, y, master_volume = 100)
+      @mutex = Mutex.new
+      @sources = []
+      @name = name.encode("UTF-8", invalid: :replace, undef: :replace)
+      @id, @channels, @x, @y = id, channels, x, y
+      @buf = "".b
+      @frame_id = @frames_remaining = 0
+      @start_time = Time.now.to_f
+      @encoder = Opus::Encoder.new(48000, channels)
+      format = EltenAPI::Conference::Core.format(channels)
+      @stream_mixer = Audio::Mixer.new(format: format, low_latency: true)
+      @splitter = Audio::Splitter.new(@stream_mixer, outputs: 2)
+      @output_mixer = Audio::Mixer.new(format: format)
+      @out = @output_mixer.add(@splitter.output(0))
+      @output = @output_mixer.open_reader
+      @listener = @splitter.output(1)
+      @locally_muted = false
+      @relative_volume = 1.0
+      @master_volume = master_volume.clamp(0, 100)
+      self.volume = 100
+    rescue Exception
+      free
+      raise
+    end
+
+    def set_mixer(mixer)
+      @mutex.synchronize do
+        return if @listener_input&.mixer == mixer
+        @listener_input&.remove
+        @listener_input = mixer.add(@listener)
+      end
+    end
+
+    def toggle_source(source)
+      @mutex.synchronize do
+        return if !@sources.include?(source) || !source.toggleable?
+        source.toggle
+        @frames_remaining = 0 if !active_source?
+      end
+    end
+
+    def active_source?
+      @sources.any? { |source| !source.toggleable? || source.playing? }
+    end
+
+    def set_user_position(x, y, dir)
+      return if x <= 0 || y <= 0
+      rx, ry = @x > 0 ? ChannelPosition.relative(@x, @y, x, y, dir) : [0, 0]
+      @mutex.synchronize do
+        @listener.pan = rx.clamp(-1, 1)
+        @relative_volume = ChannelPosition.gain(rx, ry)
+        update_listener_volume
+      end
+    end
+
+    def volume=(value)
+      @mutex.synchronize do
+        @volume = value.clamp(0, 100)
+        @out.volume = @volume / 100.0
+        update_listener_volume
+      end
+    end
+
+    def master_volume=(value)
+      @mutex.synchronize do
+        @master_volume = value.clamp(0, 100)
+        update_listener_volume
+      end
+    end
+
+    def locally_muted=(muted)
+      @mutex.synchronize do
+        @locally_muted = muted == true
+        update_listener_volume
+      end
+    end
+
+    def free
+      @mutex.synchronize do
+        @sources.each(&:free)
+        @sources.clear
+        @output&.close
+        @output_mixer&.close
+        @splitter&.close
+        @stream_mixer&.close
+        @encoder&.free
+        @channels = 0
+        @output = @encoder = nil
+      end
+    end
+
+    private
+
+    def update_listener_volume
+      @listener.volume = @locally_muted ? 0.0 : @volume * @master_volume * @relative_volume / 10000.0
+    end
+  end
 
 def initialize(nick=nil)
 @closing=false
@@ -1752,7 +1091,6 @@ else
 @username="guest: #{nick}"
 @token="guest"
 end
-Bass.record_prepare
 @muteme=true
 @transmitters={}
 @objects={}
@@ -1775,7 +1113,6 @@ Bass.record_prepare
 @callingplaying=true
 @voip=EltenLink::VoIP.new
 @voip.set_packet_method(:tcp) if $conferencestcponly==1
-@starttime=Time.now.to_f
 @encoder=nil
 @speexdsp=nil
 @speexdsp_echo=nil
@@ -1796,16 +1133,14 @@ Bass.record_prepare
 @voip.on_ping {|t|onping(t)}
 @voip.connect(@username, @token)
 @volumes.clear if @voip.multi_session
-snd=getsound("conference_whisper")
-@whisper_sound=nil
-@whisper_sound=Bass.create_file_stream_from_memory(snd, 256) if snd!=nil
-@device=nil
-@sources=[]
-prepare_mixers
-@recorder_thread = Thread.new {recorder_thread}
-@output_thread = Thread.new {output_thread}
-@saver_thread = Thread.new {saver_thread}
-@processor_thread = Thread.new {processor_thread}
+@device = nil
+@sources = []
+@audio = AudioGraph.new
+@stream_mixer = @audio.streams
+@audio.stream_listener.volume = @stream_volume / 100.0
+snd = getsound("conference_whisper")
+@whisper_sound = Sound.new(stream: snd) if snd
+reset
 @channel_hooks=[]
 @waitingchannel_hooks=[]
 @volumes_hooks=[]
@@ -1820,6 +1155,16 @@ prepare_mixers
 @mystreams_hooks=[]
 @streams_hooks=[]
 @speaker_hooks=[]
+@recorder_thread = Thread.new { recorder_thread }
+@output_thread = Thread.new { output_thread }
+@saver_thread = Thread.new { saver_thread }
+@processor_thread = Thread.new { processor_thread }
+rescue Exception
+  @closing = true
+  @audio&.close
+  @whisper_sound&.close
+  @voip&.free
+  raise
 end
 def filestream(ind=-1)
 if ind==-1
@@ -1925,23 +1270,12 @@ end
 rescue Exception
 end
 def drain_saver
-  return if @saver.nil?
-  loop do
-    buf = "\0" * 2097152
-    sz = Bass::BASS_ChannelGetData.call(@saver, buf, buf.bytesize)
-    break if sz <= 0
-    yield buf.byteslice(0...sz) if block_given?
-    Bass::BASS_Encode_Write.call(@shoutcast, buf, sz) if @shoutcast
-    break if sz < buf.bytesize
+  buf = "\0".b * 2097152
+  while (data = @audio.read_save(buf, drain: true))
+    yield data if block_given?
+    @shoutcast&.write_pcm(data)
+    break if data.bytesize < buf.bytesize
   end
-end
-def saver_read_size(bufsize)
-  return bufsize if @channel_mixer_saver.nil? || @output_stream.nil? || @output_stream == 0 || @channels.to_i <= 0
-  channel = Bass::BASS_Split_StreamGetAvailable.call(@channel_mixer_saver)
-  own = Bass::BASS_StreamPutData.call(@output_stream, nil, 0)
-  return bufsize if channel == 0xFFFFFFFF || own < 0
-  frames = [channel / 8, own / (2 * @channels)]
-  [[frames.min, frames.max - 12000].max * 8, bufsize].min
 end
 def open_vorbis_save(file, float_input: false)
   VorbisSave.new(file, float_input: float_input)
@@ -2054,45 +1388,11 @@ end
 def addg_card(cardid, listen=false)
 log(-1, "Conference: mixing card #{cardid}")
 remove_card if cardstream!=nil
-s=StreamSourceCard.new(cardid)
-@sources.push(s)
-if listen
-s.set_mixer(@stream_mixer)
-else
-s.set_mixer(@output_mixer)
-end
+add_source(StreamSourceCard.new(cardid), listen ? @stream_mixer : @audio.upload)
 end
 def remove_card
 log(-1, "Conference: unmixing cards")
 for s in @sources.find_all{|s|s.is_a?(StreamSourceCard)}.dup
-s.free
-@sources.delete(s)
-end
-end
-def add_file(file)
-s=StreamSourceFile.new(file)
-s.volume=100
-@sources.push(s)
-s.set_mixer(@stream_mixer)
-return s
-end	
-def add_url(url)
-s=StreamSourceURL.new(url)
-s.volume=100
-@sources.push(s)
-s.set_mixer(@stream_mixer)
-return s
-end	
-def add_card(cardid)
-s=StreamSourceCard.new(cardid)
-s.volume=100
-@sources.push(s)
-s.set_mixer(@stream_mixer)
-return s
-end
-def remove_source(index)
-s=@sources[index]
-if s!=nil
 s.free
 @sources.delete(s)
 end
@@ -2104,12 +1404,7 @@ file=@stream_lastfile if file==nil
 @stream_lastfile=file
 if file!=nil
 remove_stream if filestream!=nil
-@stream_mutex.synchronize {
-s=StreamSourceFile.new(file)
-s.volume=100
-@sources.push(s)
-s.set_mixer(@stream_mixer)
-}
+@stream_mutex.synchronize { add_file(file) }
 self.stream_position=position if position!=0 && position!=nil
 @change_hooks.each{|h|h.call("streaming", true)}
 end
@@ -2127,59 +1422,26 @@ end
 def streaming?
 return filestream!=nil
 end
-def input_volume
-vl=[0].pack("f")
-Bass::BASS_ChannelGetAttribute.call(@recordstream, 2, vl)
-vl=vl.unpack("f").first
-if vl<=1
-vol=(vl*100.0).round
-else
-vol=(100+(vl-1)*10.0).round
+attr_reader :input_volume, :volume
+
+def input_volume=(volume)
+  @input_volume = volume.clamp(0, 300)
+  @audio.microphone.volume = @input_volume <= 100 ? @input_volume / 100.0 : 1 + (@input_volume - 100) / 10.0
+  @input_volume
 end
-return vol
+
+def volume=(volume)
+  @volume = volume.clamp(0, 100)
+  @audio.playback.volume = @volume / 100.0
+  @volume
 end
-def input_volume=(vol)
-vol=0 if vol<0
-vol=300 if vol>300
-vl=vol
-if vol<=100
-vl=vol/100.0
-else
-vl=1+(vol-100)/10.0
-end
-Bass::BASS_ChannelSetAttribute.call(@recordstream, 2, (vl))
-@input_volume=vol
-vol
-end
-def volume
-vl=[0].pack("f")
-Bass::BASS_ChannelGetAttribute.call(@listen_mixer_listener, 2, vl)
-return (vl.unpack("f").first*100).round
-end
-def volume=(vol)
-vol=100 if vol>100
-vol=0 if vol<0
-Bass::BASS_ChannelSetAttribute.call(@listen_mixer_listener, 2, (vol/100.0))
-@volume=vol
-vol
-end
+
 def stream_position
-return 0 if filestream==nil
-pos=0
-@stream_mutex.synchronize {
-bpos = Bass::BASS_ChannelGetPosition.call(filestream.stream, 0)
-pos=Bass::BASS_ChannelBytes2Seconds.call(filestream.stream, bpos)
-}
-return pos
+  @stream_mutex.synchronize { filestream&.position || 0 }
 end
-def stream_position=(pos)
-pos=0 if pos<0
-return 0 if filestream==nil
-@stream_mutex.synchronize {
-bpos=Bass::BASS_ChannelSeconds2Bytes.call(filestream.stream, pos)
-Bass::BASS_ChannelSetPosition.call(filestream.stream, bpos, 0)
-}
-return pos
+
+def stream_position=(seconds)
+  @stream_mutex.synchronize { filestream&.position = seconds }
 end
 def toggle_stream
 if filestream!=nil
@@ -2189,54 +1451,46 @@ else
 set_stream
 end
 end
-def stream_volume
-@stream_volume
+attr_reader :stream_volume
+
+def stream_volume=(volume)
+  @stream_volume = volume.clamp(0, 100)
+  @audio.stream_listener.volume = @stream_volume / 100.0
+  @streams.each_value { |stream| stream.master_volume = @stream_volume }
+  @outstreams.each { |stream| stream.master_volume = @stream_volume }
+  @stream_volume
 end
-def stream_volume=(vol)
-vol=100 if vol>100
-vol=0 if vol<0
-@stream_volume=vol
-@stream_mutex.synchronize {
-Bass::BASS_ChannelSetAttribute.call(@stream_mixer_listener, 2, (vol/100.0))
-}
-@streams.each_value{|stream|stream.master_volume=vol}
-@outstreams.each{|stream|stream.master_volume=vol}
-vol
+
+def stream_add_file(file, name = "", x = 0, y = 0)
+  add_outstream(name, x, y) { |stream| stream.add_file(file) }
 end
-def stream_add_empty(name="", x=0, y=0)
-id=@voip.stream_add(name, 2, x, y)
-return nil if id==nil
-s=OutStream.new(name, id, 2, x, y, @stream_volume)
-streams_callback
-return s
+
+def stream_add_url(url, name = "", x = 0, y = 0)
+  add_outstream(name, x, y) { |stream| stream.add_url(url) }
 end
-def stream_add_file(file, name="", x=0, y=0)
-s=stream_add_empty(name, x, y)
-return if s==nil
-s.add_file(file)
-s.set_mixer(@outstreams_mixer)
-@outstreams.push(s)
-streams_callback
-return s
+
+def stream_add_card(cardid, name = "", x = 0, y = 0)
+  add_outstream(name, x, y) { |stream| stream.add_card(cardid) }
 end
-def stream_add_url(url, name="", x=0, y=0)
-s=stream_add_empty(name, x, y)
-return if s==nil
-s.add_url(url)
-s.set_mixer(@outstreams_mixer)
-@outstreams.push(s)
-streams_callback
-return s
+
+def add_outstream(name, x, y)
+  id = @voip.stream_add(name, 2, x, y)
+  return unless id
+  begin
+    stream = OutStream.new(name, id, 2, x, y, @stream_volume)
+    yield stream
+    stream.set_mixer(@audio.outstreams)
+  rescue Exception
+    stream&.free
+    @voip.stream_remove(id)
+    raise
+  end
+  @outstreams << stream
+  streams_callback
+  stream
 end
-def stream_add_card(cardid, name="", x=0, y=0)
-s=stream_add_empty(name, x, y)
-return if s==nil
-s.add_card(cardid)
-s.set_mixer(@outstreams_mixer)
-@outstreams.push(s)
-streams_callback
-return s
-end
+private :add_outstream
+
 def stream_remove(ind)
 if @outstreams[ind]!=nil
 s=@outstreams[ind]
@@ -2256,26 +1510,14 @@ def muted=(mt)
 @muted
 end
 def reset
-@record_mutex.synchronize {
-Bass::BASS_Mixer_ChannelRemove.call(@record) if @record!=nil
-Bass::BASS_ChannelStop.call(@record) if @record!=nil
-Bass.record_prepare
-@record = try_record
-Bass::BASS_ChannelSetAttribute.call(@record, 2, (@input_volume||100)/100.0)
-Bass::BASS_Mixer_StreamAddChannel.call(@record_mixer, @record, 0)
-Bass::BASS_ChannelPlay.call(@record, 0)
-@encoder_mutex.synchronize {
-@speexdsp.noise_reduction=($usedenoising||0)>0 if @speexdsp!=nil
-@encoder.reset if @encoder!=nil
-}
-}
-Bass::BASS_ChannelStop.call(@whisper_mixer)
-Bass::BASS_ChannelStop.call(@listen_mixer_listener)
-Bass::BASS_ChannelSetDevice.call(@whisper_mixer, Bass.cardid)
-Bass::BASS_ChannelSetDevice.call(@listen_mixer_listener, current_device)
-Bass::BASS_ChannelPlay.call(@whisper_mixer, 1)
-Bass::BASS_ChannelPlay.call(@listen_mixer_listener, 1)
-Bass::BASS_SetDevice.call(Bass.cardid)
+  @record_mutex.synchronize do
+    @audio.reset_capture(@input_volume / 100.0)
+    @encoder_mutex.synchronize do
+      @speexdsp.noise_reduction = ($usedenoising || 0) > 0 if @speexdsp
+      @encoder&.reset
+    end
+  end
+  @audio.play(current_device)
 end
 
 def set_device(dev)
@@ -2286,18 +1528,10 @@ reset
 end
 
 def current_device
-return Bass.cardid if @device==nil
-id=nil
-soundcards=Bass.soundcards
-id = soundcards.map{|c|c.name}.index(@device)
-if id==nil
-log(1, "Conference: cannot find device named #{@device.b}, found: #{soundcards.compact.map{|c|c.b}.join(", ")}")
-id=Bass.cardid
-else
-Bass::BASS_Init.call(id, 48000, 4, $hwnd||0, nil)
-Bass::BASS_SetDevice.call(Bass.cardid)
-end
-return id
+  return unless @device
+  device = Audio.output_devices.find { |card| card.name == @device && card.enabled? }
+  log(1, "Conference: cannot find device named #{@device}") unless device
+  device
 end
 
 def effective_volume(id, name)
@@ -2335,8 +1569,8 @@ end
 
 def apply_monitor_mutes
   _, @muteme, _, streams_muted = effective_volume(@voip.uid, @username)
-  Bass::BASS_ChannelSetAttribute.call(@myself_mixer, 2, @muteme ? 1.0 : 0.0)
-  Bass::BASS_ChannelSetAttribute.call(@outstreams_mixer, 2, streams_muted ? 1.0 : 0.0)
+  @audio.monitor.volume = @muteme ? 1.0 : 0.0
+  @audio.outstreams.volume = streams_muted ? 1.0 : 0.0
 end
 def streamid_setvolume(id, volume, mute)
 volume=100 if volume>100
@@ -2568,12 +1802,6 @@ log(2, "Conference: subs error: "+$!.to_s+" "+$@.to_s)
 end
 begin
 shoutcast_stop
-Bass::BASS_ChannelStop.call(@record)
-Bass::BASS_StreamFree.call(@record_mixer)
-Bass::BASS_StreamFree.call(@recordstream)
-Bass::BASS_StreamFree.call(@outstreams_mixer)
-Bass::BASS_StreamFree.call(@channel_mixer)
-Bass::BASS_StreamFree.call(@whisper_mixer)
 @outstreams.each{|stream|stream.free}
 @outstreams.clear
 if subs
@@ -2584,20 +1812,13 @@ if subs
 @hrtf.free if @hrtf!=nil
 end
 end
-Bass.free_stream(@whisper_sound) if @whisper_sound!=nil
+@whisper_sound&.close
 @whisper_sound=nil
 rescue Exception
 log(2, "Conference: Free error: "+$!.to_s+" "+$@.to_s)
 end
 begin
-Bass::BASS_StreamFree.call(@stream_mixer)
-Bass::BASS_StreamFree.call(@myself_mixer)
-Bass::BASS_StreamFree.call(@listen_mixer)
-Bass::BASS_StreamFree.call(@processor_mixer)
-Bass::BASS_StreamFree.call(@output) if @output!=0
-Bass::BASS_StreamFree.call(@output_stream) if @output_stream!=0
-Bass::BASS_StreamFree.call(@output_mixer)
-Bass::BASS_StreamFree.call(@saver)
+@audio.close
 rescue Exception
 log(2, "Conference: Free error: "+$!.to_s+" "+$@.to_s)
 end
@@ -2685,6 +1906,10 @@ def whisper=(target)
   play_sound(target.positive? ? "recording_start" : "recording_stop")
   target
 end
+def take_object_playback_failure(id, resid)
+  object = @objects[id]
+  object && object.resid == resid && object.take_playback_failure
+end
 def object_add(resid, name, x, y)
 log(-1, "Conference: adding object #{name} at #{x}, #{y}")
 @voip.object_add(resid, name, x, y)
@@ -2742,6 +1967,23 @@ end
 def chat
 @chat.dup
 end
+def start_group_ringback(call_id)
+  @encoder_mutex.synchronize do
+    return if @closing || !@voip.connected || Conference.channel.call_id != call_id || Configuration.soundthemeactivation == false
+    return if @transmitters.any? { |uid, peer| uid != @voip.uid && !peer.username.casecmp?(@username) }
+
+    calling_play
+    if @callingplayer
+      @group_ringback_deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + ConferenceCalls::Connection::INVITATION_TIMEOUT
+      @group_ringback_id = call_id
+      calling_stop if @closing
+    end
+  end
+end
+def update_group_ringback(call_id)
+  return unless @group_ringback_id
+  calling_stop if call_id != @group_ringback_id || !@voip.connected || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= @group_ringback_deadline
+end
 def calling_play(peer=nil)
 @expected_peer=peer
 calling_stop
@@ -2759,6 +2001,7 @@ log(2, "Conference: calling sound: "+$!.to_s+" "+$@.to_s)
 play_sound("calling") rescue nil
 end
 def calling_stop
+@group_ringback_id=nil
 if @callingplayer!=nil
 @callingplayer.close rescue nil
 @callingplayer=nil
@@ -2769,71 +2012,44 @@ $bgplayer=nil
 end
 @callingplaying=false
 end
-def vsts(userid=0)
-if userid==0
-@vsts
-elsif @transmitters[userid]!=nil
-@transmitters[userid].vsts
-else
-[]
+def effect_chain(userid)
+  userid == 0 ? @audio.effects : @transmitters[userid]&.effects
 end
+private :effect_chain
+
+def vsts(userid = 0)
+  effect_chain(userid)&.effects || []
 end
+
 def vst_remove(index, userid)
-if userid==0
-v=@vsts[index]
-if v!=nil
-@vsts.delete_at(index)
-v.free
+  effect_chain(userid)&.remove(index)
 end
-elsif @transmitters[userid]!=nil
-@transmitters[userid].vst_remove(index)
+
+def vst_add(file, userid = 0)
+  effect_chain(userid)&.add(file)
 end
+
+def vst_move(index, pos, userid = 0)
+  effect_chain(userid)&.move(index, pos)
 end
-def vst_add(file, userid=0)
-if userid==0
-return if @vst_lastpriority<8
-@vst_lastpriority-=1
-v=Bass::VST.new(file, @record_mixer, @vst_lastpriority)
-@vsts.push(v)
-elsif @transmitters[userid]!=nil
-@transmitters[userid].vst_add(file)
+
+def shoutcast_start(server, pass, name = nil, pub = false, bitrate = 128)
+  shoutcast_stop
+  broadcast = Audio::Broadcast.new(server: server, password: pass, name: name,
+    public: pub, bitrate: bitrate, format: @audio.saver.format)
+  @saver_mutex.synchronize { @shoutcast = broadcast }
+  @change_hooks.each { |hook| hook.call("shoutcast", true) }
+rescue Audio::EncodingError => error
+  log(2, "Conference: #{error.message}")
 end
-end
-def vst_move(index, pos, userid=0)
-if userid==0
-@vsts.insert(pos, @vsts.delete_at(index))
-vsts_reprioritize
-elsif @transmitters[userid]!=nil
-@transmitters[userid].vst_move(index, pos)
-end
-end
-def vsts_reprioritize(userid=0)
-if userid==0
-@vst_lastpriority = 2**31
-for i in 0...@vsts.size
-@vst_lastpriority -= 1
-@vsts[i].priority=@vst_lastpriority
-end
-elsif @transmitters[userid]!=nil
-@transmitters[userid].vsts_reprioritize
-end
-end
-def shoutcast_start(server, pass, name=nil, pub=false, bitrate=128)
-log(-1, "Starting shoutcast stream to #{server}")
-shoutcast_stop
-@shoutcast = Bass::BASS_StreamCreate.call(48000, 2, 0x200000|256, -1, nil)
-@shoutcast_enc = Bass::BASS_Encode_MP3_Start.call(@shoutcast, "-b #{bitrate}", 32, nil, nil)
-s=Bass::BASS_Encode_CastInit.call(@shoutcast_enc, server, pass, "audio/mpeg", name, nil, nil, nil, nil, bitrate, (pub==true)?(1):(0))
-@change_hooks.each{|h|h.call("shoutcast", true)} if s!=0
-end
+
 def shoutcast_stop
-if @shoutcast!=nil
-log(-1, "Stopping shoutcast stream")
-Bass::BASS_Encode_Stop.call(@shoutcast)
-Bass::BASS_StreamFree.call(@shoutcast)
-@shoutcast=nil
-@change_hooks.each{|h|h.call("shoutcast", false)}
-end
+  @saver_mutex.synchronize do
+    return unless @shoutcast
+    @shoutcast.close
+    @shoutcast = nil
+  end
+  @change_hooks.each { |hook| hook.call("shoutcast", false) }
 end
 def streams_callback
 hs={streams: @outstreams.map{|s| {name: s.name.encode("UTF-8", invalid: :replace, undef: :replace), sources: sources_builder(s.sources), volume: s.volume, x: s.x, y: s.y, locally_muted: s.locally_muted}}, sources: sources_builder(@sources)}
@@ -2857,107 +2073,10 @@ end
 def sources_builder(s)
 return s.map{|c| {name: c.name.encode("UTF-8", invalid: :replace, undef: :replace), volume: c.volume, scrollable: c.scrollable?, toggleable: c.toggleable?}}
 end
-def prepare_mixers
-@output_mixer = Bass::BASS_Mixer_StreamCreate.call(48000, 2, 0x200000|0x1000)
-@whisper_mixer = Bass::BASS_Mixer_StreamCreate.call(48000, 2, 0x1000|256)
-Bass::BASS_ChannelSetAttribute.call(@whisper_mixer, 13, 0.1)
-Bass::BASS_ChannelSetAttribute.call(@whisper_mixer, 5, 1)
-@channel_mixer = Bass::BASS_Mixer_StreamCreate.call(48000, 2, 0x200000|0x1000|256)
-@channel_mixer_saver = Bass::BASS_Split_StreamCreate.call(@channel_mixer, 0x1000|0x200000, nil)
-@channel_mixer_listener = Bass::BASS_Split_StreamCreate.call(@channel_mixer, 0x200000, nil)
-Bass::BASS_ChannelSetAttribute.call(@channel_mixer, 13, 0.1)
-Bass::BASS_ChannelSetAttribute.call(@channel_mixer, 5, 1)
-Bass::BASS_ChannelSetAttribute.call(@channel_mixer_listener, 13, 0.1)
-Bass::BASS_ChannelSetAttribute.call(@channel_mixer_listener, 5, 1)
-Bass::BASS_ChannelSetAttribute.call(@channel_mixer_saver, 13, 0.1)
-Bass::BASS_ChannelSetAttribute.call(@channel_mixer_saver, 5, 1)
-@myself_mixer = Bass::BASS_Mixer_StreamCreate.call(48000, 2, 0x200000|0x1000|256)
-Bass::BASS_ChannelSetAttribute.call(@myself_mixer, 13, 0.1)
-Bass::BASS_ChannelSetAttribute.call(@myself_mixer, 5, 1)
-@listen_mixer = Bass::BASS_Mixer_StreamCreate.call(48000, 2, 0x200000|0x1000|256)
-@listen_mixer_listener = Bass::BASS_Split_StreamCreate.call(@listen_mixer, 0, nil)
-@listen_mixer_preprocessor = Bass::BASS_Split_StreamCreate.call(@listen_mixer, 0x1000|0x200000, nil)
-@processor_mixer = Bass::BASS_Mixer_StreamCreate.call(48000, 2, 0x200000|0x1000)
-Bass::BASS_Mixer_StreamAddChannel.call(@processor_mixer, @listen_mixer_preprocessor, 0x4000)
-Bass::BASS_ChannelSetAttribute.call(@listen_mixer, 13, 0.1)
-Bass::BASS_ChannelSetAttribute.call(@listen_mixer, 5, 1)
-Bass::BASS_ChannelSetAttribute.call(@listen_mixer_listener, 13, 0.1)
-Bass::BASS_ChannelSetAttribute.call(@listen_mixer_listener, 5, 1)
-Bass::BASS_ChannelPlay.call(@listen_mixer_listener, 1)
-Bass::BASS_ChannelPlay.call(@whisper_mixer, 1)
-@saver = Bass::BASS_Mixer_StreamCreate.call(48000, 2, 0x200000|0x1000|256)
-Bass::BASS_ChannelSetAttribute.call(@saver, 13, 0.1)
-Bass::BASS_ChannelSetAttribute.call(@saver, 5, 1)
-Bass::BASS_Mixer_StreamAddChannel.call(@listen_mixer, @channel_mixer_listener, 0)
-Bass::BASS_Mixer_StreamAddChannel.call(@listen_mixer, @myself_mixer, 0)
-Bass::BASS_Mixer_StreamAddChannel.call(@saver, @channel_mixer_saver, 0)
-@output = 0
-@output_stream=0
-@stream_mixer = Bass::BASS_Mixer_StreamCreate.call(48000, 2, 0x1000|0x200000|256)
-Bass::BASS_ChannelSetAttribute.call(@stream_mixer, 5, 1)
-Bass::BASS_ChannelSetAttribute.call(@stream_mixer, 13, 0.1)
-@stream_mixer_listener = Bass::BASS_Split_StreamCreate.call(@stream_mixer, 0x200000, nil)
-Bass::BASS_ChannelSetAttribute.call(@stream_mixer_listener, 5, 1)
-Bass::BASS_ChannelSetAttribute.call(@stream_mixer_listener, 13, 0.1)
-Bass::BASS_ChannelSetAttribute.call(@stream_mixer_listener, 2, (@stream_volume/100.0))
-@stream_mixer_uploader = Bass::BASS_Split_StreamCreate.call(@stream_mixer, 0x200000, nil)
-Bass::BASS_ChannelSetAttribute.call(@stream_mixer_uploader, 5, 1)
-Bass::BASS_ChannelSetAttribute.call(@stream_mixer_uploader, 13, 0.1)
-Bass::BASS_Mixer_StreamAddChannel.call(@myself_mixer, @stream_mixer_listener, 0)
-Bass::BASS_Mixer_StreamAddChannel.call(@output_mixer, @stream_mixer_uploader, 0)
-@outstreams_mixer = Bass::BASS_Mixer_StreamCreate.call(48000, 2, 0x200000|0x1000|256)
-Bass::BASS_ChannelSetAttribute.call(@outstreams_mixer, 13, 0.1)
-Bass::BASS_ChannelSetAttribute.call(@outstreams_mixer, 5, 1)
-Bass::BASS_Mixer_StreamAddChannel.call(@myself_mixer, @outstreams_mixer, 0)
-@record = try_record
-@record_mixer = Bass::BASS_Mixer_StreamCreate.call(48000, 2, 0x1000|0x200000)
-@vsts = []
-@vst_lastpriority = 2**31
-@shoutcast=nil
-Bass::BASS_Mixer_StreamAddChannel.call(@record_mixer, @record, 0)
-@recordstream = Bass::BASS_StreamCreate.call(48000, 2, 0x200000, -1, nil)
-Bass::BASS_Mixer_StreamAddChannel.call(@output_mixer, @recordstream, 0x4000)
-reset
-end
-def try_record
-r=Bass::BASS_RecordStart.call(0, 0, 256, 0, 0)
-if r==0
-r=Bass::BASS_RecordStart.call(0, 0, 0, 0, 0)
-end
-if r==0
-for freq in [48000, 44100, 96000, 88200, 192000, 176400, 384000, 64000, 32000, 24000, 22050, 16000, 8000]
-r=Bass::BASS_RecordStart.call(freq, 0, 256, 0, 0)
-break if r!=0
-for ch in (1..16).to_a.reverse
-r=Bass::BASS_RecordStart.call(freq, ch, 256, 0, 0)
-break if r!=0
-r=Bass::BASS_RecordStart.call(freq, ch, 0, 0, 0)
-break if r!=0
-end
-break if r!=0
-end
-end
-if r==0
-err=nil
-case Bass::BASS_ErrorGetCode.call
-when 8
-err="BASS_RecordInit has not been successfully called"
-when 46
-err="The device is busy. An existing recording may need to be stopped before starting another one"
-when 37
-err="The recording device is not available. Another application may already be recording with it, or it could be a half-duplex device that is currently being used for playback"
-when 6
-err="The requested format is not supported."
-when 1
-err="There is insufficient memory"
-when -1
-err="Some other mystery problem!"
-end
-if err!=nil
-log(2, "Failed to prepare audio input: #{err}")
-end
-end
-return r
+def play_whisper
+  return unless @whisper_sound
+  @whisper_sound.volume = $volume / 100.0 if $volume
+  @whisper_sound.play
 end
 def onreceive(userid, type, message, p1, p2, p3, p4, index)
 return if @closing
@@ -2995,20 +2114,14 @@ end
 elsif type==3
 transmitter=@transmitters[userid]
 return if transmitter==nil
-if @whisper_sound!=nil
-Bass::BASS_ChannelSetAttribute.call(@whisper_sound, 2, ($volume/100.0)) if $volume!=nil
-Bass::BASS_ChannelPlay.call(@whisper_sound,0)
-end
+play_whisper
 pos_x=@position.x
 pos_y=@position.y
 transmitter.put(message, type, pos_x, pos_y, 0, index)
 elsif type==4
 transmitter=@transmitters[userid]
 return if transmitter==nil
-if @whisper_sound!=nil
-Bass::BASS_ChannelSetAttribute.call(@whisper_sound, 2, ($volume/100.0)) if $volume!=nil
-Bass::BASS_ChannelPlay.call(@whisper_sound,0)
-end
+play_whisper
 pos_x=@position.x
 pos_y=@position.y
 begin
@@ -3201,13 +2314,8 @@ end
 @hrtf_spatialization=spatialization
 end
 if params['channel']['channels']!=@channels
-Bass::BASS_StreamFree.call(@output) if @output!=0
-Bass::BASS_StreamFree.call(@output_stream) if @output_stream!=0
-@output = Bass::BASS_Mixer_StreamCreate.call(48000, params['channel']['channels'], 0x200000|0x1000)
-@output_stream = Bass::BASS_StreamCreate.call(48000, params['channel']['channels'], 0x200000, -1, nil)
-Bass::BASS_Mixer_StreamAddChannel.call(@output, @output_mixer, 0)
-Bass::BASS_Mixer_StreamAddChannel.call(@saver, @output_stream, 0)
-@channels=params['channel']['channels']
+@saver_mutex.synchronize { @audio.channels = params['channel']['channels'] }
+@channels = params['channel']['channels']
 for t in @transmitters.keys
 @transmitters[t].free
 @transmitters.delete(t)
@@ -3244,9 +2352,9 @@ pch=true
 end
 @user_hooks.each{|h|h.call(true, u['name'], uid)} if frs==false
 log(-1, "Conference: registering new transmitter #{uid}")
-@transmitters[uid] = Transmitter.new(params['channel']['channels'], params['channel']['framesize'], @encoder.preskip, @starttime, params['channel']['spatialization'], @position, u['name'], effective_volume(uid, u['name']))
+@transmitters[uid] = Transmitter.new(params['channel']['channels'], params['channel']['framesize'], @encoder.preskip, params['channel']['spatialization'], @position, u['name'], effective_volume(uid, u['name']))
 @transmitters[uid].set_hrtf(@hrtf) if params['channel']['spatialization']==1 || params['channel']['spatialization']==2
-@transmitters[uid].set_mixer(@channel_mixer, @whisper_mixer)
+@transmitters[uid].set_mixer(@audio.channel, @audio.whispers)
 if params['channel']['spatialization']==2
 @transmitters[uid].move_absolute(x,y)
 end
@@ -3272,12 +2380,12 @@ oid=o['id']
 upobjects.push(oid)
 if @objects.include?(oid)
 @objects[oid].set_hrtf(@hrtf)
-@objects[oid].set_mixer(@channel_mixer)
+@objects[oid].set_mixer(@audio.channel)
 else
 log(-1, "Conference: registering new object #{o['name']}")
 @objects[oid] = ChannelObject.new(oid, o['resid'], @position, o['x'], o['y'], params['channel']['spatialization'], params['channel']['framesize'])
 @objects[oid].set_hrtf(@hrtf) if params['channel']['spatialization']==1 || params['channel']['spatialization']==2
-@objects[oid].set_mixer(@channel_mixer)
+@objects[oid].set_mixer(@audio.channel)
 end
 end
 for o in @objects.keys
@@ -3287,9 +2395,6 @@ log(-1, "Conference: unregistering object #{o}")
 @objects.delete(o)
 end
 end
-for s in @outstreams
-s.set_mixer(@channel_mixer)
-end
 if params['channel']['streams'].is_a?(Array)
 upstreams=[]
 for s in params['channel']['streams']
@@ -3297,14 +2402,14 @@ sid=s['id']
 upstreams.push(sid)
 if @streams.include?(sid)
 @streams[sid].set_hrtf(@hrtf)
-@streams[sid].set_mixer(@channel_mixer)
+@streams[sid].set_mixer(@audio.channel)
 else
 log(-1, "Conference: registering new stream #{s['name']}")
 username=""
 username=@transmitters[s['user']].username if @transmitters[s['user']]!=nil
-@streams[sid] = Stream.new(s['channels'], params['channel']['stream_framesize'], @encoder.preskip, @starttime, params['channel']['spatialization'], @position, s['x'], s['y'], s['id'], s['name'], s['user'], username, nil, @stream_volume)
+@streams[sid] = Stream.new(s['channels'], params['channel']['stream_framesize'], @encoder.preskip, params['channel']['spatialization'], @position, s['x'], s['y'], s['id'], s['name'], s['user'], username, nil, @stream_volume)
 @streams[sid].set_hrtf(@hrtf) if params['channel']['spatialization']==1 || params['channel']['spatialization']==2
-@streams[sid].set_mixer(@channel_mixer)
+@streams[sid].set_mixer(@audio.channel)
 @streams[sid].set_user_position(@transmitters[s['user']].transmitter_x, @transmitters[s['user']].transmitter_y) if @transmitters[s['user']]!=nil and @transmitters[s['user']].transmitter_x>0
 @fullsave_members_mutex.synchronize { begin_member_save(@streams[sid], sid) if @fullsave_dir }
 end
@@ -3384,252 +2489,193 @@ return $conference_pushtotalk_held != true
 end
 return false
 end
+
 def recorder_thread
-bufsize = 384000
-buf="\0"*bufsize
-queued = "".b
-vorqueued="".b
-until @closing
-sleep(@sltime)
-break if @closing
-sf=@framesize
-sf=2.5 if sf==0 || sf==nil
-sf=@speexdsp_framesize if @speexdsp_framesize!=nil and @speexdsp_framesize>0
-sf=(sf*48*2*2).to_i
-sz=0
-@record_mutex.synchronize {
-if (sz=Bass::BASS_ChannelGetData.call(@record_mixer, buf, bufsize))>0
-queued<<buf.byteslice(0...sz)
+  input = @audio.recording
+  buffer = "\0".b * 384000
+  queued = "".b
+  until @closing
+    sleep(@sltime)
+    break if @closing
+    duration = @speexdsp_framesize.to_f > 0 ? @speexdsp_framesize : @framesize
+    samples = input.format.frames_for_seconds(duration.to_f / 1000)
+    size = input.format.bytes_for_frames(samples > 0 ? samples : 120)
+    count = @record_mutex.synchronize { input.read_pcm_into(buffer) }.to_i
+    next if count == 0
+    queued << buffer.byteslice(0, input.format.bytes_for_frames(count))
+    processed = "".b
+    while queued.bytesize >= size
+      frame = queued.slice!(0, size)
+      muted = is_muted
+      if muted != !!@last_muted
+        @last_muted = muted
+        play_sound(muted ? "conference_pushout" : "conference_pushin") if @pushtotalk
+      end
+      if !muted && @chid && @chid != 0
+        if $useechocancellation.to_i > 0 && @speexdsp_echo
+          reference = @lastframe_mutex.synchronize { @lastframe }
+          frame = @speexdsp_echo.cancellation(frame, reference.byteslice(0, size)) if reference.bytesize >= size
+        end
+        frame = @speexdsp.process(frame) if @speexdsp && $usedenoising.to_i > 0
+      else
+        frame = "\0".b * size
+      end
+      processed << frame
+      @audio.microphone.write_frames(frame)
+    end
+    @fullsave_mutex.synchronize { @fullsave_myrec&.push(processed) } unless processed.empty?
+    reset if count > 24000
+  end
 end
-}
-f=queued.bytesize/sf*sf
-io = StringIO.new(queued.byteslice(0...f)).binmode
-queued=queued.byteslice(f..-1)
-until io.eof?
-frame=io.read(sf)
-@last_muted||=false
-im=is_muted
-if im!=@last_muted
-@last_muted=im
-if @pushtotalk==true
-if !im
-play_sound("conference_pushin")
-else
-play_sound("conference_pushout")
-end
-end
-end
-if !im && @chid!=0 && @chid!=nil
-if $useechocancellation!=nil && $useechocancellation>0
-@lastframe_mutex.synchronize {
-if @lastframe!="" && @speexdsp_echo!=nil && @lastframe.bytesize>=sf
-frame = @speexdsp_echo.cancellation(frame, @lastframe.byteslice(0...sf)) if $useechocancellation!=nil && $useechocancellation>0
-end
-}
-end
-frame=@speexdsp.process(frame) if @speexdsp!=nil && ($usedenoising||0)>0
-vorqueued+=frame
-Bass::BASS_StreamPutData.call(@recordstream, frame, frame.bytesize)
-else
-frame=("\0"*frame.bytesize).b
-vorqueued<<frame.b
-Bass::BASS_StreamPutData.call(@recordstream, frame, frame.bytesize)
-end
-end
-@fullsave_mutex.synchronize {
-  @fullsave_myrec.push(vorqueued) if @fullsave_myrec && !vorqueued.empty?
-}
-vorqueued = "".b
-reset if sz>96000
-end
-end
+
 def output_thread
-bufsize = 384000
-buf="\0"*bufsize
-audio=""
-packets=[]
-until @closing
-sleep(0.01)#@sltime)
-break if @closing
-maxBytes=0
-if @output!=nil && (sz=Bass::BASS_ChannelGetData.call(@output, buf, bufsize))>0
-maxBytes=sz
-@encoder_mutex.synchronize {
-if @framesize>0 and @channels!=nil
-fs=(@framesize*48*2*@channels).to_i
-au=(audio||"").b+buf.byteslice(0...sz).b
-audio.clear
-index=0
-while au.bytesize-index>=fs
-part=au.byteslice(index...index+fs)
-#maxBytes+=part.bytesize
-frame=nil
-if @output_stream!=nil && @output_stream!=0
-if @muteme && @whisper==0
-Bass::BASS_StreamPutData.call(@output_stream, part, part.bytesize)
-else
-Bass::BASS_StreamPutData.call(@output_stream, "\0"*part.bytesize, part.bytesize)
-end
-end
-if !@whisper_unavailable && (@whisper == 0 || @whisper_sender == @voip.uid) && part.bytesize!=part.b.count("\0")
-if @encoder!=nil
-frame=@encoder.encode(part, fs/2/@channels)
-end
-if frame!=nil
-if @whisper==0
-@frame_id=0 if @frame_id>60000
-@frame_id+=1
-packets.push([1, frame, @position.x, @position.y, @frame_id/256, @frame_id%256])
-else
-if @whisper_key==nil || @framesize==nil || @framesize<10
-packets.push([3, frame, @whisper%256, @whisper/256])
-else
-begin
-@whisper_aes.encrypt
-iv=@whisper_aes.random_iv
-@whisper_aes.key = @whisper_aes_key
-mat=[128].pack("C")+@whisper_aes_key+iv
-sz=mat.bytesize
-mat+=frame.byteslice(0...245-sz)
-msg=@whisper_key.public_encrypt(mat)
-rest=frame.byteslice(245-sz..-1)
-if rest!=nil && rest.bytesize>0
-msg+=@whisper_aes.update(rest)+@whisper_aes.final
-end
-packets.push([4, msg, @whisper%256, @whisper/256])
+  buffer = "\0".b * 384000
+  previous_output = nil
+  audio = "".b
+  packets = []
+  until @closing
+    sleep(0.01)
+    break if @closing
+    frames = @encoder_mutex.synchronize do
+      output = @audio.output
+      if output != previous_output
+        audio.clear
+        previous_output = output
+      end
+      count = output&.read_pcm_into(buffer).to_i
+      if count > 0
+        audio << buffer.byteslice(0, output.format.bytes_for_frames(count))
+        each_packet(audio, output.format, @framesize) do |part, samples|
+          @audio.save_output(@muteme && @whisper == 0 ? part : "\0".b * part.bytesize)
+          next if @whisper_unavailable || (@whisper != 0 && @whisper_sender != @voip.uid)
+          frame = encode_packet(@encoder, part, samples)
+          next unless frame
+          if @whisper == 0
+            @frame_id = @frame_id > 60000 ? 1 : @frame_id + 1
+            packets << [1, frame, @position.x, @position.y, @frame_id / 256, @frame_id % 256]
+          elsif @whisper_key.nil? || @framesize < 10
+            packets << [3, frame, @whisper % 256, @whisper / 256]
+          else
+            send_whisper(packets, frame)
+          end
+        end
+      end
+      count
+    end
+    if @bitrate != 0 && @stream_bitrate != 0
+      @outstreams.each do |stream|
+        stream.mutex.synchronize { send_stream(packets, stream, frames, buffer) }
+      end
+    end
+    unless packets.empty?
+      @voip.send_multi(packets)
+      packets.clear
+    end
+  end
 rescue Exception
-log(2, "Conference: whisper error: #{$!.to_s} - #{$@.to_s}")
+  unless @closing
+    log(2, "Conference, output error: #{$!} #{$@}")
+    retry
+  end
 end
+
+def each_packet(buffer, format, duration)
+  samples = format.frames_for_seconds(duration.to_f / 1000)
+  return buffer.clear if samples <= 0
+  size = format.bytes_for_frames(samples)
+  yield buffer.slice!(0, size), samples while buffer.bytesize >= size
 end
+
+def encode_packet(encoder, pcm, samples)
+  encoder.encode(pcm, samples) if encoder && pcm.count("\0") != pcm.bytesize
 end
+
+def send_stream(packets, stream, frames, buffer)
+  return unless stream.output && stream.encoder && !stream.encoder.closed?
+  requested = frames + stream.frames_remaining
+  stream.frames_remaining = 0
+  return unless requested > 0 && stream.active_source?
+  format = stream.output.format
+  size = format.bytes_for_frames(requested)
+  buffer = "\0".b * size if size > buffer.bytesize
+  count = stream.output.read_pcm_into(buffer, frames: requested)
+  return unless count && count > 0
+  stream.frames_remaining = requested - count
+  stream.buf << buffer.byteslice(0, format.bytes_for_frames(count))
+  stream.encoder.bitrate = [@stream_bitrate * 1000, 5000].max
+  each_packet(stream.buf, format, @stream_framesize) do |part, samples|
+    frame = encode_packet(stream.encoder, part, samples)
+    next unless frame
+    stream.frame_id = stream.frame_id > 60000 ? 1 : stream.frame_id + 1
+    sid = @voip.stream_id(stream.id)
+    packets << [21, frame, sid % 256, sid / 256, stream.frame_id / 256, stream.frame_id % 256]
+  end
 end
-end
-index+=fs
-end
-audio=au.byteslice(index..-1)
-else
-audio.clear
-end
-}
-end
-for s in @outstreams
-if s.encoder!=nil && !s.encoder.closed? && @bitrate!=0 && @stream_bitrate!=0
-s.mutex.synchronize {
-if s.active_source? && s.output!=nil && s.output!=0 && s.channels>0 && @channels!=nil && @channels>0
-mb=(maxBytes*(s.channels.to_f/@channels)).to_i+s.bytes_remaining
-if mb>0
-buf="\0"*mb if mb>buf.bytesize
-sz=Bass::BASS_ChannelGetData.call(s.output, buf, mb)
-s.bytes_remaining=sz>0 ? [mb-sz, 0].max : 0
-if sz>0
-if @stream_framesize>0 and s.channels!=nil
-fs=(@stream_framesize*48*2*s.channels).to_i
-au=(s.buf||"").b+buf.byteslice(0...sz).b
-s.buf.clear
-index=0
-bitrate=(@stream_bitrate||0)*1000
-bitrate=5000 if bitrate<5000
-s.encoder.bitrate=bitrate if bitrate!=nil and bitrate>0
-while au.bytesize-index>=fs
-part=au.byteslice(index...index+fs)
-frame=nil
-if part.bytesize!=part.b.count("\0")
-if s.encoder!=nil
-frame=s.encoder.encode(part, fs/2/s.channels)
-end
-if frame!=nil
-s.frame_id=0 if s.frame_id>60000
-s.frame_id+=1
-sid=@voip.stream_id(s.id)
-packets.push([21, frame, sid%256, sid/256, s.frame_id/256, s.frame_id%256])
-end
-end
-index+=fs
-end
-s.buf.replace(au.byteslice(index..-1))
-else
-s.buf.clear
-end
-end
-else
-s.bytes_remaining=0
-end
-else
-s.bytes_remaining=0
-end
-}
-end
-end
-if packets.size>0
-@voip.send_multi(packets)
-packets.clear
-end
-end
+
+def send_whisper(packets, frame)
+  @whisper_aes.encrypt
+  iv = @whisper_aes.random_iv
+  @whisper_aes.key = @whisper_aes_key
+  header = [128].pack("C") + @whisper_aes_key + iv
+  size = 245 - header.bytesize
+  msg = @whisper_key.public_encrypt(header + frame.byteslice(0, size))
+  rest = frame.byteslice(size..)
+  msg << @whisper_aes.update(rest) << @whisper_aes.final if rest && !rest.empty?
+  packets << [4, msg, @whisper % 256, @whisper / 256]
 rescue Exception
-if !@closing
-log(2, "Conference, output error: #{$!.to_s}, #{$@.to_s}")
-retry
+  log(2, "Conference: whisper error: #{$!} - #{$@}")
 end
-end
+
 def saver_thread
-begin
-bufsize = 2097152
-buf="\0"*bufsize
-until @closing
-sleep(1.2)
-break if @closing
-@saver_mutex.synchronize {
-if !@saver.nil? && (sz = Bass::BASS_ChannelGetData.call(@saver, buf, saver_read_size(bufsize))) > 0
-if @saver_file!=nil
-case File.extname(@saver_filename).downcase
-when ".w64"
-@saver_file.write(buf.byteslice(0...sz))
-when ".ogg"
-@saver_file.push(buf.byteslice(0...sz))
-@saver_file = @saver_filename = nil unless flush_vorbis_save(@saver_file)
-end
-end
-if @shoutcast!=nil
-Bass::BASS_Encode_Write.call(@shoutcast, buf, sz)
-end
-end
-}
-myrec = @fullsave_myrec
-unless flush_vorbis_save(myrec)
-  @fullsave_mutex.synchronize { @fullsave_myrec = nil if @fullsave_myrec.equal?(myrec) }
-end
-if @fullsave_dir
-  @transmitters.values.each(&:fill_save_silence)
-  @streams.values.each(&:fill_save_silence)
-end
-end
+  buffer = "\0".b * 2097152
+  until @closing
+    sleep(1.2)
+    break if @closing
+    @saver_mutex.synchronize do
+      data = @audio.read_save(buffer)
+      next unless data
+      if @saver_file
+        case File.extname(@saver_filename).downcase
+        when ".w64"
+          @saver_file.write(data)
+        when ".ogg"
+          @saver_file.push(data)
+          @saver_file = @saver_filename = nil unless flush_vorbis_save(@saver_file)
+        end
+      end
+      @shoutcast&.write_pcm(data)
+    end
+    myrec = @fullsave_myrec
+    unless flush_vorbis_save(myrec)
+      @fullsave_mutex.synchronize { @fullsave_myrec = nil if @fullsave_myrec.equal?(myrec) }
+    end
+    if @fullsave_dir
+      @transmitters.each_value(&:fill_save_silence)
+      @streams.each_value(&:fill_save_silence)
+    end
+  end
 rescue Exception
-if !@closing
-log(2, "Conference saver: "+$!.to_s+" "+$@.to_s)
-retry
+  unless @closing
+    log(2, "Conference saver: #{$!} #{$@}")
+    retry
+  end
 end
-end
-end
+
 def processor_thread
-bufsize = 2097152
-buf="\0"*bufsize
-audio=""
-audiobuf="".b
-until @closing
-sleep(0.01)
-break if @closing
-sf=2.5
-sf=@speexdsp_framesize if @speexdsp_framesize!=nil and @speexdsp_framesize>0
-sf=(sf*48*2*2).to_i
-if $useechocancellation!=nil && $useechocancellation>0
-if (sz=Bass::BASS_ChannelGetData.call(@processor_mixer, buf, bufsize))>0
-audiobuf<<buf.byteslice(0...sz)
-audiobuf=audiobuf.byteslice(-sf..-1) if audiobuf.bytesize>sf
-@lastframe_mutex.synchronize {
-@lastframe=audiobuf
-}
-end
-end
-end
+  echo = @audio.echo
+  buffer = "\0".b * echo.format.bytes_for_frames(4800)
+  audio = "".b
+  until @closing
+    sleep(0.01)
+    break if @closing
+    next unless $useechocancellation.to_i > 0
+    count = echo.read_pcm_into(buffer)
+    next unless count && count > 0
+    duration = @speexdsp_framesize.to_f > 0 ? @speexdsp_framesize : 2.5
+    size = echo.format.bytes_for_frames(echo.format.frames_for_seconds(duration / 1000.0))
+    audio << buffer.byteslice(0, echo.format.bytes_for_frames(count))
+    audio = audio.byteslice(-size, size) if audio.bytesize > size
+    @lastframe_mutex.synchronize { @lastframe = audio.dup }
+  end
 end
 end
