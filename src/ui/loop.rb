@@ -130,7 +130,7 @@ end
        dispatch_parallel_scene_events
        $input_frame_serial=($input_frame_serial||0)+1
        EltenAPI::Controls::ListBox.tick_audio_players(checkControls) if defined?(EltenAPI::Controls::ListBox)
-       Sound.update_slide_events if defined?(Sound) && Thread.current == $mainthread
+       Audio.update(cleanup: loop_update_due?(:audio, PERIODIC_SLOW_SECONDS)) if defined?(Audio)
        Programs::NotificationLifecycles.tick if defined?(Programs::NotificationLifecycles) && Thread.current == $mainthread
        dispatch_local_notifications if defined?(Programs::LocalNotifications) && Thread.current == $mainthread
        $getkeychar_cache_serial=nil
@@ -234,7 +234,6 @@ end
            Log.error("Notification service UI drain: #{$!.class}: #{$!.message}")
          end
        loop_now = loop_update_time
-       Bass.cleanup_memory_streams if defined?(Bass) && loop_update_due?(:bass_memory_streams, PERIODIC_SLOW_SECONDS, loop_now)
        if loop_update_due?(:alarms, PERIODIC_SLOW_SECONDS, loop_now)
          Alarms.update
        end

@@ -29,12 +29,7 @@ module Audio
 
     def each_buffer(start_frame: 0, frame_count: nil, chunk_frames: DEFAULT_CHUNK_FRAMES)
       return enum_for(__method__, :start_frame => start_frame, :frame_count => frame_count, :chunk_frames => chunk_frames) if !block_given?
-      start_frame = Integer(start_frame)
-      frame_count = Integer(frame_count) if frame_count != nil
-      chunk_frames = Integer(chunk_frames)
-      raise ArgumentError, "Audio start frame cannot be negative" if start_frame < 0
-      raise ArgumentError, "Audio frame count cannot be negative" if frame_count != nil && frame_count < 0
-      raise ArgumentError, "Audio chunk size must be positive" if chunk_frames <= 0
+      start_frame, frame_count, chunk_frames = buffer_range(start_frame, frame_count, chunk_frames)
       return self if frame_count == 0
 
       skipped = start_frame
@@ -132,6 +127,18 @@ module Audio
     def each_full_buffer(chunk_frames: DEFAULT_CHUNK_FRAMES)
       raise NotImplementedError
     end
+
+    private
+
+    def buffer_range(start_frame, frame_count, chunk_frames)
+      start_frame = Integer(start_frame)
+      frame_count = Integer(frame_count) if frame_count != nil
+      chunk_frames = Integer(chunk_frames)
+      raise ArgumentError, "Audio start frame cannot be negative" if start_frame < 0
+      raise ArgumentError, "Audio frame count cannot be negative" if frame_count != nil && frame_count < 0
+      raise ArgumentError, "Audio chunk size must be positive" if chunk_frames <= 0
+      [start_frame, frame_count, chunk_frames]
+    end
   end
 
   class Buffer < Source
@@ -163,29 +170,18 @@ module Audio
       true
     end
 
-    def each_full_buffer(chunk_frames: DEFAULT_CHUNK_FRAMES)
-      return enum_for(__method__, :chunk_frames => chunk_frames) if !block_given?
-      chunk_frames = Integer(chunk_frames)
-      raise ArgumentError, "Audio chunk size must be positive" if chunk_frames <= 0
-      offset = 0
-      chunk_bytes = @format.bytes_for_frames(chunk_frames)
-      while offset < @data.bytesize
-        bytes = [chunk_bytes, @data.bytesize - offset].min
-        yield Buffer.new(:data => @data.byteslice(offset, bytes), :format => @format, :metadata => @metadata)
-        offset += bytes
-      end
-      self
+    def open_stream
+      Decoder.new(data: self)
+    end
+
+    def each_full_buffer(chunk_frames: DEFAULT_CHUNK_FRAMES, &block)
+      each_buffer(chunk_frames: chunk_frames, &block)
     end
 
     def each_buffer(start_frame: 0, frame_count: nil, chunk_frames: DEFAULT_CHUNK_FRAMES)
-      return enum_for(__method__, :start_frame => start_frame, :frame_count => frame_count, :chunk_frames => chunk_frames) if !block_given?
-      start_frame = Integer(start_frame)
-      frame_count = self.frame_count - start_frame if frame_count == nil
-      frame_count = Integer(frame_count)
-      chunk_frames = Integer(chunk_frames)
-      raise ArgumentError, "Audio start frame cannot be negative" if start_frame < 0
-      raise ArgumentError, "Audio frame count cannot be negative" if frame_count < 0
-      raise ArgumentError, "Audio chunk size must be positive" if chunk_frames <= 0
+      return enum_for(__method__, start_frame: start_frame, frame_count: frame_count, chunk_frames: chunk_frames) if !block_given?
+      frame_count = self.frame_count - Integer(start_frame) if frame_count == nil
+      start_frame, frame_count, chunk_frames = buffer_range(start_frame, frame_count, chunk_frames)
       available = [[self.frame_count - start_frame, 0].max, frame_count].min
       offset = start_frame
       while available > 0
@@ -251,108 +247,72 @@ module Audio
     end
   end
 
-  class BassReader
-    BASS_STREAM_PRESCAN = 0x20000
+  class Decoder < Stream
+    def self.url?(file)
+      file.to_s.match?(%r{\Ahttps?://}i)
+    end
 
-    attr_reader :format, :duration, :metadata
-
-    def initialize(file: nil, data: nil)
-      raise ArgumentError, "Audio reader requires a file or encoded data" if file == nil && data == nil
-      @file = file
-      @data = data == nil ? nil : data.to_s.b
-      @url = @file != nil && @file.to_s.downcase.start_with?("http://", "https://")
-      flags = Bass::BASS_STREAM_DECODE | Bass::BASS_SAMPLE_FLOAT | BASS_STREAM_PRESCAN
-      @channel = if @data != nil
-        Bass.create_file_stream_from_memory(@data, flags)
+    def initialize(file: nil, url: nil, data: nil, float: true, loop: false, prescan: false)
+      raise ArgumentError, "Expected a file, URL or encoded data" if !file && !url && !data
+      @url = url
+      @url ||= file if !data && Decoder.url?(file)
+      flags = Bass::BASS_STREAM_DECODE
+      flags |= Bass::BASS_SAMPLE_LOOP if loop
+      flags |= Bass::BASS_STREAM_PRESCAN if prescan
+      if data.is_a?(Buffer)
+        pcm = data
+        @metadata = pcm.metadata
+        flags |= Bass.sample_flags(pcm.format)
+        data = WaveAudioEncoder.header(pcm.format, pcm.data.bytesize) << pcm.data
+      elsif float
+        flags |= Bass::BASS_SAMPLE_FLOAT
+      end
+      handle = if data
+        Bass.create_file_stream_from_memory(data, flags)
       elsif @url
-        Bass.create_url_stream(@file, 0, flags, 0, 0)
+        Bass.create_url_stream(@url, 0, flags, 0, 0)
       else
-        Bass.create_file_stream_from_path(@file, 0, flags)
+        Bass.create_file_stream_from_path(file, 0, flags)
       end
-      raise DecodeError, "Cannot open audio source: #{Bass.error_name}" if @channel.to_i == 0
-      frequency = EltenRecorderRuntime.source_frequency(@channel)
-      channels = EltenRecorderRuntime.source_channels(@channel)
-      @format = Format.new(:sample_rate => frequency, :channels => channels, :sample_type => :float32le)
-      @duration = read_duration
-      @metadata = Hash(EltenRecorderRuntime.source_tags(@channel)).each_with_object({}) do |(key, value), result|
-        result[key.to_s.freeze] = value.to_s.freeze
-      end.freeze
-      @closed = false
-    rescue Exception
-      close
-      raise
+      raise DecodeError, "Cannot open audio source: #{Bass.error_name}" if handle.to_i == 0
+      super(handle)
     end
 
-    def each_buffer(start_frame: 0, frame_count: nil, chunk_frames: DEFAULT_CHUNK_FRAMES)
-      return enum_for(__method__, :start_frame => start_frame, :frame_count => frame_count, :chunk_frames => chunk_frames) if !block_given?
-      ensure_open
-      start_frame = Integer(start_frame)
-      frame_count = Integer(frame_count) if frame_count != nil
-      chunk_frames = Integer(chunk_frames)
-      raise ArgumentError, "Audio start frame cannot be negative" if start_frame < 0
-      raise ArgumentError, "Audio frame count cannot be negative" if frame_count != nil && frame_count < 0
-      raise ArgumentError, "Audio chunk size must be positive" if chunk_frames <= 0
-      seek_or_discard(start_frame)
-      remaining = frame_count
-      buffer = "\0".b * @format.bytes_for_frames(chunk_frames)
-      loop do
-        break if remaining == 0
-        requested_frames = remaining == nil ? chunk_frames : [remaining, chunk_frames].min
-        requested_bytes = @format.bytes_for_frames(requested_frames)
-        read = Bass::BASS_ChannelGetData.call(@channel, buffer, requested_bytes).to_i
-        break if read <= 0
-        read -= read % @format.bytes_per_frame
-        break if read <= 0
-        result = Buffer.new(:data => buffer.byteslice(0, read), :format => @format, :metadata => @metadata)
-        yield result
-        remaining -= result.frame_count if remaining != nil
-      end
-      self
+    def seekable?
+      !@url
     end
 
-    def close
-      Bass.free_stream(@channel) if defined?(Bass) && @channel.to_i != 0
-      @channel = 0
-      @closed = true
-      nil
-    rescue Exception
-      @channel = 0
-      @closed = true
-      nil
+    def connected?
+      !!@url && !closed? && Bass::BASS_StreamGetFilePosition.call(@handle, Bass::BASS_FILEPOS_CONNECTED) == 1
+    end
+
+    def duration
+      frames = length_frames
+      @format.seconds_for_frames(frames) if frames && frames > 0
+    end
+
+    def metadata
+      @metadata ||= read_metadata.freeze
     end
 
     private
 
-    def ensure_open
-      raise DecodeError, "Audio reader is closed" if @closed || @channel.to_i == 0
-    end
-
-    def read_duration
-      bytes = Bass::BASS_ChannelGetLength.call(@channel, 0).to_i
-      return nil if bytes <= 0 || bytes == 0xffffffffffffffff
-      seconds = Bass::BASS_ChannelBytes2Seconds.call(@channel, bytes).to_f
-      seconds.finite? && seconds >= 0.0 ? seconds : nil
-    rescue Exception
-      nil
-    end
-
-    def seek_or_discard(start_frame)
-      return if start_frame <= 0
-      seconds = @format.seconds_for_frames(start_frame)
-      position = Bass::BASS_ChannelSeconds2Bytes.call(@channel, seconds).to_i
-      return if position >= 0 && Bass::BASS_ChannelSetPosition.call(@channel, position, 0).to_i != 0
-      discard_frames(start_frame)
-    end
-
-    def discard_frames(frames)
-      buffer = "\0".b * @format.bytes_for_frames([frames, DEFAULT_CHUNK_FRAMES].min)
-      remaining = frames
-      while remaining > 0
-        take = [remaining, DEFAULT_CHUNK_FRAMES].min
-        read = Bass::BASS_ChannelGetData.call(@channel, buffer, @format.bytes_for_frames(take)).to_i
-        break if read <= 0
-        remaining -= read / @format.bytes_per_frame
+    def read_metadata
+      info = AudioInfo.new(@handle)
+      tags = {}
+      info.chapters.each_with_index do |chapter, index|
+        key = sprintf("CHAPTER%03d", index)
+        time = chapter.time.to_f
+        milliseconds = ((time - time.to_i) * 1000).round
+        tags[key] = sprintf("%02d:%02d:%02d.%03d", time / 3600, time / 60 % 60, time % 60, milliseconds).freeze
+        tags["#{key}NAME"] = chapter.name.to_s.freeze
       end
+      {"TITLE" => info.title, "ARTIST" => info.artist, "ALBUM" => info.album, "TRACKNUMBER" => info.track_number}.each do |key, value|
+        tags[key] = value.to_s.freeze unless value.to_s.empty?
+      end
+      tags
+    rescue StandardError
+      {}
     end
   end
 
@@ -380,39 +340,52 @@ module Audio
     end
 
     def seekable?
-      @data != nil || (@file != nil && !@file.to_s.downcase.start_with?("http://", "https://"))
+      @data != nil || (@file != nil && !Decoder.url?(@file))
+    end
+
+    def open_stream
+      Decoder.new(file: @file, data: @data, prescan: true)
     end
 
     def each_full_buffer(chunk_frames: DEFAULT_CHUNK_FRAMES, &block)
-      each_buffer(:chunk_frames => chunk_frames, &block)
+      each_buffer(chunk_frames: chunk_frames, &block)
     end
 
     def each_buffer(start_frame: 0, frame_count: nil, chunk_frames: DEFAULT_CHUNK_FRAMES)
-      return enum_for(__method__, :start_frame => start_frame, :frame_count => frame_count, :chunk_frames => chunk_frames) if !block_given?
-      reader = build_reader
-      reader.each_buffer(:start_frame => start_frame, :frame_count => frame_count, :chunk_frames => chunk_frames) { |buffer| yield buffer }
+      return enum_for(__method__, start_frame: start_frame, frame_count: frame_count, chunk_frames: chunk_frames) if !block_given?
+      start_frame, frame_count, chunk_frames = buffer_range(start_frame, frame_count, chunk_frames)
+      return self if frame_count == 0
+
+      reader = open_stream
+      load_info(reader)
+      reader.discard_frames(start_frame) if start_frame > 0 && !reader.seek(start_frame)
+      buffer = "\0".b * reader.format.bytes_for_frames(chunk_frames)
+      until frame_count == 0
+        count = frame_count ? [frame_count, chunk_frames].min : chunk_frames
+        read = reader.read_pcm_into(buffer, frames: count)
+        break if read.to_i <= 0
+        data = buffer.byteslice(0, reader.format.bytes_for_frames(read))
+        yield Buffer.new(data: data, format: reader.format, metadata: reader.metadata)
+        frame_count -= read if frame_count
+      end
       self
     ensure
-      reader.close if reader != nil
+      reader&.close
     end
 
     private
 
-    def build_reader
-      BassReader.new(:file => @file, :data => @data)
-    end
-
-    def load_info
+    def load_info(stream = nil)
       return if @info_loaded
       @info_mutex.synchronize do
         return if @info_loaded
-        reader = build_reader
+        reader = stream || open_stream
         @format = reader.format
         @duration = reader.duration
         @metadata = reader.metadata
         @info_loaded = true
       ensure
-        reader.close if reader != nil
+        reader&.close unless stream
       end
     end
   end

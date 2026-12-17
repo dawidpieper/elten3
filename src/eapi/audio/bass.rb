@@ -3,57 +3,6 @@
 # Elten is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, version 3. 
 # Elten is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details. 
 # You should have received a copy of the GNU General Public License along with Elten. If not, see <https://www.gnu.org/licenses/>. 
-module EltenBassStructs
-  POINTER_SIZE = [nil].pack("p").bytesize
-  POINTER_PACK = POINTER_SIZE == 8 ? "Q" : "L"
-
-  class << self
-    def pointer_value(buffer, offset = 0)
-      return 0 if buffer == nil
-      chunk = buffer.to_s.b.byteslice(offset, POINTER_SIZE) || "".b
-      chunk += "\0" * (POINTER_SIZE - chunk.bytesize)
-      chunk.unpack(POINTER_PACK).first
-    end
-
-    def pointer_bytes(pointer, bytes)
-      bytes = bytes.to_i
-      return "".b if bytes <= 0
-      pointer = pointer.to_i
-      raise RangeError, "null native pointer with #{bytes} bytes requested" if pointer == 0
-      require "fiddle"
-      Fiddle::Pointer.new(pointer).to_s(bytes).b
-    end
-
-    def dword_value(buffer, offset = 0)
-      return 0 if buffer == nil
-      chunk = buffer.to_s.b.byteslice(offset, 4) || "".b
-      chunk += "\0" * (4 - chunk.bytesize)
-      chunk.unpack("L").first
-    end
-
-    def bass_device_info_buffer
-      ("\0" * (POINTER_SIZE == 8 ? 24 : 12)).b
-    end
-
-    def bass_device_info_values(buffer)
-      [pointer_value(buffer, 0), pointer_value(buffer, POINTER_SIZE), dword_value(buffer, POINTER_SIZE * 2)]
-    end
-
-    def bass_channel_info_buffer
-      ("\0" * (POINTER_SIZE == 8 ? 40 : 32)).b
-    end
-
-    def bass_channel_info_values(buffer)
-      filename_offset = POINTER_SIZE == 8 ? 32 : 28
-      values = []
-      (0...7).each do |i|
-        values.push(dword_value(buffer, i * 4))
-      end
-      values.push(pointer_value(buffer, filename_offset))
-      values
-    end
-  end
-end
 
 module Bass
   EltenRuntimePaths.configure_dll_search!
@@ -64,23 +13,40 @@ module Bass
   BassencLib=EltenRuntimePaths.relative_library_name("bassenc")
   Bassencmp3Lib=EltenRuntimePaths.relative_library_name("bassenc_mp3")
   BASS_INTPTR = Fiddle::SIZEOF_VOIDP == 8 ? Fiddle::TYPE_LONG_LONG : Fiddle::TYPE_INT
-  BASS_ABI = EltenSystemHelpers.bass_abi(EltenRuntimePaths.architecture)
+  BASS_ABI = if EltenRuntimePaths.platform == :windows && EltenRuntimePaths.architecture == "x86" && defined?(Fiddle::Function::STDCALL)
+    Fiddle::Function::STDCALL
+  else
+    Fiddle::Function::DEFAULT
+  end
   F_INT = Fiddle::TYPE_INT
   F_UINT = Fiddle::TYPE_UINT
   F_PTR = Fiddle::TYPE_VOIDP
   F_FLOAT = Fiddle::TYPE_FLOAT
   F_DOUBLE = Fiddle::TYPE_DOUBLE
   F_QWORD = Fiddle::TYPE_LONG_LONG
+  BASS_CONFIG_MIDI_DEFFONT = 0x10403
   BASS_UNICODE = 0x80000000
   BASS_SAMPLE_8BITS = 1
+  BASS_SAMPLE_LOOP = 4
   BASS_SAMPLE_FLOAT = 0x100
+  BASS_STREAM_PRESCAN = 0x20000
   BASS_STREAM_DECODE = 0x200000
   BASS_STREAM_AUTOFREE = 0x40000
   BASS_ENCODE_PAUSE = 0x20
   BASS_SPLIT_DSP = 0x4000
   STREAMPROC_PUSH = -1
+  BASS_ERROR_ENDED = 45
   BASS_STREAMPROC_END = 0x80000000
+  BASS_MIXER_RESUME = 0x1000
+  BASS_MIXER_END = 0x10000
+  BASS_MIXER_NONSTOP = 0x20000
+  BASS_MIXER_CHAN_LIMIT = 0x4000
+  BASS_MIXER_CHAN_MATRIX = 0x10000
   BASS_MIXER_CHAN_PAUSE = 0x20000
+  BASS_MIXER_CHAN_NORAMPIN = 0x800000
+  BASS_SPLIT_SLAVE = 0x1000
+  BASS_CONFIG_REC_WASAPI = 66
+  BASS_CONFIG_SPLIT_BUFFER = 0x10610
   BASS_SLIDE_LOG = 0x1000000
   BASS_FILEPOS_DOWNLOAD = 1
   BASS_FILEPOS_START = 3
@@ -91,6 +57,7 @@ module Bass
   BASS_ATTRIB_FREQ = 1
   BASS_ATTRIB_VOL = 2
   BASS_ATTRIB_PAN = 3
+  BASS_ATTRIB_NOBUFFER = 5
   BASS_ATTRIB_CPU = 7
   BASS_ATTRIB_SRC = 8
   BASS_ATTRIB_NET_RESUME = 9
@@ -198,6 +165,7 @@ module Bass
   BASS_StreamGetFilePosition = Fiddle::Function.new(BASSDLL["BASS_StreamGetFilePosition"], [F_UINT, F_UINT], F_QWORD, BASS_ABI)
   BASS_ChannelSetFX = Fiddle::Function.new(BASSDLL["BASS_ChannelSetFX"], [F_UINT, F_UINT, F_INT], F_UINT, BASS_ABI)
   BASS_ChannelRemoveFX = Fiddle::Function.new(BASSDLL["BASS_ChannelRemoveFX"], [F_UINT, F_UINT], F_INT, BASS_ABI)
+  BASS_FX_TempoCreate = optional_fiddle(BASSFX, "BASS_FX_TempoCreate", [F_UINT, F_UINT], F_UINT)
   BASS_FXFree = optional_fiddle(BASSDLL, "BASS_FXFree", [F_UINT], F_INT)
   BASS_FXGetParameters = Fiddle::Function.new(BASSDLL["BASS_FXGetParameters"], [F_UINT, F_PTR], F_INT, BASS_ABI)
   BASS_FXReset = Fiddle::Function.new(BASSDLL["BASS_FXReset"], [F_UINT], F_INT, BASS_ABI)
@@ -210,6 +178,8 @@ module Bass
   BASS_Mixer_ChannelRemove = Fiddle::Function.new(BASSMIX["BASS_Mixer_ChannelRemove"], [F_UINT], F_INT, BASS_ABI)
   BASS_Mixer_ChannelFlags = Fiddle::Function.new(BASSMIX["BASS_Mixer_ChannelFlags"], [F_UINT, F_UINT, F_UINT], F_UINT, BASS_ABI)
   BASS_Mixer_ChannelGetData = Fiddle::Function.new(BASSMIX["BASS_Mixer_ChannelGetData"], [F_UINT, F_PTR, F_UINT], F_INT, BASS_ABI)
+  BASS_Mixer_ChannelSetMatrix = Fiddle::Function.new(BASSMIX["BASS_Mixer_ChannelSetMatrix"], [F_UINT, F_PTR], F_INT, BASS_ABI)
+  BASS_Split_StreamReset = Fiddle::Function.new(BASSMIX["BASS_Split_StreamReset"], [F_UINT], F_INT, BASS_ABI)
   BASS_Split_StreamCreate = Fiddle::Function.new(BASSMIX["BASS_Split_StreamCreate"], [F_UINT, F_UINT, F_PTR], F_UINT, BASS_ABI)
   BASS_Split_StreamGetAvailable = Fiddle::Function.new(BASSMIX["BASS_Split_StreamGetAvailable"], [F_UINT], F_UINT, BASS_ABI)
   BASS_VST_ChannelSetDSP = optional_fiddle(BASSVST, "BASS_VST_ChannelSetDSP", [F_UINT, F_PTR, F_UINT, F_INT], F_UINT)
@@ -234,6 +204,33 @@ module Bass
   BASS_Encode_CastInit = optional_fiddle(BASSENC, "BASS_Encode_CastInit", [F_UINT, F_PTR, F_PTR, F_PTR, F_PTR, F_PTR, F_PTR, F_PTR, F_PTR, F_UINT, F_UINT], F_INT)
   BASS_Encode_Write = optional_fiddle(BASSENC, "BASS_Encode_Write", [F_UINT, F_PTR, F_UINT], F_INT)
   BASS_Encode_MP3_Start = optional_fiddle(BASSENCMP3, "BASS_Encode_MP3_Start", [F_UINT, F_PTR, F_UINT, F_PTR, F_PTR], F_UINT)
+
+  def self.channel_info(handle)
+    info = "\0".b * (Fiddle::SIZEOF_VOIDP == 8 ? 40 : 32)
+    return if handle.to_i == 0 || BASS_ChannelGetInfo.call(handle, info) == 0
+    info.unpack(Fiddle::SIZEOF_VOIDP == 8 ? "L7x4J" : "L7J")
+  end
+
+  def self.sample_flags(format)
+    case format.sample_type
+    when :float32le then BASS_SAMPLE_FLOAT
+    when :u8 then BASS_SAMPLE_8BITS
+    else 0
+    end
+  end
+
+  def self.stream_format(handle)
+    frequency, channels, flags = channel_info(handle)
+    raise Audio::Error, error_name unless frequency
+    type = if flags.anybits?(BASS_SAMPLE_FLOAT)
+      :float32le
+    elsif flags.anybits?(BASS_SAMPLE_8BITS)
+      :u8
+    else
+      :s16le
+    end
+    Audio::Format.new(sample_rate: frequency, channels: channels, sample_type: type)
+  end
 
   def self.raw_create_url_stream(url, pos = 0, flags = 0, download_proc = 0, user = 0)
     flags |= BASS_UNICODE
@@ -279,7 +276,7 @@ module Bass
     9=>"START",14=>"ALREADY",18=>"NOCHAN",19=>"ILLTYPE",20=>"ILLPARAM",21=>"NO3D",22=>"NOEAX",23=>"DEVICE",
     24=>"NOPLAY",25=>"FREQ",27=>"NOTFILE",29=>"NOHW",31=>"EMPTY",32=>"NONET",33=>"CREATE",34=>"NOFX",
     37=>"NOTAVAIL",38=>"DECODE",39=>"DX",40=>"TIMEOUT",41=>"FILEFORM",42=>"SPEAKER",43=>"VERSION",44=>"CODEC",
-    45=>"ENDED",-1=>" UNKNOWN"
+    45=>"ENDED",46=>"BUSY",-1=>" UNKNOWN"
   }
 
   def self.error_name(code = nil)
@@ -363,7 +360,6 @@ module Bass
   ensure
     # Workaround for BASS 2.4.18.3: a BASS_STREAM_AUTOFREE handle remained valid
     # after BASS_ChannelPlay returned BASS_ERROR_START on a paused device.
-    # Recheck on BASS upgrades. Remove when Lindar replaces this playback path.
     free_stream(channel) if channel.to_i != 0 && result.to_i == 0
   end
 
@@ -377,67 +373,41 @@ module Bass
   def self.create_file_stream_from_path(filename, pos = 0, flags = 0, tries = 1)
     source = 0
     tries.times do
-      source = BASS_StreamCreateFile.call(0, unicode(filename), pos.to_i, 0, flags | BASS_UNICODE | 0x20000)
+      source = BASS_StreamCreateFile.call(0, unicode(filename), pos.to_i, 0, flags | BASS_UNICODE | BASS_STREAM_PRESCAN)
       break if source.to_i != 0
       sleep(0.01) if tries > 1
     end
     source
   end
 
-  class Device
-    attr_accessor :name, :driver, :flags
-    attr_reader :id
-    def initialize(name="", driver="", flags=0, id=nil)
-      @name=name
-      @driver=driver
-      @flags=flags
-      @id=id
-      end
-    def enabled?
-      (@flags&1)!=0
-    end
-    def disabled?
-      !enabled?
-      end
-      def default?
-        (@flags&2)!=0
-      end
-      def default_alias?
-        default? && @driver==""
-      end
-      def initialized?
-        (@flags&4)!=0
-      end
-            def loopback?
-        (@flags&8)!=0
-      end
-      end
-  
   def self.soundcards
     BASS_SetConfig.call(36, 1)
+    devices(BASS_GetDeviceInfo, OutputAudioDevice)
+  end
+
+  def self.microphones
+    devices(BASS_RecordGetDeviceInfo, InputAudioDevice)
+  end
+
+  def self.devices(query, type)
     BASS_SetConfig.call(42, 1)
-    ret=[]
-    index=0
-      tmp=EltenBassStructs.bass_device_info_buffer
-      cds={}
-      while BASS_GetDeviceInfo.call(index,tmp)>0
-        a=EltenBassStructs.bass_device_info_values(tmp)
-                sc=c_string(a[0])
-                if sc==""
-                  index+=1
-                  next
-                end
-                name=sc
-                driver=c_string(a[1])
-                flags=a[2]
-                cds[name]||=0
-                cds[name]+=1
-                name+=" (#{cds[name]})" if cds[name]>1
-                ret.push(Device.new(name, driver, flags, index))
-        index+=1
+    info = "\0".b * (Fiddle::SIZEOF_VOIDP * 3)
+    names = Hash.new(0)
+    devices = []
+    index = 0
+    while query.call(index, info) > 0
+      name, driver, flags = info.unpack("J2L")
+      name = c_string(name)
+      unless name.empty?
+        count = names[name] += 1
+        name = "#{name} (#{count})" if count > 1
+        devices << type.new(id: index, name: name, driver: c_string(driver), flags: flags)
       end
-    return ret
+      index += 1
     end
+    devices
+  end
+  private_class_method :devices
 
   def self.output_device_id
     @output_device_id || cardid
@@ -451,11 +421,11 @@ module Bass
       raise RuntimeError, "No default audio output device is available" if device == nil
     end
     (@output_device_mutex ||= Mutex.new).synchronize do
-      info = EltenBassStructs.bass_device_info_buffer
+      info = "\0".b * (Fiddle::SIZEOF_VOIDP * 3)
       if BASS_GetDeviceInfo.call(device, info) == 0
         raise RuntimeError, "Cannot query audio output device #{device}: #{error_name}"
       end
-      flags = EltenBassStructs.bass_device_info_values(info)[2]
+      flags = info.unpack("J2L")[2]
       raise RuntimeError, "Audio output device #{device} is disabled" if (flags & 1) == 0
       if (flags & 4) == 0
         if BASS_Init.call(device, samplerate, 4, hWnd || $wnd || 0, nil) == 0
@@ -482,30 +452,6 @@ module Bass
   ensure
     BASS_SetDevice.call(previous) if previous != nil && previous >= 0 && BASS_GetDevice.call != previous
   end
-
-    def self.microphones
-          BASS_SetConfig.call(42, 1)
-      microphones=[]
-        index=0
-      tmp=EltenBassStructs.bass_device_info_buffer
-      cds={}
-      while BASS_RecordGetDeviceInfo.call(index,tmp)>0
-        a=EltenBassStructs.bass_device_info_values(tmp)
-                sc=c_string(a[0])
-                if sc==""
-                  index+=1
-                  next
-                end
-                driver=c_string(a[1])
-                flags=a[2]
-                cds[sc]||=0
-                                cds[sc]+=1
-                                sc+=" (#{cds[sc]})" if cds[sc]>1
-                                microphones.push(Device.new(sc, driver, flags))
-               index+=1
-             end
-                           return microphones
-    end
 
     def self.c_string(address)
       address=address.to_i
@@ -555,126 +501,93 @@ module Bass
       false
     end
     
-    def self.setdevice(d,hWnd=nil, samplerate=48000, force: true)
-      @@device=d
-      if force==false && @init==true
-        card=soundcards.find{|dev| d==-1 ? dev.enabled? && dev.default? : dev.id==d}
-        return BASS_SetDevice.call(@output_device_id) if card!=nil && card.enabled? && card.initialized? && card.id==@output_device_id
-      end
-      $soundthemesounds.values.each {|g| g.close if g!=nil and !g.closed?} if $soundthemesounds!=nil
-      $soundthemesounds={}
-            hWnd||=$wnd||0
-            if @init==true
-            BASS_SetDevice.call(@output_device_id) if @output_device_id != nil
-            BASS_Free.call
-            clear_memory_stream_data
-      @output_device_id = ensure_output_device(d, hWnd, samplerate)
-      BASS_SetDevice.call(@output_device_id)
-    else
-      @setdeviceoninit=d
-      end
-    end
+  @requested_output = -1
 
-    def self.set_card(card, hWnd=nil, samplerate=48000)
-      c=-1
-      if card!=nil && card!="default"
-        cards=soundcards
-        c=cards.find{|dev|dev.name==card}&.id||-1
-      end
-      setdevice(c, hWnd, samplerate)
-      c
+  def self.setdevice(device, window = nil, samplerate = 48000, force: true)
+    @requested_output = device
+    if initialized? && !force
+      card = soundcards.find { |dev| device == -1 ? dev.enabled? && dev.default? : dev.id == device }
+      return BASS_SetDevice.call(card.id) if card&.enabled? && card.initialized? && card.id == @output_device_id
     end
+    $soundthemesounds&.each_value { |sound| sound.close if sound && !sound.closed? }
+    $soundthemesounds = {}
+    return unless initialized?
+    @output_device_id = ensure_output_device(device, window, samplerate)
+    BASS_SetDevice.call(@output_device_id)
+  end
 
-    def self.cardid
-      dev=BASS_GetDevice.call
-      return dev if dev.to_i>0
-      @@device||-1
-    rescue Exception
-      @@device||-1
-    end
+  def self.cardid
+    device = BASS_GetDevice.call
+    device > 0 ? device : @requested_output
+  end
 
-    def self.initialized?
-      @init==true
-    end
-    
-    @@recorddevice=-1
-    @@recordinit=false
-    def self.setrecorddevice(i, force: true)
-      return if force==false && i==@@recorddevice
-      @@recorddevice=i
-      BASS_RecordFree.call if @@recordinit
-      @@recordinit=false
-      end
-    
-    def self.reset
-      self.setdevice(@@device)
-    end
-    
-    def self.test
-      filename=EltenPath.join(ENV['WINDIR'], "Media", "tada.wav")
-      h=create_file_stream_from_path(filename, 0, BASS_STREAM_DECODE)
-      if h==0
-        return false
-      end
-      begin
-              bass_FX_TempoCreate ||= Bass.optional_fiddle(BASSFX, "BASS_FX_TempoCreate", [F_UINT, F_UINT], F_UINT)
-                      ch = bass_FX_TempoCreate.call(h, 0)
-         if ch==0
-        BASS_StreamFree.call(h)
-           return false
-      end             
-                    rescue Exception
-                      BASS_StreamFree.call(h)
-                      return false
-                                            end
-                      BASS_StreamFree.call(h)
-      return true
-    end
-    
-    def self.record_prepare
-      if @@recordinit==false
-              return false if defined?(EltenSystemHelpers) && EltenSystemHelpers.respond_to?(:prepare_os_microphone) && EltenSystemHelpers.prepare_os_microphone != true
-              r=BASS_RecordInit.call(@@recorddevice)
-              if r==0
-                fl=BASS_GetConfig.call(66)
-                t=0
-                t=1 if fl==0
-                BASS_SetConfig.call(66, t)
-                Log.warning("Record fallback to Wasapi") if fl==0
-                Log.warning("Record fallback to DirectSound") if fl==1
-                r=BASS_RecordInit.call(@@recorddevice)
-                BASS_SetConfig.call(66, fl)
-              end
-              if r==0
-                Log.error("BASS_RecordInit failed: #{error_name(BASS_ErrorGetCode.call)}")
-                return false
-              end
-              @@recorddevice=BASS_RecordGetDevice.call if @@recorddevice==-1
-              BASS_RecordSetDevice.call(@@recorddevice)
-              @@recordinit=true
-              end
-            return true
-            rescue Exception
-              Log.error($!.to_s)
-              false
-            end
+  def self.initialized?
+    @init == true
+  end
 
-    def self.record_resetdevice
-      BASS_RecordSetDevice.call(@@recorddevice)
+  def self.reset
+    setdevice(@requested_output)
+  end
+
+  def self.effects_available?
+    source = BASS_StreamCreate.call(48000, 2, BASS_STREAM_DECODE, STREAMPROC_PUSH, nil)
+    return false if source == 0
+    channel = BASS_FX_TempoCreate.call(source, 0)
+    channel != 0
+  ensure
+    BASS_StreamFree.call(channel) if channel.to_i != 0
+    BASS_StreamFree.call(source) if source.to_i != 0
+  end
+
+  @record_device_mutex = Mutex.new
+  @record_device = -1
+  @record_devices = []
+
+  def self.setrecorddevice(device)
+    @record_device_mutex.synchronize { @record_device = device }
+  end
+
+  def self.with_record_device(device = nil)
+    @record_device_mutex.synchronize do
+      previous = BASS_RecordGetDevice.call if device
+      target = device || @record_device
+      if target == -1 || BASS_RecordSetDevice.call(target) == 0
+        raise Audio::Error, "Microphone access denied" unless EltenSystemHelpers.prepare_os_microphone
+        init_record_device(target)
+        id = BASS_RecordGetDevice.call
+        @record_devices << id unless @record_devices.include?(id)
+        @record_device = id unless device
+      end
+      yield
+    ensure
+      BASS_RecordSetDevice.call(previous) if previous && previous >= 0
     end
-            
-            def self.version
-              v=BASS_GetVersion.call
-              return [v].pack("I").unpack("CCCC").map{|s|s.to_s}.reverse.join(".")
-              end
-    
+  end
+
+  def self.init_record_device(device)
+    return if BASS_RecordInit.call(device) != 0
+    if device == -1 && BASS_ErrorGetCode.call == 14
+      default = microphones.find(&:default?)
+      return if default && BASS_RecordSetDevice.call(default.id) != 0
+    end
+    original = BASS_GetConfig.call(BASS_CONFIG_REC_WASAPI)
+    BASS_SetConfig.call(BASS_CONFIG_REC_WASAPI, original == 0 ? 1 : 0)
+    Log.warning("Record fallback to #{original == 0 ? 'Wasapi' : 'DirectSound'}")
+    raise Audio::Error, "Cannot initialize audio input: #{error_name}" if BASS_RecordInit.call(device) == 0
+  ensure
+    BASS_SetConfig.call(BASS_CONFIG_REC_WASAPI, original) if original
+  end
+  private_class_method :init_record_device
+
+  def self.version
+    [BASS_GetVersion.call].pack("N").bytes.join(".")
+  end
+
   def self.init(hWnd, samplerate = 48000)
     return if @init == true
     BASS_SetConfig.call(36, 1)
     BASS_SetConfig.call(42, 1)
-    card = @setdeviceoninit || -1
-    @@device = card
-    device = ensure_output_device(card, hWnd, samplerate)
+    device = ensure_output_device(@requested_output, hWnd, samplerate)
     if BASS_SetDevice.call(device) == 0
       raise RuntimeError, "Cannot select audio output device #{device}: #{error_name}"
     end
@@ -701,6 +614,10 @@ module Bass
   end
 
   def self.free
+    @record_device_mutex.synchronize do
+      @record_devices.each { |id| BASS_RecordFree.call if BASS_RecordSetDevice.call(id) != 0 }
+      @record_devices.clear
+    end
     devices = [output_device_id, *(@additional_output_devices || [])].uniq
     devices.each do |device|
       next if device < 0 || BASS_SetDevice.call(device) == 0
@@ -714,7 +631,7 @@ module Bass
 
   def self.create_stream_channel(filename, pos = 0, stream = nil, tries = 10)
     pos = pos.to_i
-    flags = 256
+    flags = BASS_SAMPLE_FLOAT
     flags |= BASS_STREAM_DECODE if Configuration.usefx == true
     source = 0
     if filename == nil && stream != nil
@@ -729,8 +646,7 @@ module Bass
       return [0, 0]
     end
     if Configuration.usefx == true
-      @@BASS_FX_TempoCreate ||= Bass.optional_fiddle(BASSFX, "BASS_FX_TempoCreate", [F_UINT, F_UINT], F_UINT)
-      channel = @@BASS_FX_TempoCreate.call(source, 0)
+      channel = BASS_FX_TempoCreate.call(source, 0)
       return [source, source] if channel == 0
       [source, channel]
     else
@@ -746,8 +662,7 @@ module Bass
     return [0, 0] if source == 0
     return [source, source] if Configuration.usefx != true
 
-    @@BASS_FX_TempoCreate ||= Bass.optional_fiddle(BASSFX, "BASS_FX_TempoCreate", [F_UINT, F_UINT], F_UINT)
-    channel = @@BASS_FX_TempoCreate.call(source, 0)
+    channel = BASS_FX_TempoCreate.call(source, 0)
     return [source, channel] if channel != 0
 
     BASS_StreamFree.call(source)
@@ -757,7 +672,7 @@ module Bass
 
   def self.create_sample_channel(filename, max = 1)
     return [0, 0] if filename == nil
-    handle = BASS_SampleLoad.call(0, unicode(filename), 0, 0, max, 0x20000 | BASS_UNICODE | 256)
+    handle = BASS_SampleLoad.call(0, unicode(filename), 0, 0, max, 0x20000 | BASS_UNICODE | BASS_SAMPLE_FLOAT)
     if handle == 0
       Log.error("BASS sample open failed: #{error_name}, file=#{filename.inspect}, runtime=#{EltenRuntimePaths.runtime_directory_name}")
       return [0, 0]

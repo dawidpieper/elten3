@@ -1087,65 +1087,13 @@ module Programs
     end
 
     def play(volume: 100, pitch: 100, pan: 50, ignore_elten_volume: false)
-      return false if !defined?(Bass)
-      stream = create_bass_stream
-      return false if stream.to_i == 0
-      result = Bass.play_autofree_stream(stream) do |channel|
-        apply_bass_attributes(channel, volume: volume, pitch: pitch, pan: pan, ignore_elten_volume: ignore_elten_volume)
-      end
-      result != 0
+      return false unless defined?(Audio)
+      file = @physical_path if @physical_path && File.file?(@physical_path)
+      Audio.play_once(file, data: file ? nil : @data, volume: volume, pitch: pitch, pan: pan,
+                      ignore_elten_volume: ignore_elten_volume)
     rescue Exception => e
       Log.warning("Program sound asset #{@name} play failed: #{e.class}: #{e.message}")
       false
-    end
-
-    private
-
-    def create_bass_stream
-      if @physical_path != nil && File.file?(@physical_path)
-        Bass.create_file_stream_from_path(@physical_path, 0, Bass::BASS_STREAM_AUTOFREE)
-      else
-        source = @data.to_s
-        return 0 if source.bytesize == 0
-        Bass.create_file_stream_from_memory(source, Bass::BASS_STREAM_AUTOFREE)
-      end
-    end
-
-    def apply_bass_attributes(stream, volume:, pitch:, pan:, ignore_elten_volume:)
-      volume = normalize_volume(volume, ignore_elten_volume: ignore_elten_volume)
-      Bass::BASS_ChannelSetAttribute.call(stream, 2, volume.to_f / 100.0 * 0.5)
-      apply_pitch(stream, pitch)
-      if Configuration.usepan == true
-        Bass::BASS_ChannelSetAttribute.call(stream, 3, pan.to_f / 50.0 - 1.0)
-      end
-    end
-
-    def normalize_volume(volume, ignore_elten_volume:)
-      volume = volume.to_f
-      if ignore_elten_volume == true
-        volume = volume.abs
-        volume = 100 if volume > 100
-        return volume
-      end
-      if volume >= 0
-        master = Configuration.volume.to_f
-        volume = volume * master / 100.0
-        volume = 100 if volume > 100
-        volume = 1 if volume < 1
-        volume.to_i
-      else
-        volume *= -1
-        volume = 100 if volume > 100
-        volume
-      end
-    end
-
-    def apply_pitch(stream, pitch)
-      return if pitch.to_f == 100.0
-      f = [0].pack("f")
-      Bass::BASS_ChannelGetAttribute.call(stream, 1, f)
-      frequency = f.unpack1("f").to_f * pitch.to_f / 100.0
-      Bass::BASS_ChannelSetAttribute.call(stream, 1, frequency)
     end
   end
 

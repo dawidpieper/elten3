@@ -449,38 +449,18 @@ def make_window
       end
       def load_soundcards
         setting_category(p_("Settings", "Sound devices"))
-        if @soundsettings==nil
-            @soundcards=Bass.soundcards
-            @microphones=Bass.microphones
-    @soundcards[0]=Bass::Device.new(p_("Settings", "Use Default"), "", 1|2)
-    @soundcards.delete_at(1)
-    @microphones=[Bass::Device.new(p_("Settings", "Use Default"), "", 1|2)]+@microphones.reject{|m|m.default_alias?}
-    @soundcardsmapping=@soundcards.map{|c|c.name}
-    @soundcardsmapping[0]=""
-    @microphonesmapping=@microphones.map{|m|m.name}
-    @microphonesmapping[0]=""
-    i=1
-    while i<@soundcards.size
-      if @soundcards[i].disabled?
-      @soundcards.delete_at(i)
-      @soundcardsmapping.delete_at(i)
-        else
-        i+=1
+        unless @soundsettings
+          default = p_("Settings", "Use Default")
+          outputs = Audio.output_devices.select { |device| device.enabled? && !device.default_alias? }.map(&:name)
+          inputs = Audio.input_devices.select { |device| device.enabled? && !device.default_alias? }
+          @soundcardsmapping = [""] + outputs
+          @microphonesmapping = [""] + inputs.map(&:name)
+          @soundcards = [default] + outputs
+          @microphones = [default] + inputs.map do |device|
+            device.loopback? ? "#{device.name} (#{p_("Settings", "Loopback device")})" : device.name
+          end
+          @soundsettings = true
         end
-      end
-    i=1
-    while i<@microphones.size
-      if @microphones[i].disabled?
-      @microphones.delete_at(i)
-      @microphonesmapping.delete_at(i)
-        else
-        i+=1
-        end
-      end
-      @soundcards=@soundcards.map{|c|c.name}
-      @microphones=@microphones.map{|m|o="";o=" ("+p_("Settings", "Loopback device")+")" if m.loopback?;m.name+o}
-      @soundsettings=true
-    end
     make_setting(p_("Settings", "Output device"), @soundcards, "SoundCard", "SoundCard", @soundcardsmapping)
     ringtone_devices = [p_("Settings", "Use Elten output device")] + @soundcards.drop(1)
     make_setting(p_("Settings", "Incoming call ringtone output device"), ringtone_devices, "SoundCard", "RingtoneDevice", @soundcardsmapping)

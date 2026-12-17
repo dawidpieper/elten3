@@ -351,14 +351,6 @@ module EltenSystemHelpers
       ]
     end
 
-    def bass_abi(architecture)
-      if architecture.to_s == "x86" && defined?(Fiddle::Function::STDCALL)
-        Fiddle::Function::STDCALL
-      else
-        Fiddle::Function::DEFAULT
-      end
-    end
-
     def os_version
       require "win32/registry"
       Win32::Registry::HKEY_LOCAL_MACHINE.open("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion") do |reg|

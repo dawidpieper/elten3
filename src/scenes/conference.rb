@@ -1317,6 +1317,33 @@ timeout_break
     @form.focus
     end
   
+  def self.select_stream_card(action, monitor: true, location: false)
+    devices = Audio.input_devices
+    names = devices.map do |device|
+      device.loopback? ? "#{device.name} (#{p_("Conference", "Loopback device")})" : device.name
+    end
+    cards = ListBox.new(names, header: p_("Conference", "Select sound card to stream"))
+    devices.each_with_index { |device, i| cards.disable_item(i) if device.disabled? }
+    listen = CheckBox.new(p_("Conference", "Monitor this input"), checked: true) if monitor
+    if location
+      options = [p_("Conference", "Right next to me"), p_("Conference", "Here"), p_("Conference", "Everywhere")]
+      place = ListBox.new(options, header: p_("Conference", "Location"))
+    end
+    accept = Button.new(action)
+    cancel = Button.new(_("Cancel"))
+    form = Form.new([cards, listen, place, accept, cancel].compact, index: 0, silent: false, quiet: true)
+    form.accept_button = accept
+    form.cancel_button = cancel
+    selected = nil
+    accept.on(:press) do
+      selected = devices[cards.index] if cards.index >= 0
+      form.resume
+    end
+    cancel.on(:press) { form.resume }
+    form.wait
+    yield selected, names[cards.index], listen&.checked, place&.index if selected&.enabled?
+  end
+
   def context_streaming(menu)
     menu.option(p_("Conference", "Channel scenery"), nil, "o") {chanobjects}
     cardset = false
@@ -1339,31 +1366,10 @@ td.reverse.each{|q|Conference.stream_remove(q)}
 }
 else
 menu.option(p_("Conference", "Stream from sound card")) {
-      mics=Bass.microphones
-      cardid=-1
-     listen=false
-form=Form.new([
-lst_card = ListBox.new(mics.map{|m|o="";o=" ("+p_("Conference", "Loopback device")+")" if m.loopback?;m.name+o}, header: p_("Conference", "Select sound card to stream")),
-chk_listen = CheckBox.new(p_("Conference", "Monitor this input"), checked: true),
-btn_cardok = Button.new(p_("Conference", "Stream")),
-btn_cardcancel = Button.new(_("Cancel"))
-], index: 0, silent: false, quiet: true)
-for i in 0...mics.size
-  lst_card.disable_item(i) if mics[i].disabled?
+  self.class.select_stream_card(p_("Conference", "Stream")) do |device, _, listen|
+    Conference.stream_add_card(device.id, device.name, 0, 0, !listen)
   end
-btn_cardcancel.on(:press) {form.resume}
-btn_cardok.on(:press) {
-cardid=lst_card.index
-listen=chk_listen.checked
-form.resume
-}
-form.cancel_button=btn_cardcancel
-form.accept_button = btn_cardok
-form.wait
-if cardid>-1
-        Conference.stream_add_card(cardid, mics[cardid].name, 0, 0, !listen)
-      end
-      @form.focus
+  @form.focus
 }
 end
 streaming = false
@@ -1559,7 +1565,7 @@ self.class.custom_diceroll
   menu.option(p_("Conference", "Show status")) {showstatus}
 menu.option(p_("Conference", "Change output sound card")) {
 if requires_premiumpackage("director")
-      cards=[p_("Conference", "Use Elten sound card")]+Bass.soundcards[2..-1].map{|c|c.name}
+      cards = [p_("Conference", "Use Elten sound card")] + Audio.output_devices.reject(&:default_alias?).map(&:name)
       cardid=-1
 form=Form.new([
 lst_card = ListBox.new(cards, header: p_("Conference", "Select sound card")),
@@ -2053,39 +2059,14 @@ rfr.call
 sel.focus
 }
 menu.option(p_("Conference", "New sound card stream"), nil, "c") {
-      mics=Bass.microphones
-      cardid=-1
-     listen=false
-form=Form.new([
-lst_card = ListBox.new(mics.map{|m|o="";o=" ("+p_("Conference", "Loopback device")+")" if m.loopback?;m.name+o}, header: p_("Conference", "Select sound card to stream")),
-chk_listen = CheckBox.new(p_("Conference", "Monitor this input"), checked: true),
-lst_location = ListBox.new([p_("Conference", "Right next to me"), p_("Conference", "Here"), p_("Conference", "Everywhere")], header: p_("Conference", "Location")),
-btn_place = Button.new(p_("Conference", "Place")),
-btn_cancel = Button.new(_("Cancel"))
-], index: 0, silent: false, quiet: true)
-for i in 0...mics.size
-  lst_card.disable_item(i) if mics[i].disabled?
+  select_stream_card(p_("Conference", "Place"), location: true) do |device, name, listen, location|
+    x, y = case location
+    when 0 then [-1, -1]
+    when 1 then Conference.get_coordinates[0..1]
+    else [0, 0]
+    end
+    Conference.stream_add_card(device.id, name, x, y, !listen)
   end
-btn_place.on(:press) {
-cardid=lst_card.index
-listen=chk_listen.checked
-name=lst_card.options[lst_card.index]
-x,y=0,0
-case lst_location.index
-when 0
-  x,y=-1,-1
-  when 1
-    x,y = Conference.get_coordinates[0..1]
-when 2
-    x,y=0,0
-end
-Conference.stream_add_card(cardid, name, x, y, !listen)
-form.resume
-}
-btn_cancel.on(:press) {form.resume}
-form.cancel_button=btn_cancel
-form.accept_button=btn_place
-form.wait
 delay(1)
 rfr.call
       sel.focus
@@ -2203,26 +2184,9 @@ rfr.call
 sel.focus
 }
 menu.option(p_("Conference", "Add sound card"), nil, "c") {
-      mics=Bass.microphones
-      cardid=-1
-     listen=false
-form=Form.new([
-lst_card = ListBox.new(mics.map{|m|o="";o=" ("+p_("Conference", "Loopback device")+")" if m.loopback?;m.name+o}, header: p_("Conference", "Select sound card to stream")),
-btn_place = Button.new(p_("Conference", "Place")),
-btn_cancel = Button.new(_("Cancel"))
-], index: 0, silent: false, quiet: true)
-for i in 0...mics.size
-  lst_card.disable_item(i) if mics[i].disabled?
+  select_stream_card(p_("Conference", "Place"), monitor: false) do |device|
+    Conference.source_add_card(sid, device.id)
   end
-btn_place.on(:press) {
-cardid=lst_card.index
-Conference.source_add_card(sid, cardid)
-form.resume
-}
-btn_cancel.on(:press) {form.resume}
-form.cancel_button=btn_cancel
-form.accept_button=btn_place
-form.wait
 delay(1)
 rfr.call
       sel.focus
@@ -2621,14 +2585,15 @@ wr+=[v[0].bytesize].pack("I")
        Conference.vst_remove(0, @userid)
 refresh
        end
-     for v in chain[1]
-     Conference.vst_add(v[0], @userid)
-      refresh  
-     if v[1]!=nil
-      Conference.vst_import_bank(@vsts.size-1, v[1], @userid) 
-      refresh  
-      end
+     chain[1].each do |file, bank|
+       index = @vsts.size
+       Conference.vst_add(file, @userid)
+       refresh
+       if bank != nil && @vsts.size > index
+         Conference.vst_import_bank(index, bank, @userid)
+         refresh
        end
+     end
 alert(p_("Conference", "Chain imported"))
      }
      end
