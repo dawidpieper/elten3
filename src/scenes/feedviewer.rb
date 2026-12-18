@@ -62,6 +62,26 @@ module FeedNavigation
     end
   end
 
+  def feed_sort_menu(menu, feed)
+    menu.submenu(p_("FeedViewer", "Sort")) do |m|
+      if @open_feed_conversation_id
+        m.option(p_("FeedViewer", "Conversations (ascending)")) { set_feed_sort(feed, :conversation, "ascending") }
+        m.option(p_("FeedViewer", "Conversations (descending)")) { set_feed_sort(feed, :conversation, "descending") }
+      else
+        m.option(p_("FeedViewer", "Feed (ascending)")) { set_feed_sort(feed, :feed, "ascending") }
+        m.option(p_("FeedViewer", "Feed (descending)")) { set_feed_sort(feed, :feed, "descending") }
+      end
+      m.option(p_("FeedViewer", "Everywhere (ascending)")) { set_feed_sort(feed, :all, "ascending") }
+      m.option(p_("FeedViewer", "Everywhere (descending)")) { set_feed_sort(feed, :all, "descending") }
+    end
+  end
+
+  def set_feed_sort(feed, scope, order)
+    return unless @feed_generation == Session.feed_generation
+    EltenAPI::FeedConversations.set_sort(scope, order)
+    refresh_conversation_view(feed)
+  end
+
   def update_feed_mentions_on_follow(feed, following)
     return unless @feed_generation == Session.feed_generation
     if @feed_conversations
@@ -119,11 +139,13 @@ class Scene_FeedViewer
       return
     end
     @feeds.reject! { |feed| feed.message.empty? && feed.audio_url.empty? }
+    @feed_ascending = feed_ascending?
+    @feeds.reverse! if @feed_ascending
     selt = @feeds.map { |feed| conversation_option(feed) }
     if previous_index
       index = @feeds.index { |feed| feed.id == previous_id } || previous_index.clamp(0, [@feeds.size - 1, 0].max)
     else
-      index = @n.is_a?(FeedMessage) && !@feeds.empty? ? @feeds.size - 1 : 0
+      index = @open_feed_conversation_id && !@feed_ascending && !@feeds.empty? ? @feeds.size - 1 : 0
     end
     @sel = ListBox.new(selt, header: p_("FeedViewer", "Feed"), keys: @feeds.map(&:id), index: index, quiet: true)
     @sel.add_tip(p_("FeedViewer", "Press Right Arrow to show replies. Press Control+D to open the conversation from a post or a reply.")) unless @open_feed_conversation_id
@@ -165,9 +187,17 @@ rescue Exception
 EltenAPI::SpeechSequence.new(parts)
   end
 
+  def feed_ascending?
+    EltenAPI::FeedConversations.ascending?(@open_feed_conversation_id ? :conversation : :feed)
+  end
+
   def refresh_live_conversation
+    return unless @feed_generation == Session.feed_generation
+    if $focus && @feed_ascending != feed_ascending?
+      refresh_conversation_view(@feeds[@sel.index], focus: false)
+    end
     batch = Session.take_feed_changes(@conversation_revision)
-    return unless batch && @feed_generation == Session.feed_generation
+    return unless batch
     @conversation_revision, changes = batch
     records = @feeds.to_h { |feed| [feed.id, feed] }
     updates = changes == :reset ? Session.feeds.values : Session.feeds.values_at(*changes).compact
@@ -185,11 +215,15 @@ EltenAPI::SpeechSequence.new(parts)
     end
     return if records.values == @feeds
     selected = @feeds[@sel.index]
-    @feeds = records.values.sort_by(&:id).reverse
+    @feeds = records.values.sort_by!(&:id)
+    @feeds.reverse! unless @feed_ascending
     refresh_conversation_view(selected, focus: false)
   end
 
   def refresh_conversation_view(selected, focus: true)
+    ascending = feed_ascending?
+    @feeds.reverse! if ascending != @feed_ascending
+    @feed_ascending = ascending
     previous_index = @sel.index
     options = @feeds.map { |feed| conversation_option(feed) }
     @sel.update_options(options, keys: @feeds.map(&:id))
@@ -276,6 +310,7 @@ dialog_close
   end
     menu.option(p_("FeedViewer", "Publish to a feed"), nil, "n") {feed_new}
     end
+  feed_sort_menu(menu, feed)
 end
 def feed_new(users=[], response=0)
   compose_feed(users, response)

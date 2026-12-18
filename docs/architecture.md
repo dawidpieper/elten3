@@ -319,4 +319,6 @@ Keep platform checks close to the boundary they describe. When a shared interfac
 
 ### Audio backend
 
-Elten 3.0 currently uses BASS as its main audio backend. A move to LINDAR is planned for Elten 3.1, with possible postponement if problems arise; see the [audio roadmap](roadmap.md#audio-backend-lindar-planned-for-elten-31-may-be-postponed). Feature code should use Elten's shared audio interfaces, such as `Sound`, `Recorder`, `Player` and `MediaEncoders`, so that the backend can change without spreading native dependencies through the application.
+Elten 3.0 currently uses BASS as its main audio backend. A move to LINDAR is planned for Elten 3.1, with possible postponement if problems arise; see the [audio roadmap](roadmap.md#audio-backend-lindar-planned-for-elten-31). Feature code should use Elten's shared audio interfaces, such as `Sound`, `Recorder`, `Player` and `MediaEncoders`, so that the backend can change without spreading native dependencies through the application.
+
+Conference audio routing lives in `EltenAPI::Conference::Core::AudioGraph`. Each `Audio::Mixer` returns a `MixerInput` for each source. A clock input limits how many frames the mixer can produce. Use `Audio::Splitter` when either output may pull more data and `Audio::Tap` to read only audio that has already passed through a node. A reader returns a frame count, zero while waiting, or `nil` at the end of the stream.

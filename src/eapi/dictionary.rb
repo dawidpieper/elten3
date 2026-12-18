@@ -74,6 +74,10 @@ module EltenAPI
         interpret(count)
       end
 
+      def shared_with_other_counts?(index)
+        !@indices || @indices.each_index.any? { |n| @indices[n] == index && (n != 1 || n >= @cycle_start) }
+      end
+
       private
 
       def interpret(count)
@@ -190,7 +194,13 @@ module EltenAPI
     end
 
     class Catalog
-      def initialize(data)
+      PERCENT = "%".freeze
+      NO_FIELDS = [].freeze
+      FORMAT_TOKEN = /(%%)|(%\{[^}]*\})|
+        %(?:<([^>]*)>|([1-9]\d*)\$)?[-+ #0]*(\d+|\*(?:[1-9]\d*\$)?)?
+        (?:\.(\d*|\*(?:[1-9]\d*\$)?))?([bBdiouxXeEfgGaAcps])|(%)/x
+
+      def initialize(data, label = nil)
         @entries = {}
         @plural_count = 2
         @plural_rule = PluralRule.new("n != 1")
@@ -224,12 +234,18 @@ module EltenAPI
             raise ArgumentError, "Invalid plural form count" if !(1..16).include?(@plural_count)
             @plural_rule = PluralRule.new(forms[/\bplural\s*=\s*([^;]+);?/, 1])
           end
+          label ||= header[/^Language:[ \t]*([\w@.-]+)/i, 1] || "memory catalog"
+          singular_index = plural_index(1)
+          shared = @plural_rule.shared_with_other_counts?(singular_index)
           entries.each do |source, translation|
             next if source.empty?
             values = [source, translation].map do |value|
               value.force_encoding(encoding)
               raise ArgumentError, "Invalid translation encoding" if !value.valid_encoding?
               value.encode(Encoding::UTF_8).split("\0", -1).each(&:freeze).freeze
+            end
+            if source.include?(PERCENT) || translation.include?(PERCENT)
+              validate_formats(values, label, singular_index, shared)
             end
             @entries[values[0].first] ||= values.freeze
           end
@@ -241,7 +257,7 @@ module EltenAPI
       def singular_label(key)
         entry = @entries[key]
         return unless entry
-        value = entry[1][0]
+        value = entry[1][0] || entry[2]&.dig(0, 0)
         value if value && !value.empty?
       end
 
@@ -251,7 +267,7 @@ module EltenAPI
         return nil if forms.size > 1 && entry[0][0, forms.size] != forms
         index = count == nil ? 0 : plural_index(count)
         return nil if index == nil
-        value = entry[1][index]
+        value = entry[1][index] || entry[2]&.dig(index, count.nil? || count == 1 ? 0 : 1)
         value.dup if value != nil && !value.empty?
       end
 
@@ -262,6 +278,70 @@ module EltenAPI
       def plural_index(count)
         index = @plural_rule.index(count)
         index if index != nil && index >= 0 && index < @plural_count
+      end
+
+      private
+
+      def validate_formats(entry, label, singular_index, shared)
+        originals, translations = entry
+        context, _, singular = originals.first.rpartition("\004")
+        sources = [singular.freeze, *originals.drop(1)]
+        fields = sources.map { |s| format_fields(s) || NO_FIELDS }
+        translations.each_with_index do |text, index|
+          next if text.empty?
+          other = sources.size == 2 ? 1 : [index, sources.size - 1].min
+          one = index == singular_index || index == 0 ? 0 : other
+          other = one if index == singular_index && !shared && sources.size <= 2
+          actual = format_fields(text)
+          if !actual && fields.all?(&:empty?) && sources.none? { |s| s.include?("%%") } && !text.match?(/%\s*[<{]/)
+            actual = NO_FIELDS
+          end
+          next if actual == fields[one] && actual == fields[other]
+
+          replacements = [one, other].map { |i| actual == fields[i] ? text : sources[i] }
+          translations = entry[1] = translations.dup if translations.frozen?
+          if replacements.first == replacements.last
+            translations[index] = replacements.first
+          else
+            translations[index] = nil
+            (entry[2] ||= {})[index] = replacements.freeze
+          end
+          if defined?(Log) && (actual != fields[other] || index == singular_index)
+            expected = ([fields[one], fields[other]].uniq - [actual]).map(&:inspect).join(" or ")
+            reason = actual ? "got #{actual.inspect}" : "malformed format"
+            Log.warning("Invalid translation in #{label}, context #{context.inspect}, form #{index}: #{sources.inspect} => #{text.inspect}; expected #{expected}, #{reason}")
+          end
+        end
+        translations.freeze
+        entry[2]&.freeze
+      end
+
+      def format_fields(text)
+        return NO_FIELDS unless text.include?(PERCENT)
+        fields = []
+        mode = nil
+        next_position = 0
+        text.scan(FORMAT_TOKEN) do |literal, brace, name, position, width, precision, type, malformed|
+          next if literal
+          return if malformed
+          return if (width || precision) && [width, precision].any? { |s| s && s.size >= 10 && s.to_i > 2**31 - 1 }
+          if brace || name
+            return if (mode && mode != :named) || width&.start_with?("*") || precision&.start_with?("*")
+            mode = :named
+            fields << (brace || (type == "s" ? "%{#{name}}" : "%<#{name}>#{type}"))
+          else
+            [width, precision, type].each do |part|
+              next unless part == type || part&.start_with?("*")
+              number = part == type ? position.to_i : part[1..-1].to_i
+              kind = number.zero? ? :sequential : :numbered
+              return if mode && mode != kind
+              mode = kind
+              number = (next_position += 1) if kind == :sequential
+              fields << "%#{number}$#{part == type ? type : 'd'}"
+            end
+          end
+        end
+        fields.size > 1 ? fields.uniq.sort : fields
       end
     end
     private_constant :PluralRule, :Catalog, :CatalogRegistry, :Catalogs, :CatalogMutex
@@ -325,7 +405,7 @@ def setlocale(code)
   code = normalize_locale_code(code)
   lang = getlocale(code)
   return if lang == nil
-  catalog = Catalog.new(lang.mo)
+  catalog = Catalog.new(lang.mo, code)
   CatalogMutex.synchronize do
     programs = Catalogs.programs.to_h { |runtime, _| [runtime, read_program_catalog(runtime, code)] }
     Catalogs.programs = programs
@@ -338,11 +418,11 @@ rescue ArgumentError, EncodingError => e
 end
 
 def loadlocale(file, reset=true)
-  loadmo(File.binread(file), reset) if File.file?(file)
+  loadmo(File.binread(file), reset, file) if File.file?(file)
 end
 
-def loadmo(data, reset=true)
-  catalog = Catalog.new(data)
+def loadmo(data, reset=true, label=nil)
+  catalog = Catalog.new(data, label)
   CatalogMutex.synchronize do
     Catalogs.host = (reset ? [catalog] : Catalogs.host + [catalog]).freeze
   end
@@ -542,7 +622,7 @@ end
 def read_program_catalog(runtime, code, previous = nil)
   return nil if code == nil
   data = runtime.language_data(code)
-  Catalog.new(data) if data != nil && !data.empty?
+  Catalog.new(data, "#{runtime.entry_id} (#{code})") if data != nil && !data.empty?
 rescue StandardError => e
   Log.warning("Cannot load program locale #{runtime.entry_id}: #{e.class}: #{e.message}") if defined?(Log)
   previous

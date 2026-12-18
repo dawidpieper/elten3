@@ -15,11 +15,11 @@ The objective is to let an application depend on documented interfaces instead o
 
 Best-effort compatibility with applications written for Elten 3.0 is planned wherever it is practical and does not compromise the stable contract. This is a compatibility goal, not a guarantee, though. Applications may still require changes when manifests, lifecycle hooks, trust rules or APIs must be corrected or formalised.
 
-## Audio backend: LINDAR (planned for Elten 3.1; may be postponed)
+## Audio backend: LINDAR (planned for Elten 3.1)
 
 BASS is currently the only proprietary library deliberately retained as a core dependency of the GPL-licensed client. BASS remains under its own licence; its presence is not being treated as a permanent architectural guarantee.
 
-Substantial parts of the audio path are already project-controlled, including recording and media-encoder interfaces, container writers, and encoder and decoder paths using open libraries for formats such as Opus, Ogg and Vorbis. BASS still supplies much of the common playback, device, recording, streaming, mixing and effects backend, and legacy code sometimes calls it directly.
+Substantial parts of the audio path are already project-controlled, including recording and media-encoder interfaces, container writers, and encoder and decoder paths using open libraries for formats such as Opus, Ogg and Vorbis. BASS still supplies much of the common playback, device, recording, streaming, mixing and effects backend.
 
 The planned replacement is LINDAR (Library for Integrated Native Digital Audio Runtime), an audio library currently being developed by Elten's maintainer, Dawid Pieper. It is written in pure C with support for Windows, Linux, macOS, Android and iOS, and is planned as an open-source, modular audio solution, probably under the LGPL.
 
@@ -27,7 +27,7 @@ LINDAR is still in development and will be published on GitHub once it is stable
 
 The migration needs to account for normal playback, short interface sounds, recording, remote streams, format decoding, mixing, effects, conferencing, device selection and consistent behaviour on every supported Elten system.
 
-Contributors should therefore depend on Elten-owned abstractions wherever possible. Classes and interfaces such as `Sound`, `Recorder`, `Player`, `MediaEncoders` and the normal sound helpers exist in part to keep feature code independent of the backend. New feature code should not expose BASS handles, constants or calls unless it is specifically implementing the audio backend. If an abstraction lacks a required operation, extending its contract is preferable to making another feature depend directly on BASS. Existing direct use will be reduced gradually as the surrounding audio code is redesigned.
+Contributors should therefore depend on Elten-owned abstractions wherever possible. Classes and interfaces such as `Sound`, `Recorder`, `Player`, `MediaEncoders` and the normal sound helpers exist in part to keep feature code independent of the backend. New feature code should not expose BASS handles, constants or calls unless it is specifically implementing the audio backend. If an abstraction lacks a required operation, extending its contract is preferable to making another feature depend directly on BASS.
 
 ## Retirement of x86 (expected; no date selected)
 
@@ -40,14 +40,6 @@ No removal release or date has been selected. The end of official x86 builds wil
 The Elten 3.1 runtime will be based on Ruby 4.1. Build definitions, bundled runtimes and native-gem preparation will move together so that supported systems continue to run the same Ruby generation wherever an upstream runtime exists.
 
 Enabling ZJIT will be considered separately. The decision depends on its stability in real Elten workloads, support across release targets, interaction with native extensions, startup and memory costs, and the reliability of packaging and diagnostics. ZJIT is an optional optimisation candidate, not part of the Elten 3.1 compatibility contract. Correct operation without it must be preserved, and no source or application interface may depend on JIT-specific behaviour.
-
-## Windows NVDA integration (planned after the upstream API stabilises)
-
-On Windows, basic speech and cancellation can already be handled through `NVDAControllerClient` when the Elten NVDA add-on is unavailable. Indexed speech is different: reporting which marker in a speech sequence has been reached currently depends on the add-on and its named-pipe protocol. The add-on is therefore the only present route to `SpeechOutput#indexed_supported?` for NVDA, even though basic controller speech can work without it.
-
-Once the upstream `NVDAControllerClient` interface for indexed speech and index reporting has stabilised, a direct implementation behind the existing speech-output contract is planned. The transition must retain capability detection and compatibility with older NVDA releases; no release will be made dependent on an experimental controller interface merely to remove the current path. The [NVDA Controller Client API documentation](https://github.com/nvaccess/nvda/blob/master/extras/controllerClient/readme.md) describes the upstream boundary for this work.
-
-This does not imply that the Elten add-on will disappear. It will probably remain necessary for Elten's direct Braille integration and may continue to provide other enhanced integration. The intended change is to make it substantially more optional: once the direct route is mature, users who require speech, including indexed speech, should not need the add-on solely for index tracking.
 
 ## Incremental redesign of established areas (ongoing)
 

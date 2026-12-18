@@ -19,6 +19,10 @@ import tones
 import json
 import speech
 import braille
+try:
+	from braille.buffers import BrailleBuffer
+except ImportError:
+	from braille import BrailleBuffer
 import appModuleHandler
 import queueHandler
 import buildVersion
@@ -29,7 +33,17 @@ kernel32.OpenThread.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
 kernel32.OpenThread.restype = wintypes.HANDLE
 kernel32.CancelSynchronousIo.argtypes = (wintypes.HANDLE,)
 kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+kernel32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+	wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+kernel32.CreateFileW.restype = wintypes.HANDLE
+kernel32.ReadFile.argtypes = (wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID)
+kernel32.SetFileInformationByHandle.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
 THREAD_TERMINATE = 0x0001
+GENERIC_READ = 0x80000000
+DELETE = 0x10000
+FILE_SHARE_READ_DELETE = 5
+OPEN_EXISTING = 3
+FILE_DISPOSITION_INFO = 4
 
 LAYERS = frozenset(("speech", "braille", "gestures", "typingecho"))
 layers = frozenset()
@@ -68,7 +82,7 @@ if is_python_3_or_above:
 		def __repr__(self): return "EltenEmptyCallback()"
 
 eltenmod=None
-eltenbraille = braille.BrailleBuffer(braille.handler)
+eltenbraille = BrailleBuffer(braille.handler)
 eltenbrailletext=""
 
 def new_queue():
@@ -84,12 +98,22 @@ def read_pipe_id():
 
 
 def discard_pipe_id(pipeid):
-	try:
-		if read_pipe_id() == pipeid:
-			os.remove(pipe_file)
-	except (IOError, OSError):
+	# Mark the file we checked for deletion, even if Elten has since published another one.
+	handle = kernel32.CreateFileW(pipe_file, GENERIC_READ | DELETE, FILE_SHARE_READ_DELETE, None, OPEN_EXISTING, 0, None)
+	if handle == wintypes.HANDLE(-1).value:
 		return False
-	return True
+	try:
+		expected = pipeid.encode("ascii")
+		data = ctypes.create_string_buffer(len(expected) + 1)
+		size = wintypes.DWORD()
+		if not kernel32.ReadFile(handle, data, len(data), ctypes.byref(size), None):
+			return False
+		if data.raw[:size.value] != expected:
+			return True
+		delete = ctypes.c_ubyte(1)
+		return bool(kernel32.SetFileInformationByHandle(handle, FILE_DISPOSITION_INFO, ctypes.byref(delete), ctypes.sizeof(delete)))
+	finally:
+		kernel32.CloseHandle(handle)
 
 
 def join_pipe_thread(worker):
@@ -170,11 +194,36 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 					except Exception:
 						log.exception("Elten: closing pipe")
 
+		if self.pipe_id:
+			discard_pipe_id(self.pipe_id)
+			self.pipe_id = None
+
+	def elten_open_pipes(self, pipeid):
+		name = "\\\\.\\pipe\\" + pipeid
+		for attempt in range(3):
+			if stopThreads or read_pipe_id() != pipeid:
+				return False
+			try:
+				self.input_pipe = open(name + "out", "rb", 0)
+				self.output_pipe = open(name + "in", "wb", 0)
+				self.status_pipe = open(name + "st", "wb", 0)
+			except (IOError, OSError):
+				self.elten_close_pipes()
+				if stopThreads or read_pipe_id() != pipeid:
+					return False
+				if attempt == 2:
+					log.exception("Elten: opening pipes")
+					discard_pipe_id(pipeid)
+					return False
+				time.sleep(0.1)
+			else:
+				self.pipe_id = pipeid
+				return True
+
 	def elten_thread(self):
-		nvdapipeid = wrongpipeid = ""
 		while not stopThreads:
 			try:
-				if nvdapipeid:
+				if self.pipe_id:
 					if(appModuleHandler.getAppModuleForNVDAObject(api.getForegroundObject())==eltenmod): time.sleep(0.001)
 					else: time.sleep(0.1)
 					str=self.input_pipe.readline()
@@ -199,27 +248,15 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 				if stopThreads: break
 				if os.path.isfile(pipe_file):
 					pipeid = read_pipe_id()
-					if pipeid and pipeid != nvdapipeid and pipeid != wrongpipeid:
+					if pipeid and pipeid != self.pipe_id:
 						self.elten_close_pipes()
-						nvdapipeid = pipeid
-						name = "\\\\.\\pipe\\" + pipeid
-						try:
-							self.input_pipe = open(name + "out", "rb", 0)
-							self.output_pipe = open(name + "in", "wb", 0)
-							self.status_pipe = open(name + "st", "wb", 0)
-							if stopThreads: break
+						if self.elten_open_pipes(pipeid) and not stopThreads:
 							eltenqueue["statuses"].extend(connectionStatuses)
 							self.queue_stop.clear()
 							self.queue_thread = threading.Thread(target=self.elten_queue_thread, args=(self.status_pipe, pipeid))
 							self.queue_thread.daemon = True
 							self.queue_thread.start()
-							wrongpipeid = ""
-						except (IOError, OSError):
-							if not stopThreads:
-								log.exception("Elten pipe")
-								wrongpipeid = pipeid if discard_pipe_id(pipeid) else ""
-							raise
-				elif nvdapipeid:
+				elif self.pipe_id:
 					raise EOFError()
 				continue
 			except (IOError, OSError, EOFError):
@@ -228,7 +265,6 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 				if not stopThreads:
 					log.exception("Elten: main thread")
 			self.elten_close_pipes()
-			nvdapipeid = ""
 		self.elten_close_pipes()
 
 	def elten_braille_thread(self):
@@ -299,6 +335,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		global stopThreads
 		super(GlobalPlugin, self).__init__(*args, **kwargs)
 		stopThreads = False
+		self.pipe_id = None
 		self.input_pipe = self.output_pipe = self.status_pipe = None
 		self.queue_stop = threading.Event()
 		self.queue_thread = None
@@ -432,7 +469,7 @@ def elten_command(ac):
 			if done.wait(0.5):
 				return {'speaking': speech.isSpeaking()}
 		if(ac['ac']=='getversion'):
-			return {'version': 45}
+			return {'version': 46}
 		if(ac['ac']=='getnvdaversion'):
 			return {'version': buildVersion.version}
 		if(ac['ac']=='getindex'):

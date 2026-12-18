@@ -167,14 +167,14 @@ else
   Log.info("Loading locales")
   loadlocaledata
   load_configuration(interactive: false)
-    Log.info("Initializing Bass")
-Bass.init($wnd)
-configure_activity_reporting
-                          if Configuration.usefx==:auto
-                                Log.debug("Testing for Bass FX")
-                            Configuration.usefx=Bass.test
-                            writeconfig("Advanced", "UseFX", Configuration.usefx)
-                            end
+  Log.info("Initializing audio")
+  Audio.init($wnd)
+  configure_activity_reporting
+  if Configuration.usefx == :auto
+    Log.debug("Testing audio effects")
+    Configuration.usefx = Audio.effects_available?
+    writeconfig("Advanced", "UseFX", Configuration.usefx)
+  end
 if defined?(NVDA)
   Log.info("Initializing NVDA Support")
   NVDA.init
@@ -188,7 +188,8 @@ else
     Log.info("Connection established")
       $neterror=false
             end
-      Bass::BASS_SetConfigPtr.call(0x10403,EltenPath.join(Dirs.extras, "soundfont.sf2")) if FileTest.exists?(EltenPath.join(Dirs.extras, "soundfont.sf2"))
+  soundfont = EltenPath.join(Dirs.extras, "soundfont.sf2")
+  Audio.soundfont = soundfont if File.file?(soundfont)
                                     startmessage = Elten.version.to_s
 $start = Time.now.to_i
 $thr1=Thread.new{thr1} if $thr1==nil

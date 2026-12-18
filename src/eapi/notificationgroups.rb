@@ -4,6 +4,7 @@
 module NotificationGroups
   NOTIFICATION_TYPE_ORDER = %w[
     message
+    messagegroupcall
     followedthread
     followedforum
     mention
@@ -12,6 +13,7 @@ module NotificationGroups
     forumpostreportresolved
     friend
     birthday
+    noteshare
     calendar
     tasks
     followedblog
@@ -53,6 +55,24 @@ module NotificationGroups
 
   def self.group_message?(payload)
     payload.is_a?(Hash) && payload["receiver"].to_s.start_with?("[")
+  end
+
+  def self.group_call_title(payload)
+    return unless payload.is_a?(Hash)
+    group = payload["groupname"].to_s.gsub(/[\r\n\t]+/, " ").strip
+    caller = payload["caller"].to_s
+    return if group.empty? || caller.empty?
+
+    p_("Notifications", "%{user} started a voice call in %{group}.") % { user: caller, group: group }
+  end
+
+  def self.note_share_title(payload)
+    return unless payload.is_a?(Hash)
+    owner = payload["owner"].to_s
+    name = payload["name"].to_s.gsub(/[\r\n\t]+/, " ").strip
+    return if owner.empty? || name.empty?
+
+    p_("Notifications", "%{owner} shared the note “%{name}” with you.") % { owner: owner, name: name }
   end
 
   def self.group_role_title(payload)
@@ -176,9 +196,9 @@ module NotificationGroups
 
     Programs.local_entries.filter_map do |entry|
       build_id = EltenLink::System.normalize_build_id(entry.build_id)
-      next if entry.id.to_s.empty? || build_id == nil
+      next if entry.id.to_s.empty? || build_id == nil || entry.branch == "local"
 
-      { "id" => entry.id.to_s, "build_id" => build_id }
+      { "id" => entry.id.to_s, "build_id" => build_id, "branch" => entry.branch }
     end
   rescue Exception => e
     Log.warning("Installed programs update snapshot failed: #{e.class}: #{e.message}")
@@ -440,7 +460,7 @@ module NotificationGroups
     end
     return nil if app_updates.empty?
 
-    key = "virtual:update:programs:#{app_updates.map { |app| "#{app.id}:#{app.build_id.to_s}" }.sort.join("|")}"
+    key = "virtual:update:programs:#{app_updates.map { |app| [app.id, app.branch, app.build_id].compact.join(":") }.sort.join("|")}"
     names = app_updates.map { |app| app.name.to_s }.reject(&:empty?)
     payload = {
       "count" => app_updates.size,
@@ -451,6 +471,7 @@ module NotificationGroups
           "name" => app.name.to_s,
           "version" => app.version.to_s,
           "build_id" => app.build_id,
+          "branch" => app.branch,
           "current_build_id" => app.current_build_id
         }
       end
@@ -555,6 +576,8 @@ module NotificationGroups
       else
         ["message", message_participant(payload)].join(":")
       end
+    when "messagegroupcall"
+      [cat, payload["groupid"], payload["call_id"]].join(":")
     when "followedthread", "followedforum", "followedforumpost"
       ["forum", payload["threadid"].to_i].join(":")
     when "calendar"
@@ -601,6 +624,8 @@ module NotificationGroups
     case cat.to_s
     when "message"
       p_("Notifications", "Messages")
+    when "messagegroupcall"
+      p_("Notifications", "Group voice calls")
     when "followedthread"
       p_("Notifications", "Followed threads")
     when "followedforum"
@@ -619,6 +644,8 @@ module NotificationGroups
       p_("Notifications", "Contacts")
     when "birthday"
       p_("Notifications", "Birthdays")
+    when "noteshare"
+      p_("Notifications", "Shared notes")
     when "calendar"
       p_("Notifications", "Calendar reminders")
     when "tasks"
@@ -656,6 +683,8 @@ module NotificationGroups
     case cat.to_s
     when "message"
       message_title(payload, count: count, payloads: payloads)
+    when "messagegroupcall"
+      NotificationGroups.group_call_title(payload)
     when "followedthread"
       followed_thread_title(payload, count: count, payloads: payloads)
     when "followedforum"
@@ -684,6 +713,8 @@ module NotificationGroups
       contact_title(payload, payloads: payloads)
     when "birthday"
       birthday_title(payload, payloads: payloads)
+    when "noteshare"
+      NotificationGroups.note_share_title(payload)
     when "calendar"
       time = Time.at(payload["starttime"].to_i)
       time = EltenLink::TimeZones.local(payload["timezone"], time) if payload["all_day"]
@@ -1034,6 +1065,14 @@ module NotificationGroups
     case cat.to_s
     when "message"
       Proc.new { open_message(payload) }
+    when "messagegroupcall"
+      id = payload["groupid"].to_s
+      if id.start_with?("[")
+        Proc.new do
+          scene = messages_grouped_by_subject? ? Scene_Messages.new(id, close_to_main: true) : Scene_Messages.new(user: id, close_to_main: true)
+          insert_scene(scene, true, return_to_main: true)
+        end
+      end
     when "followedthread", "followedforum", "followedforumpost", "mention"
       Proc.new { open_forum_thread(payload, cat.to_s) }
     when "forumthreadoffer"
@@ -1053,6 +1092,9 @@ module NotificationGroups
       Proc.new { insert_scene(Scene_Users_AddedMeToContacts.new(true, Scene_Main.new), true, return_to_main: true) }
     when "birthday"
       Proc.new { open_birthday(payload) }
+    when "noteshare"
+      note_id = payload["noteid"].to_i
+      Proc.new { insert_scene(Scene_Notes.new(note_id: note_id), true, return_to_main: true) } if note_id.positive?
     when "calendar"
       Proc.new do
         time = Time.at(payload["starttime"].to_i)

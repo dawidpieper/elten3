@@ -138,28 +138,6 @@ module EltenWin32
       [dword_value(buffer, 0), pointer_value(buffer, pointer_offset)]
     end
 
-    def bass_device_info_buffer
-      "\0" * (POINTER_SIZE == 8 ? 24 : 12)
-    end
-
-    def bass_device_info_values(buffer)
-      [pointer_value(buffer, 0), pointer_value(buffer, POINTER_SIZE), dword_value(buffer, POINTER_SIZE * 2)]
-    end
-
-    def bass_channel_info_buffer
-      "\0" * (POINTER_SIZE == 8 ? 40 : 32)
-    end
-
-    def bass_channel_info_values(buffer)
-      filename_offset = POINTER_SIZE == 8 ? 32 : 28
-      values = []
-      for i in 0...7
-        values.push(dword_value(buffer, i * 4))
-      end
-      values.push(pointer_value(buffer, filename_offset))
-      values
-    end
-
     def spellcheck_result_buffer(count)
       "\0" * (count.to_i * (POINTER_SIZE == 8 ? 24 : 16))
     end
