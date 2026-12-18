@@ -426,17 +426,18 @@ def notification_reload_index(groups, selected_key, fallback_index)
 end
 
 def notifications_update
-  return if @notifications_sel==nil
+  return if @notifications_sel == nil || $scene != self
+
   if @notifications_sel.selected? || @notifications_sel.expanded?
-    notifications_open
+    notifications_open(show_mention_on_open: keyboard_binding_pressed?(SHOW_FORUM_MENTION_BINDING, first: true))
   end
 end
 
-def notifications_open
+def notifications_open(show_mention_on_open: false)
   group = current_notification_group
   return if group==nil
   old_index = @notifications_sel.index
-  if open_notification_group(group)
+  if open_notification_group(group, show_mention_on_open: show_mention_on_open)
     @@notification_index = old_index
     if $scene == self
       previous_section = current_main_section
@@ -461,8 +462,12 @@ def notifications_revoke_current
 end
 
 def notifications_context(menu)
-  return if current_notification_group==nil
-  menu.option(p_("Notifications", "Open")) { notifications_open }
+  group = current_notification_group
+  return if group == nil
+
+  notification_open_options(menu, group) do |show_mention|
+    notifications_open(show_mention_on_open: show_mention)
+  end
   menu.option(p_("Notifications", "Mark as read"), nil, "w") { notifications_revoke_current }
   if revocable_notification_groups?(@notification_groups)
     menu.option(p_("Notifications", "Mark all as read"), nil, "W") { notifications_revoke_all }
