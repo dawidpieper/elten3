@@ -158,7 +158,7 @@ module EltenAPI
                 end
               end
               if cancelled?(data, cancellation_token)
-                fail_pending_request(pending_token)
+                cancel_pending_request(pending_token)
                 next
               end
               head = {
@@ -179,9 +179,15 @@ module EltenAPI
                 response_headers = h.to_h
                 data["headers"] = h if data.is_a?(Hash)
               end
-              stream.on(:data) { |chunk| body << chunk.to_s.b }
+              stream.on(:data) do |chunk|
+                body << chunk.to_s.b unless cancelled?(data, cancellation_token)
+              end
               stream.on(:close) do
                 next unless take_pending_request(pending_token)
+                if cancelled?(data, cancellation_token)
+                  safe_call(block, :error, data)
+                  next
+                end
 
                 begin
                   @last_response = Time.now.to_i
@@ -202,6 +208,7 @@ module EltenAPI
               end
               stream.headers(head, end_stream: false)
               until json.empty?
+                raise_if_cancelled!(cancellation_token, data)
                 chunk = json.slice!(0...4096)
                 stream.data(chunk, end_stream: json.empty?)
               end
@@ -209,7 +216,7 @@ module EltenAPI
           rescue Exception => e
             if cancelled?(data, cancellation_token)
               if pending_token != nil
-                fail_pending_request(pending_token)
+                cancel_pending_request(pending_token)
               else
                 safe_call(block, :error, data)
               end
@@ -331,7 +338,7 @@ module EltenAPI
                 end
               end
               if cancelled?(data, cancellation_token)
-                fail_pending_request(pending_token)
+                cancel_pending_request(pending_token)
                 next
               end
               stream.on(:headers) do |values|
@@ -339,6 +346,8 @@ module EltenAPI
                 status = (response_headers[":status"] || response_headers[:status]).to_i
               end
               stream.on(:data) do |chunk|
+                next if cancelled?(data, cancellation_token)
+
                 buffer << chunk.to_s.b
                 raise "Realtime stream frame is too large" if buffer.bytesize > 8 * 1024 * 1024
                 next unless status.between?(200, 299)
@@ -605,6 +614,7 @@ module EltenAPI
           loop do
             break unless connection_current?(generation, ssl, http)
             begin
+              flush_cancelled_streams(generation)
               chunk = ssl.read_nonblock(16_384)
               if chunk != nil && chunk.bytesize > 0
                 break unless connection_current?(generation, ssl, http)
@@ -675,6 +685,7 @@ module EltenAPI
           reason: reason
         }
         @connection_generation = nil
+        pending_mutex.synchronize { @streams_to_cancel = nil }
         @reader_thread = nil
         @http = nil
         @ssl = nil
@@ -768,10 +779,16 @@ module EltenAPI
       end
 
       def cancel_pending_request(token)
-        entry = detach_pending_request(token)
+        entry = pending_mutex.synchronize do
+          pending = @pending_requests&.delete(token)
+          if pending && pending[:generation] == @connection_generation
+            (@streams_to_cancel ||= []) << pending[:stream]
+          end
+          pending
+        end
         return false if entry == nil
 
-        cancel_http2_stream(entry[:stream])
+        dispose_cancellation(entry)
         entry[:failure].call if entry[:failure] != nil
         true
       rescue Exception
@@ -792,12 +809,24 @@ module EltenAPI
       rescue Exception
       end
 
-      def cancel_http2_stream(stream)
-        return if stream == nil
-        http_mutex.synchronize do
-          stream.cancel unless stream.respond_to?(:closed?) && stream.closed?
+      # Reset streams from the reader so the cancelling caller never waits for a socket write.
+      def flush_cancelled_streams(generation)
+        streams = pending_mutex.synchronize do
+          if @connection_generation == generation
+            current, @streams_to_cancel = @streams_to_cancel, nil
+            current
+          end
         end
-      rescue Exception
+        return if streams == nil
+
+        http_mutex.synchronize do
+          return unless connection_current?(generation)
+
+          streams.each do |stream|
+            stream.cancel unless stream.respond_to?(:closed?) && stream.closed?
+          rescue StandardError
+          end
+        end
       end
 
       def oldest_pending_request_started_at(generation)
