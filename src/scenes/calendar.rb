@@ -534,6 +534,65 @@ module CalendarSceneHelpers
     false
   end
 
+  def quick_add_event(calendar, date)
+    text = input_text(p_("Calendar", "Quick event, for example: Dinner with family tomorrow 18-20"), escapable: true)
+    return false if text == nil || text.strip == ""
+
+    parsed = EltenLink::CalendarQuickEvent.parse(text, normalize_calendar_date(date))
+    if parsed == nil
+      alert(p_("Calendar", "Enter an event name"))
+      return false
+    end
+    timezone = EltenLink::TimeZones.system
+    times = if parsed.timed?
+              [
+                calendar_event_time(timezone, parsed.start_date, parsed.start_hour, parsed.start_minute),
+                calendar_event_time(timezone, parsed.end_date, parsed.end_hour, parsed.end_minute)
+              ]
+            else
+              [
+                EltenLink::TimeZones.local_times(timezone, parsed.start_date, resolve: true).first,
+                EltenLink::TimeZones.local_times(timezone, parsed.end_date, 23, 59, 59, resolve: true).last
+              ]
+            end
+    return false if times.any?(&:nil?)
+
+    EltenLink::Calendars.create_event(
+      elten_link,
+      calendar,
+      name: parsed.name,
+      starttime: times[0],
+      endtime: times[1],
+      frequency: parsed.frequency,
+      timezone: timezone
+    )
+    alert(p_("Calendar", "Event added: %{event}") % { event: quick_event_summary(parsed, calendar) })
+    true
+  rescue TZInfo::PeriodNotFound
+    alert(p_("Calendar", "This time does not exist in the selected time zone because the clocks move forwards. Choose another time."))
+    false
+  rescue EltenLink::Error => error
+    Log.warning("Calendar quick event failed: #{error.message}")
+    alert(_("Error"))
+    false
+  end
+
+  def quick_event_summary(parsed, calendar)
+    parts = [parsed.name, format_localized_date(parsed.start_date)]
+    parts << format_localized_date(parsed.end_date) if parsed.end_date != parsed.start_date
+    parts << if parsed.timed?
+               format("%02d:%02d-%02d:%02d", parsed.start_hour, parsed.start_minute, parsed.end_hour, parsed.end_minute)
+             else
+               p_("Calendar", "All day")
+             end
+    if parsed.frequency != 0
+      starttime = Time.local(parsed.start_date.year, parsed.start_date.month, parsed.start_date.day)
+      parts << calendar_event_recurrence_label(EltenLink::CalendarEvent.new(starttime: starttime, endtime: starttime, frequency: parsed.frequency))
+    end
+    parts << calendar_label(calendar) unless calendar.personal?
+    parts.join(", ")
+  end
+
   def same_day?(first, second)
     first.year == second.year && first.yday == second.yday
   end
@@ -634,6 +693,12 @@ class Scene_Calendar
     if calendar_events_editable?(target_calendar)
       menu.option(p_("Calendar", "Add event"), nil, "n") do
         if create_or_update_event(@calendars, target_calendar, @grid.date)
+          load_events
+          @grid.focus
+        end
+      end
+      menu.option(p_("Calendar", "Quick event"), nil, "N") do
+        if quick_add_event(target_calendar, @grid.date)
           load_events
           @grid.focus
         end
@@ -837,6 +902,9 @@ class Scene_Calendar
         if calendar_events_editable?(target_calendar)
           menu.option(p_("Calendar", "Add event"), nil, "n") do
             refresh = create_or_update_event(@calendars, target_calendar, date)
+          end
+          menu.option(p_("Calendar", "Quick event"), nil, "N") do
+            refresh = quick_add_event(target_calendar, date)
           end
         end
       end
