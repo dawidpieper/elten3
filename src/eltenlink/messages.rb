@@ -172,6 +172,81 @@ module EltenLink
   end
 
   module Messages
+    class Submission
+      PATH = "/api/v1/messages".freeze
+
+      def initialize
+        @pending = {}
+      end
+
+      def self.unconfirmed?(error)
+        %w[network_error timeout invalid_json cancelled].include?(error.code.to_s) ||
+          error.code == Client::ALREADY_SEEN || error.status.to_i == 408 ||
+          (500..599).cover?(error.status.to_i) ||
+          (error.code == "api_error" && error.response.nil?)
+      end
+
+      def post(client, params, attachments:, polls:, audio: nil)
+        params = params.merge("polls" => polls.join(",")) unless polls.to_a.empty?
+        files = attachments.to_a.map do |file|
+          stat = File.stat(file)
+          [file, stat.size, stat.mtime.to_i, stat.mtime.nsec]
+        end
+        recipient = [Client.session_auth_params["name"], params.fetch("to").to_s.downcase]
+        fingerprint = Digest::SHA256.hexdigest(JSON.generate([params, files, audio && Digest::SHA256.hexdigest(audio)]))
+        pending = @pending[recipient]
+        retrying = pending && pending[:fingerprint] == fingerprint
+        unless retrying
+          pending = @pending[recipient] = {
+            fingerprint: fingerprint,
+            operation_id: SecureRandom.alphanumeric(Client::REQUEST_ID_LENGTH),
+            uploads: {}
+          }
+        end
+
+        unless files.empty?
+          ids = files.map { |key| pending[:uploads][key] ||= Attachments.send_file(client, key.first) }
+          params = params.merge("attachments" => ids.join(","))
+        end
+        headers = { Client::OPERATION_ID_HEADER => pending[:operation_id] }
+        if Client.cache_response_for_method?("POST")
+          pending[:request_id] ||= SecureRandom.alphanumeric(Client::REQUEST_ID_LENGTH)
+          headers[Client::REQUEST_ID_HEADER] = pending[:request_id]
+        end
+
+        begin
+          if audio
+            client.api_binary_data("POST", PATH, audio, headers.merge("Content-Type" => "application/octet-stream"), params)
+          else
+            client.api_data("POST", PATH, params, headers: headers)
+          end
+        rescue Error => error
+          unless retrying || self.class.unconfirmed?(error)
+            @pending.delete(recipient)
+            raise
+          end
+          recover(client, recipient, pending[:request_id], error)
+        end
+        @pending.delete(recipient)
+        true
+      end
+
+      private
+
+      def recover(client, recipient, request_id, error)
+        unless request_id && (error.code == Client::ALREADY_SEEN || (400..499).cover?(error.status.to_i))
+          raise error
+        end
+        begin
+          result = client.cached_operation_data(request_id, PATH)
+        rescue Error => original
+          @pending.delete(recipient) unless self.class.unconfirmed?(original)
+          raise
+        end
+        raise error if result.nil?
+      end
+    end
+
     @conversation_names = nil
     @conversation_names_time = 0
 
@@ -342,12 +417,10 @@ module EltenLink
         true
       end
 
-      def send_text(client, to:, subject:, text:, attachments: [], polls: [], admin: false)
-        params = { "to" => to, "subject" => subject }
-        attach_payload(client, params, {}, attachments, polls) do |payload|
-          payload["text"] = text.to_s
-          send_raw(client, params.merge(payload), admin: admin)
-        end
+      def send_text(client, to:, subject:, text:, attachments: [], polls: [], admin: false, submission: Submission.new)
+        params = { "to" => to, "subject" => subject, "text" => text.to_s }
+        params["admin"] = "1" if admin
+        submission.post(client, params, attachments: attachments, polls: polls)
       end
 
       def quick_last_id(client, timeout: Client::DEFAULT_TIMEOUT)
@@ -375,18 +448,9 @@ module EltenLink
         )
       end
 
-      def send_audio(client, to:, subject:, data:, attachments: [], polls: [])
+      def send_audio(client, to:, subject:, data:, attachments: [], polls: [], submission: Submission.new)
         params = { "to" => to, "subject" => subject, "audio" => 1, "datasize" => data.bytesize }
-        attach_payload(client, params, {}, attachments, polls) do |_payload|
-          client.api_binary_data(
-            "POST",
-            "/api/v1/messages",
-            data,
-            { "Content-Type" => "application/octet-stream" },
-            params
-          )
-          true
-        end
+        submission.post(client, params, attachments: attachments, polls: polls, audio: data)
       end
 
       private
@@ -475,21 +539,6 @@ module EltenLink
         rescue Error
           ""
         end
-      end
-
-      def attach_payload(client, params, post, attachments, polls)
-        if attachments != nil && attachments.size > 0
-          ids = attachments.map { |file| Attachments.send_file(client, file) }
-          post["attachments"] = ids.join(",") if ids.size > 0
-        end
-        params["polls"] = polls.map { |id| id.to_s }.join(",") if polls != nil && polls.size > 0
-        yield(post)
-      end
-
-      def send_raw(client, params, admin:)
-        params = params.merge("admin" => "1") if admin
-        client.api_data("POST", "/api/v1/messages", params)
-        true
       end
 
       def truthy?(value)
