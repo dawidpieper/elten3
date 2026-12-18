@@ -127,50 +127,90 @@ attr_accessor :id, :name
 end
 
 class VorbisSave
-def initialize(file, float_input: false)
-  @queue = Thread::Queue.new
-  @mutex = Mutex.new
-  @output = File.open(file, "wb")
-  @encoder = VorbisAudioEncoder.new(500, float_input: float_input, vbr: true)
-  @encoder.start(@output, frequency: 48000, channels: 2)
-rescue Exception
-  if @output
-    @output.close
-    FileUtils.rm_f(file)
+  MAX_QUEUED_BYTES = 4 * 1024**2
+
+  def initialize(file, float_input: false)
+    @queue = []
+    @queued_bytes = 0
+    @accepting_pcm = true
+    @queue_mutex = Mutex.new
+    @mutex = Mutex.new
+    @output = File.open(file, "wb")
+    @encoder = VorbisAudioEncoder.new(500, float_input: float_input, vbr: true)
+    @encoder.start(@output, frequency: 48000, channels: 2)
+  rescue Exception
+    if @output
+      @output.close
+      FileUtils.rm_f(file)
+    end
+    raise
   end
-  raise
-end
 
-def push(pcm)
-  @queue << pcm unless @output.closed?
-end
+  def push(pcm)
+    @queue_mutex.synchronize do
+      return false unless @accepting_pcm
+      if @queued_bytes + pcm.bytesize > MAX_QUEUED_BYTES
+        @accepting_pcm = false
+        @overflow = true
+        return false
+      end
 
-def flush
-  @mutex.synchronize { encode_queued unless @output.closed? }
-end
+      @queue << pcm
+      @queued_bytes += pcm.bytesize
+      true
+    end
+  end
 
-def close
-  @mutex.synchronize do
-    next if @output.closed?
-    begin
+  def flush
+    @mutex.synchronize do
+      return if @output.closed?
+
       encode_queued
-      @encoder.finish
-    ensure
+      report_overflow
+    end
+  end
+
+  def close
+    @mutex.synchronize do
+      return if @output.closed?
+
+      @queue_mutex.synchronize { @accepting_pcm = false }
       begin
-        @encoder.close
+        encode_queued
+        @encoder.finish
+        report_overflow
       ensure
-        @queue.clear
-        @output.close
+        begin
+          @encoder.close
+        ensure
+          @queue_mutex.synchronize do
+            @queue.clear
+            @queued_bytes = 0
+          end
+          @output.close
+        end
       end
     end
   end
-end
 
-private
+  private
 
-def encode_queued
-  @encoder.feed(@queue.pop) until @queue.empty?
-end
+  def encode_queued
+    frames = @queue_mutex.synchronize do
+      queued, @queue = @queue, []
+      @queued_bytes = 0
+      queued
+    end
+    frames.each { |pcm| @encoder.feed(pcm) }
+  end
+
+  def report_overflow
+    overflow = @queue_mutex.synchronize do
+      exceeded, @overflow = @overflow, false
+      exceeded
+    end
+    raise IOError, "Recording track stopped because the audio buffer is full" if overflow
+  end
 end
 
   class ChannelPosition
