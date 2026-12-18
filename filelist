@@ -65,6 +65,7 @@ src/eltenlink/blog.rb
 src/eltenlink/notes.rb
 src/eltenlink/time_zones.rb
 src/eltenlink/calendars.rb
+src/eltenlink/calendar_quick_event.rb
 src/eltenlink/tasks.rb
 src/eltenlink/forum_template.rb
 src/eltenlink/forum.rb
