@@ -62,8 +62,10 @@ module EltenLink
       end
 
       def create(client, name, text)
-        client.api_data("POST", "/api/v1/notes", { "name" => name, "text" => text })
-        true
+        data = client.api_data("POST", "/api/v1/notes", { "name" => name, "text" => text })
+        id = data["id"].to_i
+        raise Error.new("The created note ID is missing", code: "invalid_response") if id <= 0
+        id
       end
 
       private
