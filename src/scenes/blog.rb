@@ -37,6 +37,7 @@ class Scene_Blog
     unless Session.logged?
       [0, 4, 5, 7, 8, 9].each { |index| @sel.disable_item(index) }
     end
+    @sel.bind_context { |menu| Scene_Notifications.section_mute_option(menu, :blogs) } if Session.logged?
     focus_blog_list
     loop do
       loop_update

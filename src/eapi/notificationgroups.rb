@@ -32,6 +32,23 @@ module NotificationGroups
     "followedforumpost" => "followedforum"
   }.freeze
   NOTIFICATION_HISTORY_LIMIT = 100
+  SECTION_TYPES = {
+    forum: %w[followedthread followedforum mention forumthreadoffer forumpostreport forumpostreportresolved groupinvitation grouprole],
+    messages: %w[message],
+    blogs: %w[followedblog blogcomment followedblogpost blogfollower blogmention]
+  }.freeze
+
+  def self.muted_until(section)
+    LocalConfig["NotificationMute/#{Session.name}/#{section}", type: :numeric]
+  end
+
+  def self.mute_until(section, deadline)
+    LocalConfig["NotificationMute/#{Session.name}/#{section}"] = deadline
+  end
+
+  def self.muted_types(now = Time.now.to_i)
+    SECTION_TYPES.flat_map { |section, types| muted_until(section) > now ? types : [] }
+  end
 
   NotificationGroup = Struct.new(:key, :cat, :label, :category, :date, :revoked, :ids, :payload, :payloads, :fallback_text, :event_count, :virtual, :action, :program_class, :app_notification, :presentation, keyword_init: true) do
     def virtual?
