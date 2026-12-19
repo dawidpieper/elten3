@@ -26,8 +26,15 @@ module FeedNavigation
     elsif feed.responses > 0
       parts << EltenAPI::SpeechCommands::SoundCommand.new("listbox_itemcontaining", " " + p_("EAPI_Speech", "Containing") + ": ", "->", immediate: true)
     end
-    if representative && EltenAPI::FeedConversations.muted?(feed.conversation_id)
-      parts << p_("FeedViewer", "Unfollowed") + ". "
+    if representative
+      state = Session.feed_subscription(feed.conversation_id)&.state
+      if state == "unfollowed"
+        parts << p_("FeedViewer", "Unfollowed") + ". "
+      elsif EltenAPI::FeedConversations.locally_muted?(feed.conversation_id)
+        parts << p_("FeedViewer", "Muted on this device") + ". "
+      elsif state == "following"
+        parts << p_("FeedViewer", "Followed") + ". "
+      end
     end
     EltenAPI::SpeechSequence.new(parts)
   end
@@ -45,21 +52,55 @@ module FeedNavigation
         set_feed_conversation_expanded(feed, !expanded)
       }
     end
-    if Session.logged?
-      muted = EltenAPI::FeedConversations.muted?(feed.conversation_id)
-      label = if expandable
-        muted ? p_("FeedViewer", "Follow conversation and expand mentions") : p_("FeedViewer", "Unfollow conversation and collapse mentions")
-      else
-        muted ? p_("FeedViewer", "Follow conversation") : p_("FeedViewer", "Unfollow conversation")
-      end
-      menu.option(label, nil, "l") {
-        next unless @feed_generation == Session.feed_generation
-        EltenAPI::FeedConversations.set_muted(feed.conversation_id, !muted)
-        update_feed_mentions_on_follow(feed, muted)
-        refresh_conversation_view(feed)
-        alert(muted ? p_("FeedViewer", "Conversation followed") : p_("FeedViewer", "Conversation unfollowed"))
-      }
+    return unless Session.logged?
+    id = feed.conversation_id
+    generation = @feed_generation
+    subscription = Session.feed_subscription(id)
+    muted = EltenAPI::FeedConversations.locally_muted?(id)
+    follow = muted || (!subscription.nil? && subscription.state != "following")
+    label = if subscription.nil?
+      muted ? p_("FeedViewer", "Unmute conversation on this device") : p_("FeedViewer", "Mute conversation on this device")
+    elsif expandable
+      follow ? p_("FeedViewer", "Follow conversation and expand mentions") : p_("FeedViewer", "Unfollow conversation and collapse mentions")
+    else
+      follow ? p_("FeedViewer", "Follow conversation") : p_("FeedViewer", "Unfollow conversation")
     end
+    menu.option(label, nil, "l") {
+      next unless generation == Session.feed_generation && subscription == Session.feed_subscription(id)
+      next unless muted == EltenAPI::FeedConversations.locally_muted?(id)
+      if subscription
+        next unless change_conversation_follow(id, follow, generation)
+        message = follow ? p_("FeedViewer", "Conversation followed") : p_("FeedViewer", "Conversation unfollowed")
+      else
+        EltenAPI::FeedConversations.set_muted(id, !muted)
+        message = muted ? p_("FeedViewer", "Conversation unmuted on this device") : p_("FeedViewer", "Conversation muted on this device")
+      end
+      update_feed_mentions_on_follow(feed, follow)
+      refresh_conversation_view(feed)
+      alert(message)
+    }
+  end
+
+  def change_conversation_follow(id, follow, generation)
+    subscription = EltenAPI::Tasks.run(title: p_("FeedViewer", "Updating conversation notifications")) do |_progress, token|
+      next unless generation == Session.feed_generation
+      EltenLink::Feeds.set_conversation_followed(EltenLink::Client.new, id, follow: follow, cancellation_token: token)
+    end
+    return false unless subscription && generation == Session.feed_generation
+    Session.apply_feed_subscriptions({ id => subscription }, generation: generation)
+    unless Session.feed_subscription(id) == subscription
+      alert(p_("FeedViewer", "The conversation settings have changed."))
+      return false
+    end
+    EltenAPI::FeedConversations.set_muted(id, false) if follow
+    true
+  rescue EltenAPI::Tasks::Cancelled
+    false
+  rescue EltenLink::Error => error
+    return false unless generation == Session.feed_generation
+    Log.warning("Feed conversation subscription failed: #{error.code}")
+    alert(p_("FeedViewer", "Could not confirm the change to conversation notifications."))
+    false
   end
 
   def feed_sort_menu(menu, feed)
@@ -123,10 +164,11 @@ class Scene_FeedViewer
     previous_id = @feeds[previous_index]&.id if previous_index
     begin
       @feeds = []
+      subscriptions = proc { |rows| Session.apply_feed_subscriptions(rows, generation: @feed_generation) }
       if @n.is_a?(String)
-        @feeds = EltenLink::Feeds.show(elten_link, @n)
+        @feeds = EltenLink::Feeds.show(elten_link, @n, &subscriptions)
       elsif @open_feed_conversation_id
-        @feeds = EltenLink::Feeds.responses(elten_link, @open_feed_conversation_id)
+        @feeds = EltenLink::Feeds.responses(elten_link, @open_feed_conversation_id, &subscriptions)
       end
     rescue EltenLink::Error => e
       Log.warning("Feed viewer load failed: #{e.message}")
@@ -149,7 +191,7 @@ class Scene_FeedViewer
     end
     @sel = ListBox.new(selt, header: p_("FeedViewer", "Feed"), keys: @feeds.map(&:id), index: index, quiet: true)
     @sel.add_tip(p_("FeedViewer", "Press Right Arrow to show replies. Press Control+D to open the conversation from a post or a reply.")) unless @open_feed_conversation_id
-    @sel.add_tip(p_("FeedViewer", "Use Control+L to follow or unfollow the conversation on this device."))
+    @sel.add_tip(p_("FeedViewer", "Use Control+L to change conversation notifications."))
     configure_feed_list_audio(@sel, @feeds)
     @sel.focus(announce_header: !@from_feed)
     @from_feed = false
@@ -213,7 +255,10 @@ EltenAPI::SpeechSequence.new(parts)
       end
       records[feed.id] = feed.dup unless EltenLink::Feeds.same_message?(records[feed.id], feed)
     end
-    return if records.values == @feeds
+    if records.values == @feeds
+      refresh_conversation_view(@feeds[@sel.index], focus: false) if changes == :reset
+      return
+    end
     selected = @feeds[@sel.index]
     @feeds = records.values.sort_by!(&:id)
     @feeds.reverse! unless @feed_ascending

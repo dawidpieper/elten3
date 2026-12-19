@@ -5,6 +5,7 @@ module EltenLink
   module Feeds
     DEFAULT_MESSAGE_MAX_LENGTH = 300
     DEFAULT_AUDIO_MAX_DURATION_SECONDS = 60
+    Subscription = Struct.new(:state, :revision)
 
     class << self
       def default_limits
@@ -31,18 +32,18 @@ module EltenLink
         message = message.split("")[0...message_max_length.to_i].join("")
         if audio != nil
           return false if !audio.respond_to?(:bytesize) || audio.bytesize == 0
-          client.api_binary_data(
+          data = client.api_binary_data(
             "POST",
             "/api/v1/feeds",
             audio,
             { "Content-Type" => "application/octet-stream" },
             { "response" => response, "text" => message, "audio" => 1, "datasize" => audio.bytesize }
           )
-          true
         else
-          client.api_data("POST", "/api/v1/feeds", { "response" => response, "text" => message })
-          true
+          data = client.api_data("POST", "/api/v1/feeds", { "response" => response, "text" => message })
         end
+        yield subscriptions(data) if block_given?
+        true
       end
 
       def delete(client, id)
@@ -63,12 +64,35 @@ module EltenLink
         client.api_data("GET", "/api/v1/feeds/#{message_id.to_i}/likes")["users"].to_a.map(&:to_s)
       end
 
-      def show(client, user)
-        parse_messages(client.api_data("GET", "/api/v1/feeds", { "user" => user }))
+      def show(client, user, &block)
+        parse_messages(client.api_data("GET", "/api/v1/feeds", { "user" => user }), &block)
       end
 
-      def responses(client, id)
-        parse_messages(client.api_data("GET", "/api/v1/feeds/#{id.to_i}/responses"))
+      def responses(client, id, &block)
+        parse_messages(client.api_data("GET", "/api/v1/feeds/#{id.to_i}/responses"), &block)
+      end
+
+      def subscriptions(data)
+        rows = data["conversation_subscriptions"] if data.is_a?(Hash)
+        return {} unless rows.is_a?(Array)
+
+        rows.each_with_object({}) do |row, result|
+          next unless row.is_a?(Hash)
+          id, state, revision = row.values_at("id", "state", "revision")
+          next unless id.is_a?(Integer) && id.positive? && revision.is_a?(Integer) && revision >= 0
+          next unless %w[none following unfollowed].include?(state)
+          result[id] = Subscription.new(state, revision).freeze
+        end
+      end
+
+      def set_conversation_followed(client, id, follow:, cancellation_token: nil)
+        state = follow ? "following" : "unfollowed"
+        data = client.api_data("PUT", "/api/v1/feeds/#{id}/subscription", { "state" => state }, cancellation_token: cancellation_token)
+        subscription = subscriptions(data)[id]
+        unless subscription&.state == state
+          raise Error.new("Missing feed subscription confirmation", code: "invalid_response")
+        end
+        subscription
       end
 
       def followed_updates(client, time: 0, limit: 1500)
@@ -124,6 +148,7 @@ module EltenLink
       private
 
       def parse_messages(data)
+        yield subscriptions(data) if block_given?
         data["messages"].to_a.map do |row|
           message_from_row(row)
         end
