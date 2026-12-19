@@ -273,6 +273,7 @@ def make_window
             make_setting(p_("Settings", "Selection-list navigation mode"), [p_("Settings", "Linear"),p_("Settings", "Circular")], "Interface", "ListType", ["linear", "circular"])
             make_setting(p_("Settings", "Wrap focus within forms"), :bool, "Interface", "RoundUpForms")
             make_setting(p_("Settings", "Automatically play audio content"), [p_("Settings", "Always"),p_("Settings", "Only when transcription is not available"), p_("Settings", "Never")], "Interface", "AutoPlay", ["always", "without_transcription", "never"])
+            make_setting(p_("Settings", "Remember preferred audio playback speed"), :bool, "Interface", "RememberPlaybackSpeed")
             make_setting(p_("Settings", "Incoming group calls"),
               [p_("Settings", "Show a notification"), p_("Settings", "Ring and show the call window")],
               "Interface", "IncomingGroupCalls", ["notification", "ring"])
