@@ -823,6 +823,7 @@ module EltenAPI
             break if chunk.empty?
             raise_if_cancelled!(cancellation_token)
             io.write(chunk)
+            yield if block_given?
           end
         elsif body != nil && !body.empty?
           io.write(body)
@@ -1339,7 +1340,8 @@ module EltenAPI
           Timeout.timeout(CONNECT_TIMEOUT) { ssl.connect }
           io = ssl
         end
-        write_http1_request(io, method, uri.request_uri, uri.host, headers, body, cancellation_token)
+        progress = data[:upload_progress] if data.is_a?(Hash) && data[:upload_progress].is_a?(Proc)
+        write_http1_request(io, method, uri.request_uri, uri.host, headers, body, cancellation_token, &progress)
         response = read_http1_response(io)
         location = header_value(response[:headers], "Location")
         response[:redirect] = location if location != nil
