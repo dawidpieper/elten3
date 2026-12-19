@@ -960,53 +960,52 @@ def channel_group_target(channels, index, direction)
   group = starts.rindex{|i| i <= index}
   starts[(group + direction) % starts.size]
 end
-def chanobjects
-  objs=Conference.channel.objects.deep_dup
-  selt=objs.map{|o|
-  if o.x==0||o.y==0
-    p_("Conference", "%{name}, everywhere")%{:name=>o.name}
-  else
-    p_("Conference", "%{name}, located at %{x}, %{y}")%{:name=>o.name, :x=>o.x.to_s, :y=>o.y.to_s}
-    end
-  }
-  sel=ListBox.new(selt, header: p_("Conference", "Channel scenery"), index: 0, flags: 0, quiet: false)
-  sel.bind_context{|menu|
-  menu.option(p_("Conference", "Add object"), nil, "n") {
-  o=getobject
-  if o!=nil
-    Conference.object_add(o[0], o[1], o[2])
-    delay(2)
-     objs=Conference.channel.objects.deep_dup
-  selt=objs.map{|o|
-  if o.x==0||o.y==0
-    p_("Conference", "%{name}, everywhere")%{:name=>o.name}
-  else
-    p_("Conference", "%{name}, located at %{x}, %{y}")%{:name=>o.name, :x=>o.x.to_s, :y=>o.y.to_s}
-    end
-  } 
-  sel.options=selt
-end
-sel.focus
-  }
-  if objs.size>0
-    if objs[sel.index].x!=0 && objs[sel.index].y!=0
-      menu.option(p_("Conference", "Go to object"), nil, "g") {
-      Conference.goto(objs[sel.index].x, objs[sel.index].y)
-      }
+  def chanobjects
+    objects = Conference.channel.objects.deep_dup
+    list = ListBox.new([], header: p_("Conference", "Channel scenery"), keys: [])
+    add_button = Button.new(p_("Conference", "Add object"))
+    close_button = Button.new(_("Close"))
+    form = Form.new([list, add_button, close_button], quiet: true)
+    refresh = proc do
+      labels = objects.map do |object|
+        if object.x == 0 || object.y == 0
+          p_("Conference", "%{name}, everywhere") % { name: object.name }
+        else
+          p_("Conference", "%{name}, located at %{x}, %{y}") % { name: object.name, x: object.x, y: object.y }
+        end
       end
-    menu.option(p_("Conference", "Remove object"), nil, :del) {
-      Conference.object_remove(objs[sel.index].id)
-      objs.delete_at(sel.index)
-      sel.options.delete_at(sel.index)
-  }
+      list.update_options(labels, keys: objects.map(&:id))
     end
-  }
-  loop do
-    loop_update
-    sel.update
-    break if key_pressed?(:key_escape)
-  end
-  loop_update
+    refresh.call
+    add = proc do
+      selection = getobject
+      if selection
+        Conference.object_add(*selection)
+        delay(2)
+        objects = Conference.channel.objects.deep_dup
+        refresh.call
+      end
+      form.index = list
+      form.focus
+    end
+    add_button.on(:press, &add)
+    list.bind_context do |menu|
+      menu.option(p_("Conference", "Add object"), nil, "n", &add)
+      object = objects[list.index]
+      next unless object
+
+      if object.x != 0 && object.y != 0
+        menu.option(p_("Conference", "Go to object"), nil, "g") { Conference.goto(object.x, object.y) }
+      end
+      menu.option(p_("Conference", "Remove object"), nil, :del) do
+        Conference.object_remove(object.id)
+        objects.delete_at(list.index)
+        refresh.call
+      end
+    end
+    close_button.on(:press) { form.resume }
+    form.cancel_button = close_button
+    form.wait
   end
   def getobject
     objs = []
