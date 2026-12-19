@@ -6,12 +6,22 @@
 
 module EltenAPI
   module UI
-    def self.do_not_disturb_mode
-      @do_not_disturb_mode.to_i
+    def self.do_not_disturb_mode(active = QuietHours.active(Time.now))
+      @quiet_hours_override = nil if @quiet_hours_override && @quiet_hours_override.first != active
+      return @quiet_hours_override.last if @quiet_hours_override
+
+      active.reduce(@do_not_disturb_mode.to_i) { |mode, (_, period)| mode | period["mode"] }
     end
 
     def self.cycle_do_not_disturb
-      @do_not_disturb_mode = (do_not_disturb_mode + 1) % 4
+      active = QuietHours.active(Time.now)
+      mode = (do_not_disturb_mode(active) + 1) % 4
+      if active.empty?
+        @do_not_disturb_mode = mode
+      else
+        @quiet_hours_override = [active, mode]
+      end
+      mode
     end
 
     def self.notifications_muted?
