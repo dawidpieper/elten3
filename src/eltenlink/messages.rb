@@ -180,9 +180,12 @@ module EltenLink
       end
 
       def self.unconfirmed?(error)
+        status = error.status.to_i
+        return true if error.code == Client::ALREADY_SEEN || status == 408
+        return false if (400..499).cover?(status)
+
         %w[network_error timeout invalid_json cancelled].include?(error.code.to_s) ||
-          error.code == Client::ALREADY_SEEN || error.status.to_i == 408 ||
-          (500..599).cover?(error.status.to_i) ||
+          (500..599).cover?(status) ||
           (error.code == "api_error" && error.response.nil?)
       end
 
@@ -214,6 +217,7 @@ module EltenLink
           headers[Client::REQUEST_ID_HEADER] = pending[:request_id]
         end
 
+        first_unconfirmed_error = nil
         begin
           if audio
             client.api_binary_data("POST", PATH, audio, headers.merge("Content-Type" => "application/octet-stream"), params)
@@ -221,11 +225,25 @@ module EltenLink
             client.api_data("POST", PATH, params, headers: headers)
           end
         rescue Error => error
-          unless retrying || self.class.unconfirmed?(error)
+          unconfirmed = self.class.unconfirmed?(error)
+          unless retrying || unconfirmed
             @pending.delete(recipient)
             raise
           end
-          recover(client, recipient, pending[:request_id], error)
+          raise if Client.session_auth_params["name"] != recipient.first
+
+          if first_unconfirmed_error.nil? && unconfirmed && error.code != "cancelled" &&
+              error.code != Client::ALREADY_SEEN && error.retry_after.to_f <= 0
+            first_unconfirmed_error = error
+            retrying = true
+            retry
+          end
+
+          unless recover(client, recipient, pending[:request_id], error)
+            # Only the cached response can confirm the original result after a rejected retry.
+            raise first_unconfirmed_error if first_unconfirmed_error && !unconfirmed
+            raise
+          end
         end
         @pending.delete(recipient)
         true
@@ -234,16 +252,12 @@ module EltenLink
       private
 
       def recover(client, recipient, request_id, error)
-        unless request_id && (error.code == Client::ALREADY_SEEN || (400..499).cover?(error.status.to_i))
-          raise error
-        end
-        begin
-          result = client.cached_operation_data(request_id, PATH)
-        rescue Error => original
-          @pending.delete(recipient) unless self.class.unconfirmed?(original)
-          raise
-        end
-        raise error if result.nil?
+        return false unless request_id && (error.code == Client::ALREADY_SEEN || (400..499).cover?(error.status.to_i))
+
+        !client.cached_operation_data(request_id, PATH).nil?
+      rescue Error => original
+        @pending.delete(recipient) unless self.class.unconfirmed?(original)
+        raise
       end
     end
 

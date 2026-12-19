@@ -93,7 +93,7 @@ class Scene_Messages
 
   def self.message_send_error(error, fallback: nil)
     if EltenLink::Messages::Submission.unconfirmed?(error)
-      return p_("Messages", "Elten could not confirm delivery. Try sending again with the same recipient and content.")
+      return p_("Messages", "Elten could not confirm delivery. Check the conversation.")
     end
     case error.code.to_s
     when "users.not_found", "messages.receiver_not_found"
@@ -1653,7 +1653,7 @@ def audiolimit
         details = if error.is_a?(SystemCallError)
           p_("Messages", "Could not read an attachment for %{recipient}.") % {recipient: recipient}
         elsif EltenLink::Messages::Submission.unconfirmed?(error)
-          p_("Messages", "Elten could not confirm delivery to %{recipient}. Try sending again with the same recipient and content.") % {recipient: recipient}
+          p_("Messages", "Elten could not confirm delivery to %{recipient}. Check that conversation.") % {recipient: recipient}
         else
           p_("Messages", "Could not send to %{recipient}. %{error}") % {recipient: recipient, error: error.message}
         end
