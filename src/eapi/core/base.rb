@@ -161,20 +161,7 @@ def format_localized_date(date, include_weekday: true, translation_cache: {})
     p_("EAPI_Date_Weekday", "Saturday"),
     p_("EAPI_Date_Weekday", "Sunday")
   ]
-  months = translation_cache[:months] ||= [
-    p_("EAPI_Date_Month_Genitive", "January"),
-    p_("EAPI_Date_Month_Genitive", "February"),
-    p_("EAPI_Date_Month_Genitive", "March"),
-    p_("EAPI_Date_Month_Genitive", "April"),
-    p_("EAPI_Date_Month_Genitive", "May"),
-    p_("EAPI_Date_Month_Genitive", "June"),
-    p_("EAPI_Date_Month_Genitive", "July"),
-    p_("EAPI_Date_Month_Genitive", "August"),
-    p_("EAPI_Date_Month_Genitive", "September"),
-    p_("EAPI_Date_Month_Genitive", "October"),
-    p_("EAPI_Date_Month_Genitive", "November"),
-    p_("EAPI_Date_Month_Genitive", "December")
-  ]
+  months = translation_cache[:months] ||= localized_date_months
   days = translation_cache[:days] ||= {}
   day_number = date.day
   day = days[day_number] ||= localized_date_day(day_number)
@@ -197,6 +184,23 @@ def format_localized_date(date, include_weekday: true, translation_cache: {})
   template % values
 rescue ArgumentError, KeyError, TypeError
   sprintf("%04d-%02d-%02d", date.year.to_i, date.month.to_i, date.day.to_i)
+end
+
+def localized_date_months
+  [
+    p_("EAPI_Date_Month_Genitive", "January"),
+    p_("EAPI_Date_Month_Genitive", "February"),
+    p_("EAPI_Date_Month_Genitive", "March"),
+    p_("EAPI_Date_Month_Genitive", "April"),
+    p_("EAPI_Date_Month_Genitive", "May"),
+    p_("EAPI_Date_Month_Genitive", "June"),
+    p_("EAPI_Date_Month_Genitive", "July"),
+    p_("EAPI_Date_Month_Genitive", "August"),
+    p_("EAPI_Date_Month_Genitive", "September"),
+    p_("EAPI_Date_Month_Genitive", "October"),
+    p_("EAPI_Date_Month_Genitive", "November"),
+    p_("EAPI_Date_Month_Genitive", "December")
+  ]
 end
 
 def localized_date_day(day)

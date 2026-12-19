@@ -39,6 +39,8 @@ module EltenLink
     :status,
     :main_honor,
     :ban,
+    :birthday,
+    :age,
     :profile_hidden,
     keyword_init: true
   )
@@ -56,11 +58,25 @@ module EltenLink
         ban = data["ban"]
         ban = nil unless ban.is_a?(Hash)
         main_honor = data["main_honor"]
+        hidden = Client.truthy?(data["profile_hidden"])
+        profile = build_profile(data["profile"]) if data["profile"].is_a?(Hash)
+        profile.birthdate = nil if profile && (hidden || data.key?("age"))
+        birthday = data["birthday"]
+        if !hidden && data.key?("age") && birthday.is_a?(Hash)
+          month = birthday["month"]
+          day = birthday["day"]
+          if month.is_a?(Integer) && day.is_a?(Integer) && month.between?(1, 12) && day.between?(1, 31) && Date.valid_date?(2000, month, day)
+            day_month = UserProfileBirthdate.new(month: month, day: day)
+          end
+        end
+        age = data["age"] if !hidden && data["age"].is_a?(Integer) && data["age"] >= 0
 
         UserCard.new(
           name: data["name"].to_s,
-          profile: data["profile"].is_a?(Hash) ? build_profile(data["profile"]) : nil,
-          profile_hidden: Client.truthy?(data["profile_hidden"]),
+          profile: profile,
+          profile_hidden: hidden,
+          birthday: day_month,
+          age: age,
           info: data["info"].is_a?(Hash) ? Users.build_info(data["info"]) : nil,
           visiting_card: Client.truthy?(visiting_card["exists"]) ? visiting_card["text"].to_s : nil,
           status: UserStatus.new(
