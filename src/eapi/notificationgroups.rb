@@ -45,6 +45,8 @@ module NotificationGroups
 
   @@virtual_notification_revoked = {}
   @@virtual_notification_groups = []
+  @@program_updates = {}
+  @@failed_program_updates = {}
   @@missed_call_groups = {}
   @@virtual_notification_seen_at = {}
   @@virtual_notification_mutex = Mutex.new
@@ -145,34 +147,72 @@ module NotificationGroups
   end
 
   def self.refresh_virtual_notifications(updates)
-    helper = Object.new.extend(NotificationGroups)
-    groups = []
-    client_group = helper.update_notification(updates)
-    groups << client_group if client_group != nil
-    programs_group = helper.program_updates_notification(updates)
-    groups << programs_group if programs_group != nil
-    store_virtual_notification_groups(groups)
+    available = {}
+    updates&.apps.to_a.each do |app|
+      next unless Programs.api_version_compatible?(app.elten_api_version)
+      available[app.id.to_s.downcase] = app
+    end
+    store_virtual_notification_groups do |helper|
+      @@program_updates = available
+      @@failed_program_updates.delete_if do |id, failed|
+        app = available[id]
+        !app || app.branch != failed.branch || app.build_id.to_s != failed.build_id.to_s
+      end
+      [helper.update_notification(updates)].compact
+    end
+  end
+
+  def self.refresh_program_notifications
+    store_virtual_notification_groups do
+      yield if block_given?
+      @@virtual_notification_groups.reject { |group| group.cat == "program_updates" }
+    end
+  end
+
+  def self.program_update_failed(program, current_build_id)
+    refresh_program_notifications do
+      id = program.id.to_s.downcase
+      app = EltenLink::AppUpdateInfo.new(id: program.id, name: program.name,
+        branch: program.branch, version: program.version, build_id: program.build_id, current_build_id: current_build_id)
+      @@program_updates[id] = app
+      @@failed_program_updates[id] = app
+    end
+  end
+
+  def self.program_updated(program)
+    refresh_program_notifications do
+      id = program.id.to_s.downcase
+      @@program_updates.delete(id)
+      @@failed_program_updates.delete(id)
+    end
   end
 
   def self.clear_virtual_notifications
-    had_calls = @@virtual_notification_mutex.synchronize do
-      present = !@@missed_call_groups.empty?
+    had_calls = false
+    changed = store_virtual_notification_groups do
+      had_calls = !@@missed_call_groups.empty?
       @@missed_call_groups.each_key { |key| @@virtual_notification_revoked.delete(key) }
       @@missed_call_groups.clear
-      present
+      @@program_updates.clear
+      @@failed_program_updates.clear
+      []
     end
-    changed = store_virtual_notification_groups([])
     if had_calls && !changed
       $main_notifications_changed = true
       Session.notifications_update
     end
   end
 
-  def self.store_virtual_notification_groups(groups)
+  def self.store_virtual_notification_groups
     now = Time.now.to_i
     changed = false
     helper = Object.new.extend(NotificationGroups)
     @@virtual_notification_mutex.synchronize do
+      groups = yield(helper)
+      automatic = load_configuration_boolean("Updates", "AutoUpdatePrograms", false)
+      apps = automatic ? @@failed_program_updates.values : @@program_updates.values
+      programs_group = helper.program_updates_notification(apps, failed: automatic)
+      groups << programs_group if programs_group
       old_keys = @@virtual_notification_groups.map(&:key).sort
       new_keys = groups.map(&:key).sort
       changed = old_keys != new_keys
@@ -454,16 +494,15 @@ module NotificationGroups
     nil
   end
 
-  def program_updates_notification(updates)
-    app_updates = updates == nil ? [] : updates.apps.to_a.select do |app|
-      Programs.api_version_compatible?(app.elten_api_version)
-    end
+  def program_updates_notification(app_updates, failed: false)
     return nil if app_updates.empty?
 
     key = "virtual:update:programs:#{app_updates.map { |app| [app.id, app.branch, app.build_id].compact.join(":") }.sort.join("|")}"
+    key += ":failed" if failed
     names = app_updates.map { |app| app.name.to_s }.reject(&:empty?)
     payload = {
       "count" => app_updates.size,
+      "failed" => failed,
       "names" => names,
       "updates" => app_updates.map do |app|
         {
@@ -1054,6 +1093,10 @@ module NotificationGroups
       .reject(&:empty?)
       .uniq { |name| name.downcase }
     names = format_notification_name_list(known_names, include_others: count > known_names.size)
+    if payload["failed"]
+      return np_("Notifications", "Automatic program update failed", "Automatic program updates failed", count) if names.empty?
+      return np_("Notifications", "Automatic update failed: %{programs}", "Automatic updates failed: %{programs}", count) % { programs: names }
+    end
     if names.empty?
       return np_("Notifications", "A program update is available", "Program updates are available", count)
     end
