@@ -540,7 +540,11 @@ module NotificationGroups
   def notification_rows(groups=@groups)
     groups.to_a.map do |group|
       count = group_count(group)
-      [group_description(group), count.to_i == 1 ? nil : count.to_s, group.category]
+      description = group_description(group)
+      if description.include?("&") && %w[followedblog blogcomment followedblogpost blogmention].include?(group.cat.to_s)
+        description = EltenAPI::SpeechSequence.new(description)
+      end
+      [description, count.to_i == 1 ? nil : count.to_s, group.category]
     end
   end
 
@@ -879,7 +883,7 @@ module NotificationGroups
   def followed_blog_title(payload, payloads: nil)
     payloads = notification_payloads(payload, payloads)
     blog = first_blog_display_name(payload, payloads)
-    post = first_payload_value(payload, payloads, "title")
+    post = first_blog_post_title(payload, payloads)
     return "" if blog.empty? || post.empty?
 
     p_("Notifications", "%{blog}, a blog you follow, has a new post: %{post}") % { blog: blog, post: post }
@@ -888,7 +892,7 @@ module NotificationGroups
   def blog_comment_title(payload, count: 1, payloads: nil, followed: false)
     payloads = notification_payloads(payload, payloads)
     blog = first_blog_display_name(payload, payloads)
-    post = first_payload_value(payload, payloads, "title")
+    post = first_blog_post_title(payload, payloads)
     return "" if blog.empty? || post.empty?
 
     authors = payload_name_list(payloads, "author")
@@ -908,7 +912,7 @@ module NotificationGroups
   def blog_mention_title(payload, payloads: nil)
     payloads = notification_payloads(payload, payloads)
     author = first_payload_value(payload, payloads, "author")
-    post = first_payload_value(payload, payloads, "title")
+    post = first_blog_post_title(payload, payloads)
     return "" if author.empty? || post.empty?
 
     message = first_payload_value(payload, payloads, "message")
@@ -970,6 +974,13 @@ module NotificationGroups
       return text unless text.empty?
     end
     ""
+  end
+
+  def first_blog_post_title(payload, payloads)
+    title = first_payload_value(payload, payloads, "title")
+    return title unless title.include?("&")
+
+    single_line_notification_text(EltenAPI::Html.text(title.gsub("<", "&lt;")))
   end
 
   def first_blog_display_name(payload, payloads)
