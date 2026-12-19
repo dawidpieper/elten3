@@ -126,6 +126,7 @@ module GlobalMenu
     m.scene(p_("MainMenu", "De&bugging"), Scene_Debug) if developer_mode?
     }
     @menu.submenu(p_("MainMenu", "&Help")) {|m|
+    m.scene(p_("MainMenu", "Report a problem or suggest an &improvement"), Scene_UserReport)
     m.scene(p_("MainMenu", "Frequently asked &questions"), Scene_FAQ)
     m.scene(p_("MainMenu", "&Changelog"), Scene_Changes)
     m.scene(p_("MainMenu", "Program &version"), Scene_Version)
