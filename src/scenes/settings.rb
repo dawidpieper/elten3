@@ -165,6 +165,7 @@ def apply_settings
       end
     end
     if automatic_program_updates != load_configuration_boolean("Updates", "AutoUpdatePrograms", false)
+      NotificationGroups.refresh_program_notifications
       Scene_Programs.request_automatic_update_check
     end
     if load_configuration(apply: true).any?
