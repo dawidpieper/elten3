@@ -446,11 +446,10 @@ def notifications_open
   end
 end
 
-def notifications_revoke_current
-  group = current_notification_group
-  return if group==nil
+def notifications_revoke_current(group, read_content)
+  return unless group.equal?(current_notification_group)
   old_index = @notifications_sel.index
-  if revoke_notification_group(group)
+  if revoke_notification_group(group, read_content: read_content)
     @@notification_index = old_index
     if $scene == self
       previous_section = current_main_section
@@ -461,9 +460,10 @@ def notifications_revoke_current
 end
 
 def notifications_context(menu)
-  return if current_notification_group==nil
+  group = current_notification_group
+  return if group==nil
   menu.option(p_("Notifications", "Open")) { notifications_open }
-  menu.option(p_("Notifications", "Mark as read"), nil, "w") { notifications_revoke_current }
+  notification_read_options(menu, group) { |read_content| notifications_revoke_current(group, read_content) }
   if revocable_notification_groups?(@notification_groups)
     menu.option(p_("Notifications", "Mark all as read"), nil, "W") { notifications_revoke_all }
   end
