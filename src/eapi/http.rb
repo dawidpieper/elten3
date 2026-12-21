@@ -516,7 +516,7 @@ module EltenAPI
           close_io(detached[:ssl]) if detached != nil
 
           socket = connect_socket(HOST, PORT)
-          ctx = OpenSSL::SSL::SSLContext.new
+          ctx = TLS.client_context
           ctx.alpn_protocols = [HTTP2_ALPN]
           ctx.options |= OpenSSL::SSL::OP_IGNORE_UNEXPECTED_EOF
           ssl = OpenSSL::SSL::SSLSocket.new(socket, ctx)
@@ -1257,7 +1257,7 @@ module EltenAPI
         end
         raise_if_cancelled!(cancellation_token)
         if uri.scheme == "https"
-          ctx = headers.empty? ? OpenSSL::SSL::SSLContext.new : TLS.client_context
+          ctx = TLS.client_context
           ssl = OpenSSL::SSL::SSLSocket.new(socket, ctx)
           ssl.sync_close = true
           ssl.hostname = uri.host if ssl.respond_to?(:hostname=)
@@ -1332,7 +1332,7 @@ module EltenAPI
         end
         raise_if_cancelled!(cancellation_token)
         if uri.scheme == "https"
-          ctx = header_value(headers, "X-Elten-Token") ? TLS.client_context : OpenSSL::SSL::SSLContext.new
+          ctx = TLS.client_context
           ssl = OpenSSL::SSL::SSLSocket.new(socket, ctx)
           ssl.sync_close = true
           ssl.hostname = uri.host if ssl.respond_to?(:hostname=)

@@ -912,8 +912,8 @@ dialog_close
     }
     end
   end
-  menu.option(p_("Main", "Publish to a feed"), nil, "n") {feed_new}
   end
+  menu.option(p_("Main", "Publish to a feed"), nil, "n") {feed_new}
   feed_sort_menu(menu, feed)
 end
 def feed_new(users=[], response=0)

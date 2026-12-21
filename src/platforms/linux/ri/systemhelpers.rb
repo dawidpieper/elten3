@@ -33,7 +33,8 @@ module EltenSystemHelpers
 
   # System libraries that ship with versioned sonames (no -dev symlink guaranteed).
   SYSTEM_LIBRARY_SONAMES = {
-    "sdl2" => ["libSDL2-2.0.so.0", "libSDL2.so"]
+    "sdl2" => ["libSDL2-2.0.so.0", "libSDL2.so"],
+    "xcb" => ["libxcb.so.1"]
   }.freeze unless const_defined?(:SYSTEM_LIBRARY_SONAMES)
 
   # The codecs we ship are stored under their soname rather than a flat name,

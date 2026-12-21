@@ -86,6 +86,7 @@ module SDL2
     SDL_GetWindowFlags = func("SDL_GetWindowFlags", [F_PTR], F_UINT)
     SDL_PumpEvents = func("SDL_PumpEvents", [], F_VOID)
     SDL_PollEvent = func("SDL_PollEvent", [F_PTR], F_INT)
+    SDL_GetKeyboardState = func("SDL_GetKeyboardState", [F_PTR], F_PTR)
     SDL_StartTextInput = func("SDL_StartTextInput", [], F_VOID)
     SDL_StopTextInput = func("SDL_StopTextInput", [], F_VOID)
     SDL_GetClipboardText = func("SDL_GetClipboardText", [], F_PTR)

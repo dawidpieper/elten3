@@ -731,6 +731,7 @@ class Sound
     @recordings = []
     @effects_mutex = Mutex.new
     @pipeline_mutex = Mutex.new
+    @processing_mutex = Mutex.new
     @sound_attributes = {}
     @slide_event_id = nil
     @slide_event_listeners = []
@@ -989,14 +990,17 @@ class Sound
   def play
     return if !opened?
     if @pipeline
-      was_paused = @processing_paused
-      @processing_playing = true
-      ensure_processing_thread
-      if was_paused && @processing_output_started && @playback_channel.to_i != 0
-        resumed = Bass::BASS_ChannelPlay.call(@playback_channel, 0).to_i != 0
-        start_effect_playback_clock if resumed
+      @processing_mutex.synchronize do
+        return unless opened? && @pipeline
+
+        if @processing_paused && @processing_output_started && @playback_channel.to_i != 0
+          resumed = Bass::BASS_ChannelPlay.call(@playback_channel, 0).to_i != 0
+          start_effect_playback_clock if resumed
+        end
+        @processing_paused = false
+        @processing_playing = true
+        ensure_processing_thread
       end
-      @processing_paused = false
       return
     end
     if Bass::BASS_ChannelPlay.call(@channel, 0) == 0
@@ -1008,10 +1012,12 @@ class Sound
   def stop
     return if !opened?
     if @pipeline
-      @processing_playing = false
-      @processing_paused = false
-      @processing_output_started = false
-      Bass::BASS_ChannelStop.call(@playback_channel) if @playback_channel.to_i != 0
+      @processing_mutex.synchronize do
+        @processing_playing = false
+        @processing_paused = false
+        @processing_output_started = false
+        Bass::BASS_ChannelStop.call(@playback_channel) if @playback_channel.to_i != 0
+      end
       reset_effect_playback_state(@processing_frequency, @playback_channels)
       self.position = 0
     elsif @kind == :sample
@@ -1026,9 +1032,11 @@ class Sound
   def pause
     return if !opened?
     if @pipeline
-      @processing_paused = true
-      Bass::BASS_ChannelPause.call(@playback_channel) if @playback_channel.to_i != 0
-      pause_effect_playback_clock
+      @processing_mutex.synchronize do
+        @processing_paused = true
+        Bass::BASS_ChannelPause.call(@playback_channel) if @playback_channel.to_i != 0
+        pause_effect_playback_clock
+      end
     else
       Bass::BASS_ChannelPause.call(@channel)
     end
@@ -1223,10 +1231,7 @@ class Sound
       @slide_event_listeners.clear
     end
     @closed = true
-    @processing_playing = false
-    @processing_output_started = false
-    @processing_thread.kill if @processing_thread != nil && @processing_thread.alive?
-    @processing_thread = nil
+    stop_processing_thread
     @effects_mutex.synchronize { @effects.each { |effect| effect.close if effect.respond_to?(:close) } }
     @sound_attributes.each_value { |attribute| attribute.__send__(:detach, self) }
     @sound_attributes.clear
@@ -1764,10 +1769,7 @@ class Sound
     @pipeline_mutex.synchronize do
       was_playing = playing?
       pos = position
-      @processing_playing = false
-      @processing_output_started = false
-      @processing_thread.kill if @processing_thread != nil && @processing_thread.alive?
-      @processing_thread = nil
+      stop_processing_thread
       reset_effects
       if frame_effects.empty?
         close_native_handles
@@ -1821,6 +1823,26 @@ class Sound
     @processing_thread.report_on_exception = false
   end
 
+  def stop_processing_thread
+    @processing_mutex.synchronize do
+      @processing_playing = false
+      @processing_output_started = false
+      @processing_thread&.kill
+      @processing_thread = nil
+    end
+  end
+
+  def processing_active?
+    @processing_mutex.synchronize do
+      if @processing_thread.equal?(Thread.current)
+        return true if @pipeline && !closed? && @processing_playing && !@processing_paused
+
+        @processing_thread = nil
+      end
+      false
+    end
+  end
+
   def processing_loop
     reader = @processing_reader
     return unless reader
@@ -1832,12 +1854,7 @@ class Sound
     output_channels = source_channels if output_channels <= 0
     output_frame_bytes = frame_samples * output_channels * FLOAT_SAMPLE_BYTES
     buffer = "\0".b * frame_bytes
-    loop do
-      break if closed? || !@pipeline
-      if !@processing_playing || @processing_paused
-        sleep(FRAME_MILLISECONDS / 1000.0)
-        next
-      end
+    while processing_active?
       if effect_queue_full?(output_frame_bytes, freq, output_channels)
         start_effect_output if @effect_buffer_seconds != nil
         sleep(@effect_buffer == :low_latency ? LOW_LATENCY_EFFECT_QUEUE_POLL_SECONDS : EFFECT_QUEUE_POLL_SECONDS)
@@ -1858,9 +1875,13 @@ class Sound
           end
         end
         if audio == nil
-          start_effect_output if @effect_buffer_seconds != nil
-          end_effect_output
-          @processing_playing = false
+          @processing_mutex.synchronize do
+            if @processing_thread.equal?(Thread.current) && @processing_playing && !@processing_paused && reader.status == :eof
+              start_effect_output if @effect_buffer_seconds != nil
+              end_effect_output
+              @processing_playing = false
+            end
+          end
           next
         end
       else
@@ -1896,6 +1917,13 @@ class Sound
     end
   rescue Exception => e
     Log.error("Sound effect pipeline: #{e.class}: #{e.message}")
+  ensure
+    @processing_mutex.synchronize do
+      if @processing_thread.equal?(Thread.current)
+        @processing_playing = false
+        @processing_thread = nil
+      end
+    end
   end
 
   def reset_effects

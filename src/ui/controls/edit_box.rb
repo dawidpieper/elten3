@@ -1624,6 +1624,10 @@ def value
     def read_text(index=0, head="", track_cursor: true, track_delay: 0)
       return speak(head) if @text=="" and head!="" and head!=nil
       return if @text==""
+      if defined?(JAWS) && Configuration.voice == "JAWS" && (@flags & Flags::Password) != 0
+        return speak(head) unless head.to_s.empty?
+        return
+      end
 
       index = clamp_text_index(index)
       len = text_len

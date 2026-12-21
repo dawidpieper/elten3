@@ -268,12 +268,15 @@ end
 
   # Stops the speech
   def speech_stop(audio=true)
+    clear_speech_queue
+    speech_output.stop
+  end
+
+  def clear_speech_queue
     @@notification_queue = nil
     Programs.emit_event(:speech_stop)
-        $speech_wait=false
+    $speech_wait=false
     @@current_speechsequence = @@sequence_output = nil
-      speech_output.stop
-  
   end
   
   # Waits for a speech to finish reading of the previous message
@@ -584,6 +587,11 @@ class SpeechSequence
 
   def finished?
     @lastindex >= @indexes.size
+  end
+
+  # Whether reaching the index runs any command. Outputs without native indexes use it to join texts.
+  def commands_at?(index)
+    !(@indexed_commands[index] || []).empty?
   end
 
   def execute(index, pos=nil)

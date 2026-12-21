@@ -142,7 +142,11 @@ rescue Exception => error
     EltenAPI::Conference.shutdown if defined?(EltenAPI::Conference)
     EltenLink.close if defined?(EltenLink)
     LocalConfig.save
-    FileCache.get_caches.each{|a|a.save}
+    FileCache.get_caches.each do |cache|
+      cache.save
+    rescue StandardError => error
+      Log.warning("Cannot save cache #{cache.file}: #{error.class}: #{error.message}")
+    end
     Log.debug("Closing processes")
   if $procs!=nil  
   for o in $procs.dup
