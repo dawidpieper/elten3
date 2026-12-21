@@ -515,7 +515,7 @@ end
           hin=@header+": \r\n" if @header!=""
                   hin += text_utf8(@file)
         speak(hin)
-        NVDA.braille(hin) if defined?(NVDA) && NVDA.check
+        control_braille_output&.braille(hin)
         end
       end
 
