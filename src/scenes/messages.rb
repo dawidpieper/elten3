@@ -1111,7 +1111,7 @@ def deleteconversation(c)
         @form_messages.index = REPLY_FIELD
         reply_field.set_text("")
         message_draft.sent
-        alert(p_("Messages", "The message has been sent"))
+        alert(p_("Messages", "The message has been sent")) if Configuration.soundthemeactivation != true
       end
       load_messages(@messages_user, @messages_subject, @messages_sp, @messages_limit, true)
     end
@@ -1548,9 +1548,9 @@ end
            @draft.detach
            if separate_recipients && separate_recipients.size > 1
              count = separate_recipients.size
-             alert(p_("Messages", "Sent separate messages to %{count} recipients.") % {count: count})
+             alert(p_("Messages", "Sent separate messages to %{count} recipients.") % {count: count}) if Configuration.soundthemeactivation != true
            else
-             alert(p_("Messages", "The message has been sent"))
+             alert(p_("Messages", "The message has been sent")) if Configuration.soundthemeactivation != true
            end
            if @scene != false and @scene != true and @scene.is_a?(Integer) == false and @scene.is_a?(Array)==false
            $scene = @scene
