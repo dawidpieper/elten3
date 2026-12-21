@@ -32,6 +32,7 @@ module NotificationGroups
     "followedforumpost" => "followedforum"
   }.freeze
   NOTIFICATION_HISTORY_LIMIT = 100
+  SHOW_FORUM_MENTION_BINDING = [:enter, :shift].freeze
 
   NotificationGroup = Struct.new(:key, :cat, :label, :category, :date, :revoked, :ids, :payload, :payloads, :fallback_text, :event_count, :virtual, :action, :program_class, :app_notification, :presentation, keyword_init: true) do
     def virtual?
@@ -1212,13 +1213,14 @@ module NotificationGroups
     payload["subject"].to_s.delete("\r\n").gsub(/re: /i, "").downcase.strip
   end
 
-  def open_forum_thread(payload, cat=nil)
+  def open_forum_thread(payload, cat=nil, show_mention_on_open: true)
     thread_id = payload["threadid"].to_i
     if thread_id > 0
       post_id = payload["postid"].to_i
       query = ["followedthread", "followedforumpost"].include?(cat.to_s) ? :first_unread : (post_id > 0 ? post_id : "")
       mention = forum_mention_from_payload(payload) if cat.to_s == "mention" && post_id > 0
-      scene = Scene_Forum_Thread.new(thread_id, -13, 0, query, mention, Scene_Main.new, show_mention_on_open: !mention.nil?)
+      scene = Scene_Forum_Thread.new(thread_id, -13, 0, query, mention, Scene_Main.new,
+        show_mention_on_open: show_mention_on_open && !mention.nil?)
       insert_scene(scene, true, return_to_main: true)
     else
       insert_scene(Scene_Forum.new, true, return_to_main: true)
@@ -1284,12 +1286,28 @@ module NotificationGroups
     mention
   end
 
-  def open_notification_group(group)
+  def notification_open_options(menu, group)
+    menu.option(p_("Notifications", "Open")) { yield false }
+    return unless group.cat.to_s == "mention"
+
+    payload = group.payload
+    return unless payload["threadid"].to_i > 0 && payload["postid"].to_i > 0
+    return unless payload["message"].to_s.match?(/[^[:space:]]/)
+
+    # The notification list handles the shortcut as part of selection.
+    menu.option(p_("Forum", "Show mention") + " (Shift+Enter)") { yield true }
+  end
+
+  def open_notification_group(group, show_mention_on_open: true)
     return false if group == nil
     return false if group.local? && !Programs::LocalNotifications.include?(group.app_notification)
 
     if group.action != nil
-      group.action.call
+      if group.cat.to_s == "mention" && !show_mention_on_open
+        open_forum_thread(group.payload, "mention", show_mention_on_open: false)
+      else
+        group.action.call
+      end
       return revoke_notification_group(group) if !group.revoked && (group.ids.size > 0 || group.virtual?)
       return true
     elsif !group.revoked && (group.ids.size > 0 || group.virtual?)
