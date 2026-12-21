@@ -247,25 +247,48 @@ class Scene_Programs
     p_("Programs", "Branch %{name}") % { name: name }
   end
 
-  def choose_branch(options, current = nil)
+  def same_installed_release?(installed, remote)
+    return false if installed.branch == "local" && remote.sha256.to_s.empty?
+
+    Programs.same_release?(remote, installed.package_sha256, installed.release_id)
+  end
+
+  def choose_branch(options, current = nil, installed: nil)
     return options.first if options.size <= 1
-    labels = options.map { |app| [branch_name(app), app.version, app.branch_description].reject { |s| s.to_s.empty? }.join(", ") }
+    labels = options.map do |app|
+      name = branch_name(app)
+      if installed&.branch == "local"
+        action = same_installed_release?(installed, app) ? p_("Programs", "Track %{branch}") : p_("Programs", "Switch to %{branch}")
+        name = action % { branch: name }
+      end
+      [name, app.version, app.branch_description].reject { |s| s.to_s.empty? }.join(", ")
+    end
     index = selector(labels, header: p_("Programs", "Choose a branch for %{name}") % { name: options.first.name },
       start_index: options.index(current) || 0, cancel_index: -1)
     options[index] if index >= 0
   end
 
+  def confirm_branch_change(installed, chosen, same_release:)
+    message = if installed.branch == "local" && same_release
+      p_("Programs", "Track updates for %{name} on branch %{branch} without reinstalling?")
+    elsif installed.branch == "local" && installed.version == chosen.version
+      p_("Programs", "Replace the local installation of %{name} %{version} with the package from branch %{branch}? This may install an older build.")
+    else
+      p_("Programs", "Switch %{name} from version %{old} to %{version} on branch %{branch}? This may install an older version.")
+    end
+    confirm(message % { name: chosen.name, old: installed.version, version: chosen.version, branch: branch_name(chosen) })
+  end
+
   def change_branch(program, options)
     installed = installed_program_for(program)
     current = remote_program_for(program)
-    chosen = choose_branch(options, current)
+    chosen = choose_branch(options, current, installed: installed)
     return if !chosen || (installed && chosen == current && installed.branch == chosen.branch)
 
     if installed
-      message = p_("Programs", "Switch %{name} from version %{old} to %{version} on branch %{branch}? This may install an older version.") %
-        { name: chosen.name, old: installed.version, version: chosen.version, branch: branch_name(chosen) }
-      return unless confirm(message)
-      if Programs.same_release?(chosen, installed.package_sha256, installed.release_id)
+      same_release = same_installed_release?(installed, chosen)
+      return unless confirm_branch_change(installed, chosen, same_release:)
+      if same_release
         return unless confirm_unverified_program_install(chosen)
         Programs.switch_installed_branch(installed, chosen)
       else
@@ -382,7 +405,14 @@ class Scene_Programs
       if options.size > 1
         menu.option(p_("Programs", "Change branch")) { change_branch(program, options) }
       elsif installed && !remote && options.one?
-        menu.option(p_("Programs", "Reinstall")) { change_branch(program, options) }
+        action = if installed.branch != "local"
+          p_("Programs", "Reinstall")
+        elsif same_installed_release?(installed, options.first)
+          p_("Programs", "Track server version")
+        else
+          p_("Programs", "Switch to server version")
+        end
+        menu.option(action) { change_branch(program, options) }
       end
       if remote || (!installed && !options.empty?)
         action=if installed==nil
