@@ -16,7 +16,7 @@ module Configuration
   def self.keyboardscheme = :default
 
   class << self
-    attr_accessor :enablebraille, :voice
+    attr_accessor :voice
   end
 end
 
@@ -27,7 +27,6 @@ class Sapi < SpeechOutput
 end
 
 require_relative "../src/platforms/windows/eapi/jaws"
-require_relative "../src/platforms/windows/eapi/jawsbraille"
 
 module Programs
   def self.emit_event(*) = nil
@@ -35,8 +34,7 @@ end
 
 module EltenWindow
   class << self
-    attr_accessor :bounds, :events
-    attr_reader :document
+    attr_accessor :events
 
     def keyboard_active? = true
     def activation_input_blocked? = false
@@ -44,16 +42,6 @@ module EltenWindow
     def keyboard_event_driven? = true
     def keyboard_pressed_implies_held? = false
     def consume_keyboard_snapshot = ["\0" * 256, @events]
-
-    def braille_view(label, text, selection)
-      @document = [label, text] if text
-      @bounds = selection.sort if selection
-      @bounds
-    end
-
-    def close_braille_view
-      @document = @bounds = nil
-    end
   end
 end
 
@@ -183,6 +171,8 @@ begin
   $activecontrols = [password]
   assert_equal(nil, JAWS.take_reading_gesture)
   [0x26, 0x28].each { |key| assert_equal(0, JAWS.reading_gesture(key)) }
+  password.set_text("Masked")
+  assert_equal(nil, password.read_text)
   $activecontrols = [field]
   [0x26, 0x28].each do |key|
     assert_equal(1, JAWS.reading_gesture(key))
@@ -383,46 +373,6 @@ begin
   assert_equal([], events)
   assert_equal(false, JAWS.indexed_supported?)
   assert_equal(nil, JAWS.speech_wait_status)
-  Configuration.enablebraille = true
-  assert_equal(JAWS, speech.send(:braille_output))
-  document = EltenAPI::Controls::EditBox.new("Reading", type: 3, text: "Zażółć 🙂\nDrugi wiersz\n" + "x" * 70_000)
-  document.index = document.check = document.text_len
-  assert_equal(true, document.update_braille(true))
-  assert_equal(["Reading", document.text], EltenWindow.document)
-  assert_equal([document.text_len + 3] * 2, EltenWindow.bounds)
-  EltenWindow.bounds = [11, 16]
-  assert_equal(true, document.update_braille)
-  assert_equal([9, 14], [document.index, document.check])
-  assert_equal(true, fake.events.empty?)
-  JAWS.braille_alert("Notice", timeout: 0)
-  assert_equal(["Reading", document.text], EltenWindow.document)
-  assert_equal([11, 16], EltenWindow.bounds)
-
-  lf_document = EltenAPI::Controls::EditBox.new("Reading", type: 3, text: "a\nbc")
-  def lf_document.text = text_range_exclusive(0, text_len)
-  assert_equal(true, lf_document.update_braille(true))
-  EltenWindow.bounds = [3, 3]
-  assert_equal(true, lf_document.update_braille)
-  assert_equal([2, 2], [lf_document.index, lf_document.check])
-  assert_equal(["Reading", "a\r\nbc"], EltenWindow.document)
-
-  password.set_text("Masked")
-  assert_equal(false, password.update_braille(true))
-  password.read_text
-  assert_equal(nil, EltenWindow.document)
-  JAWS.braille("Item")
-  document.blur
-  assert_equal(["", "Item"], EltenWindow.document)
-  Configuration.enablebraille = false
-  JAWS.update_braille_timeout
-  assert_equal(nil, EltenWindow.document)
-  Configuration.voice = "SAPI test"
-  Configuration.enablebraille = true
-  assert_equal(nil, speech.send(:braille_output))
-  assert_equal(false, document.update_braille(true))
-  Configuration.voice = "JAWS"
-  Configuration.enablebraille = false
-  assert_equal(true, fake.events.empty?)
 
   JAWS.speak_text("Recover")
   expect.call(:speak, "Recover", -1)
@@ -436,7 +386,7 @@ begin
   expect.call(:uninitialize)
   assert_equal(worker, worker.join(7))
   assert_equal(true, fake.events.empty?)
-  puts "JAWS mock passed (reading gestures, braille, Shift, Ctrl, queue, fallback, cleanup, untracked and tracked indexes)."
+  puts "JAWS speech mock passed (reading gestures, passwords, Shift, Ctrl, queue, fallback, cleanup, untracked and tracked indexes)."
 ensure
   fake.resume << true
   JAWS.deactivate

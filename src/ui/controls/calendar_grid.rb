@@ -39,7 +39,7 @@ module EltenAPI
         text = announcement
         text = "#{@header}: #{text}" if include_header && @header != nil && @header != ""
         speak(text, pan: pan) if spk
-        control_braille_output&.braille(text)
+        NVDA.braille(text) if defined?(NVDA) && NVDA.check
       end
 
       def update

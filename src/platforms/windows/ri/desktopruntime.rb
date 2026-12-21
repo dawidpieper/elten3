@@ -550,23 +550,16 @@ module EltenWindow
       @window_thread_id = GET_CURRENT_THREAD_ID.call.to_i
       @message_loop_stopped = false
       register_restore_hotkey
-      message = "\0".b * MSG_SIZE
+      message = "\0" * MSG_SIZE
       loop do
         result = GET_MESSAGE.call(message, 0, 0, 0).to_i
         break if result == 0
         raise RuntimeError, "GetMessageW failed: #{GET_LAST_ERROR.call}" if result == -1
-        # The read-only EDIT supplies native text navigation to JAWS. Keep
-        # keyboard input (including translated characters) in Elten's pump.
-        if @braille_hwnd && message.unpack1("J") == @braille_hwnd &&
-            (WM_KEYDOWN..WM_UNICHAR).cover?(message.unpack1("V", offset: Fiddle::SIZEOF_VOIDP))
-          message[0, Fiddle::SIZEOF_VOIDP] = [@hwnd].pack("J")
-        end
         TRANSLATE_MESSAGE.call(message)
         DISPATCH_MESSAGE.call(message)
       end
       true
     ensure
-      close_braille_view if @braille_hwnd
       unregister_restore_hotkey
       window_state_monitor.synchronize { @close_requested = true }
       fail_pending_window_actions(RuntimeError.new("Windows message loop has stopped"))
@@ -600,7 +593,6 @@ module EltenWindow
 
         return JAWS.reading_gesture(wparam)
       when WM_REQUEST_EXIT
-        close_braille_view if @braille_hwnd
         if DESTROY_WINDOW.call(hwnd) == 0
           Log.error("DestroyWindow failed: #{GET_LAST_ERROR.call}") if defined?(Log)
           POST_QUIT_MESSAGE.call(1)
@@ -1276,9 +1268,8 @@ module EltenWindow
       case message
       when WM_SETFOCUS
         update_focus_state(true)
-        SET_FOCUS.call(@braille_hwnd) if @braille_hwnd && @braille_hwnd != wparam
       when WM_KILLFOCUS
-        update_focus_state(false) unless @braille_hwnd == wparam
+        update_focus_state(false)
       when WM_ACTIVATE
         update_focus_state((wparam & 0xffff) != 0)
       when WM_ACTIVATEAPP

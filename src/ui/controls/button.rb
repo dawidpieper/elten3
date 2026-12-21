@@ -33,7 +33,7 @@ super
           tph="... " + p_("EAPI_Form", "Button")
           tph="" if Configuration.controlspresentation==:sound_only
           speak(@label + tph)
-          control_braille_output&.braille(@label)
+          NVDA.braille(@label) if defined?(NVDA) && NVDA.check
         end
         def pressed?
           pr=@pressed

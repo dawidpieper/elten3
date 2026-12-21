@@ -243,7 +243,6 @@ src/eapi/live_sessions.rb
 src/eapi/dictionary.rb
 src/eapi/notifications.rb
 src/platforms/windows/invisibleinterface/nativedialogs.rb :windows
-src/platforms/windows/eapi/jawsbraille.rb :windows
 src/platforms/windows/invisibleinterface/hotkeys.rb :windows
 src/platforms/windows/invisibleinterface/service.rb :windows
 src/platforms/osx/invisibleinterface/service.rb :osx

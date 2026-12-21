@@ -22,15 +22,10 @@ module EltenAPI
       nvda != nil && nvda.respond_to?(:check) && nvda.check
     end
 
-    def control_braille_output
-      return JAWS if defined?(JAWS) && JAWS.braille_enabled?
+    def braille_output
       nvda = nvda_output
       return nvda if nvda != nil && nvda.respond_to?(:check) && nvda.check && nvda.respond_to?(:braille_alert)
-      nil
-    end
-
-    def braille_output
-      control_braille_output || SpeechOutput.list.find { |o| o != nvda_output && o.braille_supported? && o.respond_to?(:usable?) && o.usable? }
+      SpeechOutput.list.find { |o| o != nvda && o.braille_supported? && o.respond_to?(:usable?) && o.usable? }
     end
 
     def braille_check?

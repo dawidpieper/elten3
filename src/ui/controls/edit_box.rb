@@ -59,7 +59,6 @@ false
 end
     def update
 super
-      JAWS.braille_edit(self, @text_generation) if jaws_braille?
 focus if @audioplayer==nil and @audiotext!="" and @audiotext!=nil
 if @selected==true
 play_sound("editbox_textselected")
@@ -101,7 +100,7 @@ navupdate
       editupdate
       ctrlupdate
       if oldindex!=@index or oldcheck!=@check or oldtext!=@text
-          update_braille
+          nvda_braille_text if defined?(NVDA) && NVDA.check
         end
             esay
         end
@@ -1246,7 +1245,7 @@ def get_check_or_all
       @text_generation += 1
       @text_length=text_len+text_length
       @index=index+text_length
-      NVDA.braille(text, @index, true, 1, index, @index) if defined?(NVDA) && NVDA.check && !jaws_braille?
+      NVDA.braille(text, @index, true, 1, index, @index) if defined?(NVDA) && NVDA.check
   @check=@index
   trigger(:insert, index, text)
   trigger(:change)
@@ -1283,7 +1282,7 @@ for e in @elements
 c=deleted_length
 if c<20
 c.times {
-NVDA.braille("", @index, true, -1, from, @index) if defined?(NVDA) && NVDA.check && !jaws_braille?
+NVDA.braille("", @index, true, -1, from, @index) if defined?(NVDA) && NVDA.check
 }
 end
 begin
@@ -1580,8 +1579,7 @@ def value
       tph=tp+": "
       tph="" if Configuration.controlspresentation==:sound_only
       head=@header.to_s + "... " + tph
-      # The focused Windows EDIT lets JAWS read the field directly.
-      spk = false if update_braille(true)
+                              nvda_braille_text(true) if defined?(NVDA) && NVDA.check
                               if @audiotext!=nil
                                                                 @audioplayer = Player.new(@audiotext, label: @header, autoplay: false, quiet: true, stream: nil, lazy: true) if @audioplayer==nil
                                 @audioplayed=false
@@ -1599,7 +1597,6 @@ def value
                               return @audiotext!=nil || @audiostream!=nil || @audioplayer!=nil
                               end
                       def blur
-                        JAWS.clear_braille(self) if defined?(JAWS)
                                                 if @audioplayer!=nil && !@audioplayer.paused?
                         @audioplayer.stop
                         end
@@ -1691,7 +1688,6 @@ def value
         callbacks_generation = @speak_callbacks_generation
         actions = @speak_callbacks&.[](position)&.dup if callbacks
         commands << SpeechCommands::CustomCommand.new do
-          next if defined?(JAWS) && JAWS.braille_edit?(self)
           next unless @text_generation == text_generation
           @index = @check = position if @index == @check
           actions&.each do |action|
@@ -1701,17 +1697,9 @@ def value
         end
       end
 
-      private def jaws_braille?
-        defined?(JAWS) && Configuration.voice == "JAWS" && Configuration.enablebraille
-      end
-
-      def update_braille(include_header=false)
-        return JAWS.braille_edit(self, @text_generation) if jaws_braille?
-        return false unless defined?(NVDA) && NVDA.check
-
+      def nvda_braille_text(include_header=false)
         text, cursor = braille_payload(include_header)
         NVDA.braille(text, cursor, false, 0, nil, cursor)
-        false
       end
 
       def braille_payload(include_header=false)

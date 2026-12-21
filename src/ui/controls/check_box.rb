@@ -60,7 +60,7 @@ super
             text += p_("EAPI_Form", "ticked")
           end
                     speak(text) if spk
-          control_braille_output&.braille(text)
+          NVDA.braille(text) if defined?(NVDA) && NVDA.check
         end
 
         def key_processed(k)

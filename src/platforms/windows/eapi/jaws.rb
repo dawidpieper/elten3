@@ -712,7 +712,6 @@ class JAWS < SpeechOutput
     def deactivate
       @gestures.clear
       @dispatcher.deactivate
-      clear_braille if @control || @braille_deadline
     end
 
     def speaking?
