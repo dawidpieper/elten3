@@ -377,6 +377,7 @@ class NVDA < SpeechOutput
   @capability_mutex = Mutex.new
   @write_mutex = Mutex.new
   @write_ready = ConditionVariable.new
+  @reply_ready = ConditionVariable.new
   @lifecycle_mutex = Mutex.new
   @writes = []
   @addon_mode = :auto
@@ -458,20 +459,27 @@ SetSecurityDescriptorDacl.call(sd, 1, acl, 0)
       
       sa = EltenWin32.security_attributes(false, sd)
       
-      @pipein=CreateNamedPipe.call("\\\\.\\pipe\\"+@pipename+"in", 1, 8, 255, 16*1024**2, 16*1024**2, 1, sa) while @pipein==nil||@pipein==-1
-      @pipest=CreateNamedPipe.call("\\\\.\\pipe\\"+@pipename+"st", 1, 8, 255, 16*1024**2, 16*1024**2, 1, sa) while @pipest==nil||@pipest==-1
-      @pipeout=CreateNamedPipe.call("\\\\.\\pipe\\"+@pipename+"out", 2, 8, 255, 16*1024**2, 16*1024**2, 1, sa) while @pipeout==nil||@pipeout==-1
-      pipefile=EltenPath.join(Dirs.temp, "nvda.pipe")
+      @pipein = open_pipe("in", 1, sa)
+      @pipest = open_pipe("st", 1, sa)
+      @pipeout = open_pipe("out", 2, sa)
+      pipefile = EltenPath.join(Dirs.temp, "nvda.pipe")
       sleep(0.25) if remove_pipe_file(pipefile)
-      
-      [@pipein, @pipeout, @pipest].each{|pipe|
-      #SetSecurityInfo.call(pipe, 6, 4, nil, nil, nil, nil)
-      }
-      
+      @pipefile = pipefile
       File.binwrite(pipefile, @pipename)
       Log.debug("NVDA pipes registered: #{@pipein}, #{@pipeout}")
       @starttime = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       @pipethread = Thread.new { run_pipes(pipefile) }
+    rescue StandardError => error
+      close_pipes
+      Log.warning("Cannot start the NVDA bridge: #{error.message}")
+      false
+    end
+
+    private def open_pipe(suffix, mode, attributes)
+      handle = CreateNamedPipe.call("\\\\.\\pipe\\#{@pipename}#{suffix}", mode, 8, 255, 16 * 1024**2, 16 * 1024**2, 1, attributes)
+      return handle if handle && handle != -1 && handle != 0
+
+      raise IOError, "CreateNamedPipe (#{suffix}) failed with Windows error #{Fiddle.win32_last_error}"
     end
 
     private def run_pipes(pipefile)
@@ -502,9 +510,7 @@ SetSecurityDescriptorDacl.call(sd, 1, acl, 0)
           @write_mutex.synchronize { sync_output_layers } unless @layer_support.nil?
           @iswaiting = false if @iswaiting && now - @starttime > 1
           if (size = avail) > 0
-            each_pipe_message(replies, read(size)) do |reply|
-              @reads[reply["id"]] = reply if acknowledge(reply["id"])
-            end
+            each_pipe_message(replies, read(size)) { |reply| receive_reply(reply) }
           end
           if (size = availst) > 0
             each_pipe_message(statuses, readst(size)) { |status| receive_status(status, pid) }
@@ -578,6 +584,18 @@ SetSecurityDescriptorDacl.call(sd, 1, acl, 0)
     private def acknowledge(id)
       index = @in_flight.index(id)
       @in_flight.delete_at(index) if index
+    end
+
+    private def receive_reply(reply)
+      id = reply["id"]
+      return unless acknowledge(id)
+
+      @write_mutex.synchronize do
+        if @reads.key?(id)
+          @reads[id] = reply
+          @reply_ready.broadcast
+        end
+      end
     end
 
     private def each_pipe_message(buffer, chunk)
@@ -858,20 +876,27 @@ end
         end
       end
 
-      @write_mutex.synchronize do
-        return unless addon_enabled?
+      reply = @write_mutex.synchronize do
+        return unless addon_enabled? && (async || @initialized)
         sync_output_layers unless @layer_support.nil?
         enqueue_write(ac, async)
-      end
-      return if async
+        return if async
 
-      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timelimit
-      loop do
-        sleep(0.001)
-        break if @reads.key?(ac["id"]) || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+        id = ac["id"]
+        @reads[id] = nil
+        begin
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timelimit
+          while @reads.key?(id) && @reads[id].nil?
+            remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            break if remaining <= 0
+
+            @reply_ready.wait(@write_mutex, remaining)
+          end
+          @reads[id]
+        ensure
+          @reads.delete(id)
+        end
       end
-      sleep(0.01) unless @reads.key?(ac["id"])
-      reply = @reads.delete(ac["id"])
       Log.warning("NVDA is not responding...") unless reply
       reply
     end
@@ -937,18 +962,23 @@ end
       return unless @initialized
       stop_pipe_worker
       @write_mutex.synchronize do
+        @initialized = false
         @layer_support = nil
         @writes.delete_if { |command| %w[init layers].include?(command["ac"]) }
+        @reads.clear
+        @reply_ready.broadcast
       end
       @pipethread = nil
-      pipefile = EltenPath.join(Dirs.temp, "nvda.pipe")
-      remove_pipe_file(pipefile)
-      @initialized = false
       @checktime = nil
-      CloseHandle.call(@pipein) if @pipein
-      CloseHandle.call(@pipeout) if @pipeout
-      CloseHandle.call(@pipest) if @pipest
-      @pipein = @pipeout = @pipest = nil
+      pipefile, @pipefile = @pipefile, nil
+      begin
+        remove_pipe_file(pipefile) if pipefile
+      rescue IOError, SystemCallError => error
+        Log.warning("Cannot remove the NVDA pipe file: #{error.message}")
+      ensure
+        [@pipein, @pipeout, @pipest].compact.each { |handle| CloseHandle.call(handle) }
+        @pipein = @pipeout = @pipest = nil
+      end
     end
 
     def join
@@ -1076,10 +1106,10 @@ end
     end
 
     def check_addon_installation
-      return unless addon_enabled? && controller_running?
+      return unless @initialized && addon_enabled? && controller_running?
       unless check
-        delay(1) { check || !addon_enabled? }
-        return unless addon_enabled? && controller_running?
+        delay(1) { check || !addon_enabled? || !@initialized }
+        return unless @initialized && addon_enabled? && controller_running?
       end
 
       installed = check
