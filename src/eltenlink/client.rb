@@ -55,7 +55,8 @@ module EltenLink
       timeout_error = nil
       @last_error = nil
       safe_request_path = self.class.redacted_path(request_path)
-      submit_json_request(method, request_path, request_params, headers: headers, cancellation_token: cancellation_token) do |resp, _data|
+      request_token, parent_registration = request_cancellation(cancellation_token)
+      submit_json_request(method, request_path, request_params, headers: headers, cancellation_token: request_token) do |resp, _data|
         state_mutex.synchronize do
           next unless accept_response
 
@@ -92,6 +93,7 @@ module EltenLink
             timeout_error = Error.timeout(module_name: safe_request_path)
             @last_error = timeout_error
             timed_out = true
+            request_token.cancel(timeout_error)
             break
           end
         end
@@ -108,16 +110,18 @@ module EltenLink
             call_context(:play, "cancel")
             Log.debug("Server JSON request to #{safe_request_path} cancelled by user")
             @last_error = Error.cancelled(module_name: safe_request_path)
-            call_context(:waiting_end)
             return nil
           end
         end
       end
       state_mutex.synchronize { accept_response = false }
-      call_context(:waiting_end) if waiting_visible
+      if waiting_visible
+        waiting_visible = false
+        call_context(:waiting_end)
+      end
       raise_if_cancelled!(cancellation_token)
       if timed_out && request_id != nil
-        recovered = recover_cached_response(request_id)
+        recovered = recover_cached_response(request_id, cancellation_token: cancellation_token)
         if recovered != nil
           @last_error = nil
           return recovered
@@ -125,6 +129,16 @@ module EltenLink
         @last_error = timeout_error
       end
       response
+    ensure
+      if state_mutex
+        unfinished = state_mutex.synchronize do
+          accept_response = false
+          !done
+        end
+        request_token&.cancel if unfinished
+      end
+      parent_registration&.unregister
+      call_context(:waiting_end) if waiting_visible
     end
 
     def api_payload(method, path, params = nil, timeout: DEFAULT_TIMEOUT, headers: nil, cancellation_token: nil)
@@ -391,12 +405,14 @@ module EltenLink
       raise @last_error
     end
 
-    def recover_cached_response(request_id)
+    def recover_cached_response(request_id, cancellation_token: nil)
       response = nil
       done = false
       accept_response = true
       state_mutex = Mutex.new
-      submit_json_request("GET", REQUEST_RESPONSE_CACHE_PATH, {}, headers: { REQUEST_ID_HEADER => request_id }) do |resp, _data|
+      request_token, parent_registration = request_cancellation(cancellation_token)
+      submit_json_request("GET", REQUEST_RESPONSE_CACHE_PATH, {}, headers: { REQUEST_ID_HEADER => request_id },
+        cancellation_token: request_token) do |resp, _data|
         state_mutex.synchronize do
           next unless accept_response
 
@@ -407,11 +423,12 @@ module EltenLink
 
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + REQUEST_RESPONSE_CACHE_TIMEOUT
       while state_mutex.synchronize { done == false }
-        break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+        break if request_token.cancelled? || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
 
         wait_for_response_iteration
       end
       state_mutex.synchronize { accept_response = false }
+      raise_if_cancelled!(cancellation_token)
       return nil if response == nil
 
       payload = JSON.parse(response.to_s)
@@ -424,6 +441,21 @@ module EltenLink
       cached_response.is_a?(String) ? cached_response : nil
     rescue JSON::ParserError, TypeError
       nil
+    ensure
+      unfinished = state_mutex.synchronize do
+        accept_response = false
+        !done
+      end
+      request_token&.cancel if unfinished
+      parent_registration&.unregister
+    end
+
+    def request_cancellation(parent)
+      token = EltenAPI::Tasks::CancellationToken.new
+      if parent.respond_to?(:on_cancel)
+        registration = parent.on_cancel { |reason| token.cancel(reason) }
+      end
+      [token, registration]
     end
 
     def api_error(payload, path)
