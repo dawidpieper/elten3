@@ -25,6 +25,12 @@ module LinuxWindowNative
     228 => 0x11, 229 => 0x10, 231 => 0x5C
   }
 
+  # Physical modifiers for global key checks: the map above merges both sides and leaves out AltGr.
+  PHYSICAL_MODIFIER_SCANCODES = {
+    0x12 => [226, 230],
+    0xA0 => [225], 0xA1 => [229], 0xA2 => [224], 0xA3 => [228], 0xA4 => [226], 0xA5 => [230]
+  }.freeze
+
   # Virtual keys that can produce an inserted character; only these get a
   # translated character attached from SDL_TEXTINPUT (mirrors osx TEXT_VIRTUAL_KEYS).
   TEXT_VIRTUAL_KEYS = [0x20, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0, 0xDB, 0xDC, 0xDD, 0xDE]
@@ -117,6 +123,17 @@ module LinuxWindowNative
         handle_event(buffer)
       end
       true
+    rescue Exception
+      false
+    end
+
+    def scancodes_for_key(vk)
+      PHYSICAL_MODIFIER_SCANCODES[vk] || build_scancode_map.filter_map { |scancode, key| scancode if key == vk }
+    end
+
+    def any_scancode_down?(scancodes)
+      state = SDL2::SDL_GetKeyboardState.call(nil)
+      scancodes.any? { |scancode| state[scancode] != 0 }
     rescue Exception
       false
     end
@@ -252,8 +269,8 @@ module LinuxWindowNative
         # VT switching) - focus is normally lost in exactly those cases, so it
         # covers them in practice. macOS instead asks the hardware whether the
         # modifier is really still down (reconcile_option_control_state); the
-        # equivalent here would be SDL_GetKeyboardState, which is not bound in
-        # sdl2.rb yet. Symptom to watch for: Ctrl or Alt behaving as if held -
+        # equivalent here would be SDL_GetKeyboardState.
+        # Symptom to watch for: Ctrl or Alt behaving as if held -
         # characters stop reaching edit fields, or shortcuts fire on their own.
         clear_keyboard_state
       when SDL2::SDL_WINDOWEVENT_MINIMIZED
@@ -456,6 +473,9 @@ module EltenKeyboard
   VK_CONTROL = 0x11
   VK_MENU = 0x12
 
+  # KWin before 6.5.5 may never tell Xwayland that a character key was released, which would leave push-to-talk on.
+  XWAYLAND_SAFE_KEYS = [VK_SHIFT, VK_CONTROL, VK_MENU, 0x13, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5].freeze
+
   CHAR_BY_VK = {
     0x20 => [" ", " "], 0x30 => ["0", ")"], 0x31 => ["1", "!"], 0x32 => ["2", "@"],
     0x33 => ["3", "#"], 0x34 => ["4", "$"], 0x35 => ["5", "%"], 0x36 => ["6", "^"],
@@ -487,6 +507,15 @@ module EltenKeyboard
       Array.new(256, false)
     end
 
+    def global_key_down?(key)
+      key = key.to_i & 0xff
+      scancodes = LinuxWindowNative.scancodes_for_key(key)
+      return true if (!wayland_session? || XWAYLAND_SAFE_KEYS.include?(key)) && X11Keyboard.any_scancode_down?(scancodes)
+      LinuxWindowNative.any_scancode_down?(scancodes)
+    rescue Exception
+      false
+    end
+
     def translate_virtual_key(key, state = nil, _flags = 4)
       key = key.to_i
       state = normalize_keyboard_state(state)
@@ -505,6 +534,10 @@ module EltenKeyboard
     end
 
     private
+
+    def wayland_session?
+      ENV["WAYLAND_DISPLAY"].to_s != "" || ENV["XDG_SESSION_TYPE"] == "wayland"
+    end
 
     def keyboard_state
       return EltenWindow.keyboard_state.to_s
