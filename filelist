@@ -30,6 +30,7 @@ src/eapi/tls.rb
 src/platforms/windows/ri/desktopruntime.rb :windows
 src/platforms/osx/ri/desktopruntime.rb :osx
 src/platforms/linux/eapi/sdl2.rb :linux
+src/platforms/linux/eapi/x11keyboard.rb :linux
 src/platforms/linux/ri/desktopruntime.rb :linux
 src/eltenlink/__eltenlink.rb
 src/eltenlink/error.rb
