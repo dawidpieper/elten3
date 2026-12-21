@@ -907,6 +907,7 @@ class Scene_Programs
      rescue StandardError => error
        Log.warning("Automatic program download failed: #{error.class}: #{error.message}")
        cleanup_automatic_update_download
+       NotificationGroups.program_update_failed(program, installed_snapshot.first)
      end
 
      def self.cleanup_automatic_update_download
@@ -952,13 +953,16 @@ class Scene_Programs
        return unless automatic_update_snapshot(download.program) == download.installed_snapshot
        unless download.succeeded && File.file?(download.file)
          Log.warning("Automatic program download failed for #{download.program.name}")
+         NotificationGroups.program_update_failed(download.program, download.installed_snapshot.first)
          return
        end
-       Programs.install_package(download.file, preferred_program: download.program, installation_source: "server")
+       installed = Programs.install_package(download.file, preferred_program: download.program, installation_source: "server")
+       NotificationGroups.program_updated(download.program)
        setlocale(Configuration.language)
        Log.info("Automatically updated program #{download.program.name}")
      rescue StandardError, ScriptError => error
        Log.warning("Automatic program installation failed: #{error.class}: #{error.message}")
+       NotificationGroups.program_update_failed(download.program, download.installed_snapshot.first) unless installed
      end
 
      def check_updates
@@ -1104,6 +1108,7 @@ class Scene_Programs
          end
        end
        if installed_entry!=nil
+         NotificationGroups.program_updated(program) if updating || switching
          alert(p_("Programs", "Installation completed.")) if ask
          setlocale(Configuration.language)
          @update_installed=true if updating
