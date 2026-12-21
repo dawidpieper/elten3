@@ -69,6 +69,15 @@ begin
   JAWS.braille_alert("Notice", timeout: 0)
   assert_equal(["Reading", document.text], EltenWindow.document)
   assert_equal([11, 16], EltenWindow.bounds)
+
+  lf_document = EltenAPI::Controls::EditBox.new("Reading", type: 3, text: "a\nbc")
+  def lf_document.text = text_range_exclusive(0, text_len)
+  assert_equal(true, lf_document.update_braille(true))
+  EltenWindow.bounds = [3, 3]
+  assert_equal(true, lf_document.update_braille)
+  assert_equal([2, 2], [lf_document.index, lf_document.check])
+  assert_equal(["Reading", "a\r\nbc"], EltenWindow.document)
+
   password.set_text("Masked")
   assert_equal(false, password.update_braille(true))
   assert_equal(nil, EltenWindow.document)

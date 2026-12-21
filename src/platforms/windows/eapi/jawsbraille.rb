@@ -141,7 +141,7 @@ if defined?(JAWS)
 
         changed = !braille_edit?(field) || @control.generation != generation || @control.label != field.header.to_s
         if changed
-          @control = BrailleControl.new(label: field.header.to_s.dup, text: field.text.tr("\0", " "),
+          @control = BrailleControl.new(label: field.header.to_s.dup, text: braille_lines(field.text),
             field: field, generation: generation)
         end
 
