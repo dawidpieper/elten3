@@ -91,6 +91,20 @@ class Scene_Messages
     Digest::SHA256.hexdigest(JSON.generate(parts))
   end
 
+  def self.message_send_error(error, fallback: nil)
+    if EltenLink::Messages::Submission.unconfirmed?(error)
+      return p_("Messages", "Elten could not confirm delivery. Check the conversation.")
+    end
+    case error.code.to_s
+    when "users.not_found", "messages.receiver_not_found"
+      p_("Messages", "The recipient cannot be found.")
+    when /forbidden|permission/
+      _("You do not have permission to do this")
+    else
+      fallback || error.message
+    end
+  end
+
     def utf8(value)
       str=value.to_s.dup
       str.force_encoding(Encoding::UTF_8) if str.encoding!=Encoding::UTF_8
@@ -1103,17 +1117,19 @@ def deleteconversation(c)
     if has_reply && ((@form_messages.index == SEND_FIELD && (key_pressed?(:key_enter) || key_pressed?(:key_space))) ||
                      (@form_messages.index == REPLY_FIELD && key_pressed?(:key_enter) && key_held?(0x11)))
       text = reply_field.text
+      submission = reply_field.params[:message_submission] ||= EltenLink::Messages::Submission.new
       begin
-        EltenLink::Messages.send_text(elten_link, to: @messages_user, subject: ("RE: "+(@messages_subject||"")), text: text)
-      rescue EltenLink::Error
-        alert(p_("Messages", "Failed to send message"))
+        EltenLink::Messages.send_text(elten_link, to: @messages_user, subject: ("RE: "+(@messages_subject||"")),
+          text: text, submission: submission)
+      rescue EltenLink::Error => error
+        alert(self.class.message_send_error(error, fallback: p_("Messages", "Failed to send message")))
       else
         @form_messages.index = REPLY_FIELD
         reply_field.set_text("")
         message_draft.sent
         alert(p_("Messages", "The message has been sent"))
+        load_messages(@messages_user, @messages_subject, @messages_sp, @messages_limit, true)
       end
-      load_messages(@messages_user, @messages_subject, @messages_sp, @messages_limit, true)
     end
     if (key_pressed?(:key_enter) || key_pressed?(:key_space)) && @form_messages.index == COMPOSE_FIELD
       open_composer(@messages_user, "RE: " + (@messages_subject||"").sub("RE: ",""), reply_field)
@@ -1422,6 +1438,7 @@ def audiolimit
            ind=2 if receiver!="" and subject!=""
            @form = Form.new(@fields,index: ind,quiet: true)
            @fields[2].set_text(text) if @cursor_at_start || @fields[2].text != text
+           @message_submission = @fields[2].params[:message_submission] ||= EltenLink::Messages::Submission.new
            @draft.bind(@form, @fields[2]) {
              { "recipient" => @fields[0] ? @fields[0].text : receiver,
                "subject" => @fields[1].text, "text" => @fields[2].text }
@@ -1487,24 +1504,26 @@ def audiolimit
                          wait_for_send_release = true
                          next
                        end
-                       receiver.sub!("@elten.me","")
-                       receiver=finduser(receiver) if receiver.include?("@")==false and finduser(receiver).upcase==receiver.upcase
-                       if (user_exists(receiver) == false or @form.index == 8 and (/^[a-zA-Z0-9.\-_\+]+@[a-zA-Z0-9\-.]+\.[a-zA-Z]{2,4}$/=~receiver)==nil) and @form.fields[0]!=nil
+                       receiver = receiver.sub("@elten.me", "")
+                       unless receiver.include?("@")
+                         canonical = finduser(receiver)
+                         receiver = canonical if canonical&.casecmp?(receiver)
+                       end
+                       email = receiver.match?(/^[a-zA-Z0-9.\-_\+]+@[a-zA-Z0-9\-.]+\.[a-zA-Z]{2,4}$/)
+                       admin = @form.index == 8
+                       if @form.fields[0] && (user_exists(receiver) == false || (admin && !email))
                          alert(p_("Messages", "The recipient cannot be found."))
-                       elsif (/^[a-zA-Z0-9.\-_\+]+@[a-zA-Z0-9\-.]+\.[a-zA-Z]{2,4}$/=~receiver)!=nil
-                         if confirm(p_("Messages", "Do you want to send this message as e-mail?"))
-                           subject = @form.fields[1].text
-                       text = @form.fields[2].text if @form.fields[2]!=nil
-                       play_sound("listbox_select")
-                       break
+                         next
                        end
-                         else
+                       next if email && !confirm(p_("Messages", "Do you want to send this message as e-mail?"))
+
                        subject = @form.fields[1].text
-                       text = @form.fields[2].text if @form.fields[2]!=nil
-                       text=@text if @form.fields[2]==nil
+                       text = @form.fields[2] ? @form.fields[2].text : @text
                        play_sound("listbox_select")
-                       break
-                       end
+                       break if send_composed_message(receiver, subject, text, admin: admin)
+
+                       wait_for_send_release = true
+                       next
                      end
                      if key_pressed?(:key_escape) or ((key_pressed?(:key_enter) or key_pressed?(:key_space)) and @form.index == 7)
                        if @draft.close(detach: false) && (@form.fields[3]==nil || @form.fields[3].delete_audio)
@@ -1518,34 +1537,10 @@ def audiolimit
                        end
          end
          end
-                    sent = !separate_recipients.nil?
-            if !sent && (@form.fields[3]==nil || @form.fields[3].empty?)
-              begin
-                EltenLink::Messages.send_text(elten_link, to: receiver, subject: subject, text: text, attachments: @attachments, polls: @polls, admin: @form.index == 8)
-                sent=true
-              rescue EltenLink::Error => e
-                alert(message_send_error(e))
-              end
-  elsif !sent
-    f=@form.fields[3]
-                  fl = File.binread(f.get_recording_file(true))
-                                    if fl[0..3]!='OggS'
-                    alert(_("Error"))
-                    return $scene=Scene_Main.new
-                  end
-                  begin
-                    EltenLink::Messages.send_audio(elten_link, to: receiver, subject: subject, data: fl, attachments: @attachments, polls: @polls)
-                    sent=true
-                  rescue EltenLink::Error => e
-                    alert(message_send_error(e))
-                  end
-f.delete_audio(true)
-waiting_end
-end
-         if sent
            @fields[2].set_text("")
            @draft.sent
            @draft.detach
+           @fields[3]&.delete_audio(true)
            if separate_recipients && separate_recipients.size > 1
              count = separate_recipients.size
              alert(p_("Messages", "Sent separate messages to %{count} recipients.") % {count: count})
@@ -1559,23 +1554,45 @@ end
            $scene = Scene_Messages.new(@scene)
            return
            end
-         else
-           @receiver, @subject, @text = receiver, subject, @fields[2]
-         end
        ensure
          @draft&.detach
        end
              private
-def message_send_error(error)
-  case error.code.to_s
-  when "users.not_found", "messages.receiver_not_found"
-    p_("Messages", "The recipient cannot be found.")
-  when /forbidden|permission/
-    _("You do not have permission to do this")
-  else
-    error.message
+  def send_composed_message(recipient, subject, text, admin:)
+    recording = @form.fields[3]
+    if recording && !recording.empty?
+      audio = read_message_recording(recording)
+      return false unless audio
+
+      EltenLink::Messages.send_audio(elten_link, to: recipient, subject: subject, data: audio,
+        attachments: @attachments, polls: @polls, submission: @message_submission)
+    else
+      EltenLink::Messages.send_text(elten_link, to: recipient, subject: subject, text: text,
+        attachments: @attachments, polls: @polls, admin: admin, submission: @message_submission)
+    end
+    true
+  rescue EltenLink::Error => error
+    alert(Scene_Messages.message_send_error(error))
+    false
+  rescue SystemCallError => error
+    Log.warning("Could not read a message attachment: #{error.message}")
+    alert(p_("Messages", "Could not read a message attachment."))
+    false
   end
-end
+
+  def read_message_recording(recording)
+    file = recording.get_recording_file(true)
+    audio = File.binread(file) if file.is_a?(String)
+    return audio if audio&.start_with?("OggS")
+
+    alert(p_("Messages", "The audio recording could not be read."))
+    nil
+  rescue SystemCallError => error
+    Log.warning("Could not read the message recording: #{error.message}")
+    alert(p_("Messages", "The audio recording could not be read."))
+    nil
+  end
+
 def audiolimit
   if holds_premiumpackage("audiophile")
     return 0
@@ -1618,32 +1635,25 @@ def audiolimit
   def send_separate_messages(recipients, subject, text)
     recording = @form.fields[3]
     if recording && !recording.empty?
-      begin
-        file = recording.get_recording_file(true)
-        audio = File.binread(file) if file.is_a?(String)
-      rescue SystemCallError => error
-        Log.warning("Could not read the recording for separate messages: #{error.message}")
-      end
-      unless audio&.start_with?("OggS")
-        alert(p_("Messages", "The audio recording could not be read."))
-        return recipients
-      end
+      audio = read_message_recording(recording)
+      return recipients unless audio
     end
 
     recipients.each_with_index do |recipient, index|
       begin
         if audio
-          EltenLink::Messages.send_audio(elten_link, to: recipient, subject: subject, data: audio, attachments: @attachments, polls: @polls)
+          EltenLink::Messages.send_audio(elten_link, to: recipient, subject: subject, data: audio,
+            attachments: @attachments, polls: @polls, submission: @message_submission)
         else
-          EltenLink::Messages.send_text(elten_link, to: recipient, subject: subject, text: text, attachments: @attachments, polls: @polls)
+          EltenLink::Messages.send_text(elten_link, to: recipient, subject: subject, text: text,
+            attachments: @attachments, polls: @polls, submission: @message_submission)
         end
       rescue EltenLink::Error, SystemCallError => error
         Log.warning("Could not confirm a separate message: #{error.message}")
         details = if error.is_a?(SystemCallError)
           p_("Messages", "Could not read an attachment for %{recipient}.") % {recipient: recipient}
-        elsif %w[network_error timeout invalid_json cancelled system.request_already_seen].include?(error.code.to_s) ||
-              (error.code.to_s == "api_error" && error.response.nil?)
-          p_("Messages", "Elten could not confirm delivery to %{recipient}. Check that conversation before sending again.") % {recipient: recipient}
+        elsif EltenLink::Messages::Submission.unconfirmed?(error)
+          p_("Messages", "Elten could not confirm delivery to %{recipient}. Check that conversation.") % {recipient: recipient}
         else
           p_("Messages", "Could not send to %{recipient}. %{error}") % {recipient: recipient, error: error.message}
         end
@@ -1652,7 +1662,6 @@ def audiolimit
         return recipients.drop(index)
       end
     end
-    recording.delete_audio(true) if audio
     []
   end
 
