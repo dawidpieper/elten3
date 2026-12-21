@@ -106,10 +106,10 @@ module ForumSceneClient
     sort_thread_title_tags(prefix + body, values)
   end
 
-  def edit_forum_thread_name(forum, title)
-    choices = thread_tag_choices(forum)
+  def thread_title_editor(thread)
+    choices = thread_tag_choices(thread.forum)
     return nil if choices == nil
-    name_field = EditBox.new(p_("Forum", "Thread name"), text: title, max_length: 512)
+    name_field = EditBox.new(p_("Forum", "Thread name"), text: thread.name, max_length: 512)
     values = choices.map(&:last)
     options = choices.each_with_index.map do |(label, value), index|
       if index == 0 || choices[index - 1].first != label
@@ -136,30 +136,22 @@ module ForumSceneClient
     tags_field.on(:multiselection_changed) do
       name_field.set_text(update_thread_title_tags(name_field.text, values, tags_field.selected), false)
     end
-    save = Button.new(_("Save"))
-    cancel = Button.new(_("Cancel"))
     fields = [name_field]
     fields << tags_field unless choices.empty?
-    form = Form.new(fields + [save, cancel])
-    form.accept_button = save
-    form.cancel_button = cancel
-    result = nil
-    cancel.on(:press) { form.resume }
-    save.on(:press) do
+    read_name = lambda do |form, require_change: false|
       sort_title.call
-      name = name_field.text
-      if name.strip.empty?
+      if name_field.text.strip.empty?
         alert(p_("Forum", "Thread name cannot be empty."))
-        form.index = name_field
-        form.focus
-        next
+      elsif require_change && name_field.text == thread.name
+        alert(p_("Forum", "Change the title or tags first."))
+      else
+        return name_field.text
       end
-      next if block_given? && !yield(name)
-      result = name
-      form.resume
+      form.index = name_field
+      form.focus
+      nil
     end
-    form.wait
-    result
+    [fields, read_name]
   end
 
   def forum_group_moderator?(group)
@@ -1539,7 +1531,9 @@ end
                 destination=thread==nil ? flags["destination_thread"].to_s : "#{thread.name} (#{thread.forum.fullname})"
                 details.push(p_("Forum", "Destination thread: %{thread}")%{ thread: destination })
               when "thread_rename"
-                details.push(p_("Forum", "New thread name: %{name}")%{ name: flags["name"].to_s })
+                if report.solved && !flags["name"].to_s.empty?
+                  details.push(p_("Forum", "New thread name: %{name}")%{ name: flags["name"] })
+                end
               when "post_edit"
                 details.push(p_("Forum", "New post content:\n%{content}")%{ content: flags["text"].to_s })
               end
@@ -1701,30 +1695,32 @@ rfr.call
       fields.push(EditBox.new(p_("Forum", "Note"), type: EditBox::Flags::MultiLine | EditBox::Flags::ReadOnly, text: p_("Forum", "This report concerns multiple posts."), quiet: true))
     end
     chk_suggestion = nil
-    edt_suggestion = nil
-    details = ""
+    rename = report.suggestion == "thread_rename"
+    read_name = nil
+    suggestion_fields = []
     action = forum_report_suggestion_name(report.suggestion)
     if action != nil
       chk_suggestion = CheckBox.new(p_("Forum", "Apply suggested action: %{action}") % { action: action })
+      fields << chk_suggestion
       details = forum_report_suggestion_details(report)
-      edt_suggestion = EditBox.new(p_("Forum", "Suggested action details"), type: EditBox::Flags::MultiLine | EditBox::Flags::ReadOnly, text: details, quiet: true)
-      fields.push(chk_suggestion, edt_suggestion)
+      unless details.empty?
+        suggestion_fields << EditBox.new(p_("Forum", "Suggested action details"), type: EditBox::Flags::MultiLine | EditBox::Flags::ReadOnly, text: details, quiet: true)
+      end
     end
     btn_thread_actions = Button.new(p_("Forum", "Thread actions"))
     btn_post_actions = Button.new(p_("Forum", "Post actions"))
     btn_resolve = Button.new(p_("Forum", "Resolve"))
     btn_cancel = Button.new(_("Cancel"))
-    fields.push(btn_thread_actions, btn_post_actions, btn_resolve, btn_cancel)
-    form = Form.new(fields)
+    buttons = [btn_thread_actions, btn_post_actions, btn_resolve, btn_cancel]
+    form = Form.new(fields + buttons)
     form.cancel_button = btn_cancel
     form.accept_button = btn_resolve
 
     thread_deleted = false
     post_deleted = false
 
-    update_suggestion = proc do
-      accepted = statuses[lst_status.index][0] == 1
-      suggestion_applicable = if chk_suggestion == nil
+    suggestion_applicable = proc do
+      if chk_suggestion == nil
         false
       elsif %w[thread_delete thread_move thread_rename thread_close thread_open thread_move_and_close thread_move_and_open thread_offer].include?(report.suggestion.to_s)
         !thread_deleted
@@ -1733,21 +1729,41 @@ rfr.call
       else
         true
       end
+    end
 
-      use_suggestion = accepted && suggestion_applicable && chk_suggestion != nil && chk_suggestion.checked
-
-      if chk_suggestion != nil
-        accepted && suggestion_applicable ? form.show(chk_suggestion) : form.hide(chk_suggestion)
-        chk_suggestion.checked = false if !accepted || !suggestion_applicable
-        use_suggestion && details != "" ? form.show(edt_suggestion) : form.hide(edt_suggestion)
+    update_suggestion = proc do
+      accepted = statuses[lst_status.index][0] == 1
+      if chk_suggestion
+        if accepted && suggestion_applicable.call
+          form.show(chk_suggestion)
+        else
+          chk_suggestion.checked = false
+          form.hide(chk_suggestion)
+        end
       end
 
+      use_suggestion = chk_suggestion&.checked
+      form.replace_fields(fields + (use_suggestion ? suggestion_fields : []) + buttons)
       accepted && !use_suggestion && !thread_deleted ? form.show(btn_thread_actions) : form.hide(btn_thread_actions)
       accepted && !use_suggestion && !thread_deleted && !post_deleted && report.post.to_i > 0 ? form.show(btn_post_actions) : form.hide(btn_post_actions)
     end
 
     lst_status.on(:move) { update_suggestion.call }
-    chk_suggestion.on(:change) { update_suggestion.call } if chk_suggestion != nil
+    if chk_suggestion
+      chk_suggestion.on(:change) do
+        if rename && chk_suggestion.checked
+          thread = @threads.to_a.find { |t| t.id == report.thread }
+          if thread
+            suggestion_fields, read_name = thread_title_editor(thread)
+            chk_suggestion.checked = false unless read_name
+          else
+            alert(p_("Forum", "The thread you searched for has already been deleted."))
+            thread_deleted = true
+          end
+        end
+        update_suggestion.call
+      end
+    end
     update_suggestion.call
 
     btn_thread_actions.on(:press) do
@@ -1763,7 +1779,7 @@ rfr.call
 
       actions = [
         [:move, p_("Forum", "Move thread")],
-        [:rename, p_("Forum", "Rename")],
+        [:rename, p_("Forum", "Edit title and tags")],
         [:toggle_closed, thread.closed ? p_("Forum", "Open thread") : p_("Forum", "Close thread")],
         [:toggle_pinned, thread.pinned ? p_("Forum", "Unpin thread") : p_("Forum", "Pin thread")],
         [:delete, p_("Forum", "Delete thread")]
@@ -1783,14 +1799,7 @@ rfr.call
           end
         end
       when :rename
-        name = input_text(p_("Forum", "Type a new thread name"), flags: 0, text: thread.name, escapable: true)
-        if name != nil && name.strip != ""
-          if forum_attempt(nil) { EltenLink::Forum.rename_thread(elten_link, thread_id: thread.id, name: name) }
-            Scene_Forum.invalidate_structure!
-            thread.name = name
-            alert(p_("Forum", "The thread name has been changed."))
-          end
-        end
+        edit_thread_title_and_tags(thread)
       when :toggle_closed
         clo = thread.closed ? 0 : 1
         if forum_attempt(nil) { EltenLink::Forum.set_thread_closed(elten_link, thread_id: thread.id, closed: clo) }
@@ -1904,19 +1913,16 @@ rfr.call
     btn_cancel.on(:press) { form.resume }
     btn_resolve.on(:press) {
       status = statuses[lst_status.index][0]
-      suggestion_applicable = if chk_suggestion == nil
-        false
-      elsif %w[thread_delete thread_move thread_rename thread_close thread_open thread_move_and_close thread_move_and_open thread_offer].include?(report.suggestion.to_s)
-        !thread_deleted
-      elsif %w[post_delete post_move post_edit].include?(report.suggestion.to_s)
-        !thread_deleted && !post_deleted
-      else
-        true
+      use_suggestion = status == 1 && suggestion_applicable.call && chk_suggestion.checked
+      name = nil
+      if use_suggestion && rename
+        name = read_name.call(form, require_change: true)
+        next unless name
       end
-      use_suggestion = status == 1 && suggestion_applicable && chk_suggestion != nil && chk_suggestion.checked
       resolved = false
       begin
-        EltenLink::Forum.resolve_report(elten_link, group_id: group.id, report_id: report.id, status: status, reason: edt_reason.text, use_suggestion: use_suggestion)
+        EltenLink::Forum.resolve_report(elten_link, group_id: group.id, report_id: report.id, status: status,
+          reason: edt_reason.text, use_suggestion: use_suggestion, thread_name: name)
         resolved = true
       rescue EltenLink::Error => e
         log_forum_error(e)
@@ -1928,6 +1934,7 @@ rfr.call
         end
       end
       if resolved
+        Scene_Forum.invalidate_structure! if name
         getcache if use_suggestion || thread_deleted || post_deleted
         alert(p_("Forum", "Report resolved"))
         form.resume
@@ -2554,11 +2561,27 @@ form.focus
     end
   
   def edit_thread_title_and_tags(thread)
+    fields, read_name = thread_title_editor(thread)
+    return false unless fields
+    save = Button.new(_("Save"))
+    cancel = Button.new(_("Cancel"))
+    form = Form.new(fields + [save, cancel])
+    form.accept_button = save
+    form.cancel_button = cancel
     saved = false
-    edit_forum_thread_name(thread.forum, thread.name) do |name|
-      next true if name == thread.name
-      saved = forum_attempt(_("Saved")) { EltenLink::Forum.rename_thread(elten_link, thread_id: thread.id, name: name) }
+    cancel.on(:press) { form.resume }
+    save.on(:press) do
+      name = read_name.call(form)
+      next unless name
+      if name != thread.name
+        next unless forum_attempt(_("Saved")) { EltenLink::Forum.rename_thread(elten_link, thread_id: thread.id, name: name) }
+        Scene_Forum.invalidate_structure!
+        thread.name = name
+        saved = true
+      end
+      form.resume
     end
+    form.wait
     saved
   end
 
@@ -5360,7 +5383,7 @@ form.wait
     [
       { code: "thread_delete", label: forum_report_suggestion_name("thread_delete") },
       { code: "thread_move", label: forum_report_suggestion_name("thread_move"), input: :destination_forum },
-      { code: "thread_rename", label: forum_report_suggestion_name("thread_rename"), input: :thread_name },
+      { code: "thread_rename", label: forum_report_suggestion_name("thread_rename") },
       { code: "thread_close", label: forum_report_suggestion_name("thread_close") },
       { code: "thread_open", label: forum_report_suggestion_name("thread_open") },
       { code: "thread_move_and_close", label: forum_report_suggestion_name("thread_move_and_close"), input: :destination_forum },
@@ -5379,7 +5402,6 @@ form.wait
     form.show(action_list)
     field=input_fields[definition[:input]]
     form.show(field) if field!=nil
-    form.show(input_fields[:thread_tags]) if definition[:input] == :thread_name
     if definition[:multiple]
       form.show(multiple_posts)
       if multiple_posts.checked
@@ -5413,13 +5435,6 @@ form.wait
         return nil
       end
       { "group" => destination.id }
-    when :thread_name
-      name=input_fields[:thread_name].text.to_s
-      if name.empty?
-        alert(p_("Forum", "The thread name cannot be empty."))
-        return nil
-      end
-      { "name" => name }
     when :post_text
       text=input_fields[:post_text].text.to_s
       if text.empty?
@@ -5469,14 +5484,8 @@ form.wait
       destination_forum: ListBox.new(choices[:destination_forum].map(&:fullname), header: p_("Forum", "Thread destination"), index: choices[:destination_forum].find_index { |forum| forum.id==@threadclass.forum.id } || 0),
       destination_thread: ListBox.new(choices[:destination_thread].map { |thread| "#{thread.name} (#{thread.forum.fullname})" }, header: p_("Forum", "Post destination"), index: choices[:destination_thread].find_index { |thread| thread.id==@threadclass.id } || 0),
       destination_group: ListBox.new(choices[:destination_group].map { |candidate| candidate.name+" - "+p_("Forum", "Group founded by %{founder}")%{ founder: candidate.founder } }, header: p_("Forum", "Which group do you want to offer this thread to?"), index: choices[:destination_group].find_index { |candidate| candidate.id==@threadclass.offered } || 0),
-      thread_name: EditBox.new(p_("Forum", "Thread name"), text: @threadclass.name, quiet: true, max_length: 512),
       post_text: EditBox.new(p_("Forum", "Post content"), type: EditBox::Flags::MultiLine, text: post.post, quiet: true)
     }
-    input_fields[:thread_tags] = Button.new(p_("Forum", "Edit title and tags"))
-    input_fields[:thread_tags].on(:press) do
-      name = edit_forum_thread_name(@threadclass.forum, input_fields[:thread_name].text)
-      input_fields[:thread_name].set_text(name) if name
-    end
     chk_multiple_posts=CheckBox.new(p_("Forum", "Select multiple posts"))
     lst_posts=ListBox.new(report_posts.each_with_index.map { |candidate, index| "#{index+1}: #{candidate.author}: #{(candidate.transcription.to_s.strip!="" ? candidate.transcription : candidate.post)[0...5000]}" }, header: p_("Forum", "Posts"), index: reported_index, flags: ListBox::Flags::MultiSelection)
     lst_posts.require_multiselection_indices([reported_index])
