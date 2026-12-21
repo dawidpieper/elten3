@@ -12,83 +12,17 @@ module EltenLink
       end
     end
 
-    MONTHS = [
-      %w[january jan stycznia styczeń styczen],
-      %w[february feb lutego luty],
-      %w[march mar marca marzec],
-      %w[april apr kwietnia kwiecień kwiecien],
-      %w[may maja maj],
-      %w[june jun czerwca czerwiec],
-      %w[july jul lipca lipiec],
-      %w[august aug sierpnia sierpień sierpien],
-      %w[september sept sep września wrzesnia wrzesień wrzesien],
-      %w[october oct października pazdziernika październik pazdziernik],
-      %w[november nov listopada listopad],
-      %w[december dec grudnia grudzień grudzien]
-    ].freeze
-
-    WEEKDAYS = [
-      %w[sunday niedziela niedzielę niedziele],
-      %w[monday poniedziałek poniedzialek],
-      %w[tuesday wtorek],
-      %w[wednesday środa środę sroda srode],
-      %w[thursday czwartek],
-      %w[friday piątek piatek],
-      %w[saturday sobota sobotę sobote]
-    ].freeze
-
-    TRAILING_WORDS = %w[o at on in w we od from do to until till za na for przez dnia the of and i @ - – —].freeze
-
     B = "(?<![[:alnum:]])"
     A = "(?![[:alnum:]])"
-    MONTH = "(" + MONTHS.flatten.sort_by { |word| -word.length }.join("|") + ")"
-    WEEKDAY = "(" + WEEKDAYS.flatten.sort_by { |word| -word.length }.join("|") + ")"
-    ORDINAL = "(?:\\.|st|nd|rd|th|-?go|-?ego)?"
     MONTH_NUMBER = "(\\d{1,2}|[ivx]{1,4})"
-    DAY_PART = "(?:\\s+(rano|wieczorem|po\\s+południu|po\\s+poludniu|in\\s+the\\s+morning|in\\s+the\\s+afternoon|in\\s+the\\s+evening))?"
-    MERIDIEM = "(?:\\s*(a\\.?m\\.?|p\\.?m\\.?)(?![[:alnum:]]))?"
-    EVERY = "(?:every|each|co|w\\s+każd[yąa]|w\\s+kazd[yaą]|każd[yąa]|kazd[yaą])"
-    NEXT = "(next|przyszł[yąa]|przyszl[yaą]|następn[yąa]|nastepn[yaą])"
-    DAYS_UNIT = "(days?|dni|dzień|dzien|weeks?|tygodnie|tygodni|tydzień|tydzien)"
-    DURATION_UNIT = "(h|hrs?|hours?|godz\\.?|godzin[ęeya]?|min\\.?|mins?|minutes?|minut[ęeya]?)"
+    ROMAN_MONTHS = %w[i ii iii iv v vi vii viii ix x xi xii].freeze
+    PREFIX_KEYS = %i[time_prefix date_prefix day_prefix weekday_prefix in_prefix range_from range_between range_to range_and duration_prefix month_connector trailing_words].freeze
 
-    def self.flags
-      Regexp::IGNORECASE
+    def self.parse(text, default_date, vocabulary, today=Date.today)
+      new(text, default_date, vocabulary, today).parse
     end
 
-    PATTERNS = {
-      every_weekday: Regexp.new("#{B}#{EVERY}\\s+#{WEEKDAY}#{A}", flags),
-      every_count: Regexp.new("#{B}(?:every|co)\\s+(\\d+)\\s+#{DAYS_UNIT}#{A}", flags),
-      daily: Regexp.new("#{B}(?:every\\s+day|daily|codziennie|każdego\\s+dnia|kazdego\\s+dnia|co\\s+dzień|co\\s+dzien)#{A}", flags),
-      weekly: Regexp.new("#{B}(?:every\\s+week|weekly|co\\s+tydzień|co\\s+tydzien|każdego\\s+tygodnia|kazdego\\s+tygodnia)#{A}", flags),
-      monthly: Regexp.new("#{B}(?:every\\s+month|monthly|co\\s+miesiąc|co\\s+miesiac|każdego\\s+miesiąca|kazdego\\s+miesiaca)#{A}", flags),
-      iso_date: Regexp.new("#{B}(?:(?:on|dnia)\\s+)?(\\d{4})-(\\d{1,2})-(\\d{1,2})#{A}", flags),
-      day_month: Regexp.new("#{B}(?:(?:on|dnia)\\s+)?(?:the\\s+)?(\\d{1,2})#{ORDINAL}(?:\\s*[-–]\\s*(\\d{1,2})#{ORDINAL})?\\s+(?:of\\s+)?#{MONTH}\\.?(?:,?\\s+(\\d{4}))?#{A}", flags),
-      month_day: Regexp.new("#{B}(?:on\\s+)?#{MONTH}\\.?\\s+(\\d{1,2})#{ORDINAL}(?:\\s*[-–]\\s*(\\d{1,2})#{ORDINAL})?(?:,?\\s+(\\d{4}))?#{A}", flags),
-      numeric_range: Regexp.new("(?<![\\d.:/])(?:(?:on|dnia)\\s+)?(\\d{1,2})\\s*[-–]\\s*(\\d{1,2})[./]#{MONTH_NUMBER}(?:[./](\\d{4}|\\d{2}))?(?![[:alnum:]:]|[./]\\d)", flags),
-      day_only: Regexp.new("#{B}(?:(?:on\\s+)?the\\s+(\\d{1,2})(?:st|nd|rd|th)?|dnia\\s+(\\d{1,2})(?:-?go|-?ego)?|(\\d{1,2})(?:st|nd|rd|th|-go|-ego))#{A}", flags),
-      day_after_tomorrow: Regexp.new("#{B}(?:the\\s+)?(?:day\\s+after\\s+tomorrow|pojutrze)#{A}", flags),
-      today: Regexp.new("#{B}(?:today|tonight|dziś|dzis|dzisiaj)#{A}", flags),
-      tomorrow: Regexp.new("#{B}(?:tomorrow|jutro)#{A}", flags),
-      in_count: Regexp.new("#{B}(?:in|za)\\s+(\\d+)\\s+#{DAYS_UNIT}#{A}", flags),
-      next_week: Regexp.new("#{B}(?:in\\s+a\\s+week|next\\s+week|za\\s+tydzień|za\\s+tydzien|w\\s+przyszłym\\s+tygodniu|w\\s+przyszlym\\s+tygodniu)#{A}", flags),
-      weekday: Regexp.new("#{B}(?:(?:on|this|w|we)\\s+)?(?:#{NEXT}\\s+)?#{WEEKDAY}#{A}", flags),
-      duration_number: Regexp.new("#{B}(?:(?:for|przez|na)\\s+)?(\\d+(?:[.,]\\d+)?)\\s*#{DURATION_UNIT}(?![[:alnum:]])", flags),
-      duration_half_hour: Regexp.new("#{B}(?:for\\s+half\\s+an\\s+hour|half\\s+an\\s+hour|(?:przez|na)\\s+pół\\s+godziny|(?:przez|na)\\s+pol\\s+godziny)#{A}", flags),
-      duration_hour: Regexp.new("#{B}(?:for\\s+(?:an|one)\\s+hour|(?:przez|na)\\s+(?:jedną\\s+|jedna\\s+)?(?:godzinę|godzine))#{A}", flags),
-      time_range: Regexp.new("(?<![\\d.:/])(?:(od|from|between|między|miedzy|w\\s+godzinach|w\\s+godz\\.?|godz\\.?)\\s+)?(\\d{1,2})(?::(\\d{2}))?#{MERIDIEM}\\s*(-|–|—|to|do|until|till|and|a)\\s*(\\d{1,2})(?::(\\d{2}))?#{MERIDIEM}#{DAY_PART}(?![[:alnum:]]|[.:/]\\d)", flags),
-      bare_range: Regexp.new("(?<![\\d.:/])(?<!\\d\\s)(\\d{1,2})(?::(\\d{2}))?\\s+(\\d{1,2})(?::(\\d{2}))?#{DAY_PART}(?![[:alnum:]]|[.:/]\\d|\\s+\\d)", flags),
-      noon: Regexp.new("#{B}(?:at\\s+noon|noon|w\\s+południe|w\\s+poludnie)#{A}", flags),
-      prefixed_time: Regexp.new("#{B}(?:o\\s+godz(?:inie)?\\.?|o|at|godz\\.?|@)\\s*(\\d{1,2})(?:[:.](\\d{2}))?#{MERIDIEM}#{DAY_PART}(?![[:alnum:]]|[.:/]\\d)", flags),
-      numeric_date: Regexp.new("(?<![\\d.:/])(?:(?:on|dnia)\\s+)?(\\d{1,2})[./]#{MONTH_NUMBER}(?:[./](\\d{4}|\\d{2}))?(?![[:alnum:]:]|[./]\\d)", flags),
-      plain_time: Regexp.new("(?<![\\d.:/])(\\d{1,2})(?::(\\d{2})#{MERIDIEM}|\\s*(a\\.?m\\.?|p\\.?m\\.?)(?![[:alnum:]]))#{DAY_PART}(?![[:alnum:]]|[.:/]\\d)", flags)
-    }.freeze
-
-    def self.parse(text, default_date, today=Date.today)
-      new(text, default_date, today).parse
-    end
-
-    def initialize(text, default_date, today)
+    def initialize(text, default_date, vocabulary, today)
       text = text.to_s.dup
       text.force_encoding(Encoding::UTF_8) if text.encoding == Encoding::BINARY
       text = text.encode(Encoding::UTF_8, invalid: :replace, undef: :replace).scrub
@@ -96,6 +30,11 @@ module EltenLink
       @default_date = default_date
       @today = today
       @frequency = 0
+      @months = Array(vocabulary[:months]).map { |entry| words(entry) }
+      @weekdays = Array(vocabulary[:weekdays]).map { |entry| words(entry) }
+      @words = vocabulary.reject { |key, _| key == :months || key == :weekdays }.transform_values { |entry| words(entry) }
+      @trailing = list(*PREFIX_KEYS).flat_map(&:split).uniq
+      @patterns = build_patterns
     end
 
     def parse
@@ -129,9 +68,81 @@ module EltenLink
 
     private
 
+    def words(entry)
+      entry.to_s.split(",").map { |word| normalize(word) }.reject(&:empty?).uniq
+    end
+
+    def normalize(word)
+      word.to_s.downcase.split.join(" ")
+    end
+
+    def list(*keys)
+      keys.flat_map { |key| @words.fetch(key, []) }.uniq
+    end
+
+    def includes?(key, word)
+      word != nil && list(key).include?(normalize(word))
+    end
+
+    def group(words, capture: false)
+      body = if words.empty?
+               "(?!)"
+             else
+               words.sort_by { |word| -word.length }.map { |word| Regexp.escape(word).gsub("\\ ") { "\\s+" } }.join("|")
+             end
+      (capture ? "(" : "(?:") + body + ")"
+    end
+
+    def optional(key)
+      "(?:#{group(list(key))}\\s+)?"
+    end
+
+    def build_patterns
+      month = group(@months.flatten, capture: true)
+      weekday = group(@weekdays.flatten, capture: true)
+      suffix = group(list(:ordinal_suffixes))
+      ordinal = "(?:\\.|#{suffix})?"
+      period = group(list(:am, :pm), capture: true)
+      meridiem = "(?:\\s*#{period}(?![[:alnum:]]))?"
+      day_part = "(?:\\s+#{group(list(:morning, :evening), capture: true)})?"
+      every = group(list(:every))
+      units = group(list(:day_units, :week_units), capture: true)
+      time_end = "(?![[:alnum:]]|[.:/]\\d)"
+      flags = Regexp::IGNORECASE
+      pattern = ->(source) { Regexp.new(source, flags) }
+      {
+        every_weekday: pattern["#{B}#{every}\\s+#{weekday}#{A}"],
+        every_count: pattern["#{B}#{every}\\s+(\\d+)\\s+#{units}#{A}"],
+        daily: pattern["#{B}#{group(list(:daily))}#{A}"],
+        weekly: pattern["#{B}#{group(list(:weekly))}#{A}"],
+        monthly: pattern["#{B}#{group(list(:monthly))}#{A}"],
+        iso_date: pattern["#{B}#{optional(:date_prefix)}(\\d{4})-(\\d{1,2})-(\\d{1,2})#{A}"],
+        day_month: pattern["#{B}#{optional(:date_prefix)}#{optional(:day_prefix)}(\\d{1,2})#{ordinal}(?:\\s*[-–]\\s*(\\d{1,2})#{ordinal})?\\s+#{optional(:month_connector)}#{month}\\.?(?:,?\\s+(\\d{4}))?#{A}"],
+        month_day: pattern["#{B}#{optional(:date_prefix)}#{month}\\.?\\s+(\\d{1,2})#{ordinal}(?:\\s*[-–]\\s*(\\d{1,2})#{ordinal})?(?:,?\\s+(\\d{4}))?#{A}"],
+        numeric_range: pattern["(?<![\\d.:/])#{optional(:date_prefix)}(\\d{1,2})\\s*[-–]\\s*(\\d{1,2})[./]#{MONTH_NUMBER}(?:[./](\\d{4}|\\d{2}))?(?![[:alnum:]:]|[./]\\d)"],
+        day_only: pattern["#{B}(?:#{optional(:date_prefix)}#{group(list(:day_prefix))}\\s+(\\d{1,2})#{suffix}?|(\\d{1,2})#{suffix})#{A}"],
+        day_after_tomorrow: pattern["#{B}#{group(list(:day_after_tomorrow))}#{A}"],
+        today: pattern["#{B}#{group(list(:today))}#{A}"],
+        tomorrow: pattern["#{B}#{group(list(:tomorrow))}#{A}"],
+        in_count: pattern["#{B}#{group(list(:in_prefix))}\\s+(\\d+)\\s+#{units}#{A}"],
+        next_week: pattern["#{B}#{group(list(:next_week))}#{A}"],
+        weekday: pattern["#{B}#{optional(:weekday_prefix)}(?:#{group(list(:next), capture: true)}\\s+)?#{weekday}#{A}"],
+        duration_number: pattern["#{B}#{optional(:duration_prefix)}(\\d+(?:[.,]\\d+)?)\\s*#{group(list(:hour_units, :minute_units), capture: true)}(?![[:alnum:]])"],
+        duration_half_hour: pattern["#{B}#{optional(:duration_prefix)}#{group(list(:half_hour))}#{A}"],
+        duration_hour: pattern["#{B}#{group(list(:duration_prefix))}\\s+#{group(list(:one_hour))}#{A}"],
+        time_range: pattern["(?<![\\d.:/])(?:#{group(list(:range_from, :range_between), capture: true)}\\s+)?(\\d{1,2})(?::(\\d{2}))?#{meridiem}\\s*([-–—]|#{group(list(:range_to, :range_and))})\\s*(\\d{1,2})(?::(\\d{2}))?#{meridiem}#{day_part}#{time_end}"],
+        bare_range: pattern["(?<![\\d.:/])(?<!\\d\\s)(\\d{1,2})(?::(\\d{2}))?\\s+(\\d{1,2})(?::(\\d{2}))?#{day_part}(?![[:alnum:]]|[.:/]\\d|\\s+\\d)"],
+        noon: pattern["#{B}#{group(list(:noon))}#{A}"],
+        prefixed_time: pattern["#{B}(?:#{group(list(:time_prefix))}|@)\\s*(\\d{1,2})(?:[:.](\\d{2}))?#{meridiem}#{day_part}#{time_end}"],
+        numeric_date: pattern["(?<![\\d.:/])#{optional(:date_prefix)}(\\d{1,2})[./]#{MONTH_NUMBER}(?:[./](\\d{4}|\\d{2}))?(?![[:alnum:]:]|[./]\\d)"],
+        plain_time: pattern["(?<![\\d.:/])(\\d{1,2})(?::(\\d{2})#{meridiem}|\\s*#{period}(?![[:alnum:]]))#{day_part}#{time_end}"],
+        time_prefix_end: pattern["(?<![[:alnum:]])(?:#{group(list(:time_prefix))}|@)\\s*\\z"]
+      }
+    end
+
     def take(pattern)
       position = 0
-      while (match = pattern.match(@text, position))
+      while (match = @patterns[pattern].match(@text, position))
         result = block_given? ? yield(match) : true
         if result
           @text = "#{match.pre_match} #{match.post_match}"
@@ -143,17 +154,17 @@ module EltenLink
     end
 
     def parse_recurrence
-      weekday = take(PATTERNS[:every_weekday]) { |match| weekday_index(match[1]) }
+      weekday = take(:every_weekday) { |match| weekday_index(match[1]) }
       if weekday
         @frequency = 7
         @date = upcoming_weekday(weekday)
-      elsif (count = take(PATTERNS[:every_count]) { |match| match[1].to_i > 0 && match[1].to_i * unit_days(match[2]) })
+      elsif (count = take(:every_count) { |match| match[1].to_i > 0 && match[1].to_i * unit_days(match[2]) })
         @frequency = count
-      elsif take(PATTERNS[:daily])
+      elsif take(:daily)
         @frequency = 1
-      elsif take(PATTERNS[:weekly])
+      elsif take(:weekly)
         @frequency = 7
-      elsif take(PATTERNS[:monthly])
+      elsif take(:monthly)
         @frequency = -1
       end
     end
@@ -161,21 +172,21 @@ module EltenLink
     def parse_dates
       return if @date
 
-      range = take(PATTERNS[:iso_date]) { |match| build_date(match[1].to_i, match[2].to_i, match[3].to_i) }
-      range ||= take(PATTERNS[:day_month]) { |match| date_range(match[1], match[2], month_index(match[3]), match[4]) }
-      range ||= take(PATTERNS[:month_day]) { |match| date_range(match[2], match[3], month_index(match[1]), match[4]) }
-      range ||= take(PATTERNS[:numeric_range]) { |match| date_range(match[1], match[2], month_number(match[3]), match[4]) }
-      range ||= take(PATTERNS[:numeric_date]) do |match|
-        date_range(match[1], nil, month_number(match[2]), match[3]) unless match.pre_match.match?(/(?<![[:alnum:]])(?:o|at|godz\.?|@)\s*\z/i)
+      range = take(:iso_date) { |match| build_date(match[1].to_i, match[2].to_i, match[3].to_i) }
+      range ||= take(:day_month) { |match| date_range(match[1], match[2], month_index(match[3]), match[4]) }
+      range ||= take(:month_day) { |match| date_range(match[2], match[3], month_index(match[1]), match[4]) }
+      range ||= take(:numeric_range) { |match| date_range(match[1], match[2], month_number(match[3]), match[4]) }
+      range ||= take(:numeric_date) do |match|
+        date_range(match[1], nil, month_number(match[2]), match[3]) unless match.pre_match.match?(@patterns[:time_prefix_end])
       end
-      range ||= take(PATTERNS[:day_only]) { |match| day_of_month((match[1] || match[2] || match[3]).to_i) }
-      take(PATTERNS[:weekday]) if range
-      range ||= take(PATTERNS[:day_after_tomorrow]) { @today + 2 }
-      range ||= take(PATTERNS[:today]) { @today }
-      range ||= take(PATTERNS[:tomorrow]) { @today + 1 }
-      range ||= take(PATTERNS[:in_count]) { |match| @today + match[1].to_i * unit_days(match[2]) }
-      range ||= take(PATTERNS[:next_week]) { @today + 7 }
-      range ||= take(PATTERNS[:weekday]) do |match|
+      range ||= take(:day_only) { |match| day_of_month((match[1] || match[2]).to_i) }
+      take(:weekday) if range
+      range ||= take(:day_after_tomorrow) { @today + 2 }
+      range ||= take(:today) { @today }
+      range ||= take(:tomorrow) { @today + 1 }
+      range ||= take(:in_count) { |match| @today + match[1].to_i * unit_days(match[2]) }
+      range ||= take(:next_week) { @today + 7 }
+      range ||= take(:weekday) do |match|
         date = upcoming_weekday(weekday_index(match[2]))
         match[1] ? date + 7 : date
       end
@@ -184,24 +195,24 @@ module EltenLink
     end
 
     def parse_duration
-      @duration = take(PATTERNS[:duration_half_hour]) { 30 }
-      @duration ||= take(PATTERNS[:duration_hour]) { 60 }
-      @duration ||= take(PATTERNS[:duration_number]) do |match|
+      @duration = take(:duration_half_hour) { 30 }
+      @duration ||= take(:duration_hour) { 60 }
+      @duration ||= take(:duration_number) do |match|
         value = match[1].tr(",", ".").to_f
-        minutes = match[2].downcase.start_with?("m") ? value : value * 60
+        minutes = includes?(:minute_units, match[2]) ? value : value * 60
         minutes.round if minutes > 0 && minutes <= 7 * 24 * 60
       end
     end
 
     def parse_times
-      range = take(PATTERNS[:time_range]) do |match|
+      range = take(:time_range) do |match|
         prefix, separator = match[1], match[5]
         explicit = prefix || separator.match?(/\A[-–—]\z/) || match[3] || match[7] || match[4] || match[8]
-        next nil if !explicit || (%w[and a].include?(separator.downcase) && !%w[between między miedzy].include?(prefix.to_s.downcase))
+        next nil if !explicit || (includes?(:range_and, separator) && !includes?(:range_between, prefix))
 
-        end_period = match[8] || day_part_meridiem(match[9])
+        end_period = period(match[8]) || day_part_period(match[9])
         finish = clock(match[6], match[7], end_period)
-        start_period = match[4]
+        start_period = period(match[4])
         if start_period == nil && end_period != nil
           start_period = end_period
           pm_start = clock(match[2], match[3], end_period)
@@ -211,39 +222,43 @@ module EltenLink
         finish = [23, 59] if finish == nil && match[6].to_i == 24 && match[7].to_i == 0 && end_period == nil
         [start, finish] if start && finish
       end
-      range ||= take(PATTERNS[:bare_range]) do |match|
-        period = day_part_meridiem(match[5])
-        start = clock(match[1], match[2], period)
-        finish = clock(match[3], match[4], period)
-        start = clock(match[1], match[2], nil) if period && start && finish && start[0] * 60 + start[1] > finish[0] * 60 + finish[1]
-        finish = [23, 59] if finish == nil && match[3].to_i == 24 && match[4].to_i == 0 && period == nil
+      range ||= take(:bare_range) do |match|
+        day_period = day_part_period(match[5])
+        start = clock(match[1], match[2], day_period)
+        finish = clock(match[3], match[4], day_period)
+        start = clock(match[1], match[2], nil) if day_period && start && finish && start[0] * 60 + start[1] > finish[0] * 60 + finish[1]
+        finish = [23, 59] if finish == nil && match[3].to_i == 24 && match[4].to_i == 0 && day_period == nil
         [start, finish] if start && finish
       end
       if range
         @start, @finish = range
         return
       end
-      @start = take(PATTERNS[:noon]) { [12, 0] }
-      @start ||= take(PATTERNS[:prefixed_time]) { |match| clock(match[1], match[2], match[3] || day_part_meridiem(match[4])) }
-      @start ||= take(PATTERNS[:plain_time]) { |match| clock(match[1], match[2], match[3] || match[4] || day_part_meridiem(match[5])) }
+      @start = take(:noon) { [12, 0] }
+      @start ||= take(:prefixed_time) { |match| clock(match[1], match[2], period(match[3]) || day_part_period(match[4])) }
+      @start ||= take(:plain_time) { |match| clock(match[1], match[2], period(match[3] || match[4]) || day_part_period(match[5])) }
     end
 
-    def clock(hour, minute, period)
+    def clock(hour, minute, day_period)
       hour = hour.to_i
       minute = minute.to_i
       return nil if minute > 59
-      if period != nil
+      if day_period != nil
         return nil if hour < 1 || hour > 12
-        pm = period.downcase.start_with?("p")
-        hour = hour % 12 + (pm ? 12 : 0)
+        hour = hour % 12 + (day_period == :pm ? 12 : 0)
       end
       return nil if hour > 23
       [hour, minute]
     end
 
-    def day_part_meridiem(part)
+    def period(text)
+      return nil if text == nil
+      includes?(:pm, text) ? :pm : :am
+    end
+
+    def day_part_period(part)
       return nil if part == nil
-      part.downcase.match?(/\A(?:rano|in\s+the\s+morning)\z/) ? "am" : "pm"
+      includes?(:morning, part) ? :am : :pm
     end
 
     def date_range(first_day, last_day, month, year)
@@ -269,8 +284,7 @@ module EltenLink
 
     def month_number(value)
       return value.to_i if value.match?(/\A\d+\z/)
-      romans = %w[i ii iii iv v vi vii viii ix x xi xii]
-      index = romans.index(value.downcase)
+      index = ROMAN_MONTHS.index(value.downcase)
       index && index + 1
     end
 
@@ -282,18 +296,18 @@ module EltenLink
     end
 
     def unit_days(unit)
-      unit.downcase.match?(/\A(?:week|tydz|tyg)/) ? 7 : 1
+      includes?(:week_units, unit) ? 7 : 1
     end
 
     def month_index(word)
-      word = word.downcase
-      index = MONTHS.index { |names| names.include?(word) }
+      word = normalize(word)
+      index = @months.index { |names| names.include?(word) }
       index && index + 1
     end
 
     def weekday_index(word)
-      word = word.downcase
-      WEEKDAYS.index { |names| names.include?(word) }
+      word = normalize(word)
+      @weekdays.index { |names| names.include?(word) }
     end
 
     def upcoming_weekday(wday)
@@ -308,7 +322,7 @@ module EltenLink
     end
 
     def trailing_word?(word)
-      TRAILING_WORDS.include?(word.downcase) || word.match?(/\A[[:punct:]]+\z/)
+      @trailing.include?(word.downcase) || word.match?(/\A[[:punct:]]+\z/)
     end
   end
 end

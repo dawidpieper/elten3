@@ -538,7 +538,7 @@ module CalendarSceneHelpers
     text = input_text(p_("Calendar", "Quick event, for example: Dinner with family tomorrow 18-20"), escapable: true)
     return false if text == nil || text.strip == ""
 
-    parsed = EltenLink::CalendarQuickEvent.parse(text, normalize_calendar_date(date))
+    parsed = EltenLink::CalendarQuickEvent.parse(text, normalize_calendar_date(date), quick_event_vocabulary)
     if parsed == nil
       alert(p_("Calendar", "Enter an event name"))
       return false
@@ -575,6 +575,67 @@ module CalendarSceneHelpers
     Log.warning("Calendar quick event failed: #{error.message}")
     alert(_("Error"))
     false
+  end
+
+  def quick_event_vocabulary
+    {
+      months: [
+        p_("CalendarQuickEvent", "january, jan"),
+        p_("CalendarQuickEvent", "february, feb"),
+        p_("CalendarQuickEvent", "march, mar"),
+        p_("CalendarQuickEvent", "april, apr"),
+        p_("CalendarQuickEvent", "may"),
+        p_("CalendarQuickEvent", "june, jun"),
+        p_("CalendarQuickEvent", "july, jul"),
+        p_("CalendarQuickEvent", "august, aug"),
+        p_("CalendarQuickEvent", "september, sept, sep"),
+        p_("CalendarQuickEvent", "october, oct"),
+        p_("CalendarQuickEvent", "november, nov"),
+        p_("CalendarQuickEvent", "december, dec")
+      ],
+      weekdays: [
+        p_("CalendarQuickEvent", "sunday"),
+        p_("CalendarQuickEvent", "monday"),
+        p_("CalendarQuickEvent", "tuesday"),
+        p_("CalendarQuickEvent", "wednesday"),
+        p_("CalendarQuickEvent", "thursday"),
+        p_("CalendarQuickEvent", "friday"),
+        p_("CalendarQuickEvent", "saturday")
+      ],
+      every: p_("CalendarQuickEvent", "every, each"),
+      next: p_("CalendarQuickEvent", "next"),
+      daily: p_("CalendarQuickEvent", "every day, daily"),
+      weekly: p_("CalendarQuickEvent", "every week, weekly"),
+      monthly: p_("CalendarQuickEvent", "every month, monthly"),
+      day_units: p_("CalendarQuickEvent", "day, days"),
+      week_units: p_("CalendarQuickEvent", "week, weeks"),
+      hour_units: p_("CalendarQuickEvent", "h, hr, hrs, hour, hours"),
+      minute_units: p_("CalendarQuickEvent", "min, mins, minute, minutes"),
+      today: p_("CalendarQuickEvent", "today, tonight"),
+      tomorrow: p_("CalendarQuickEvent", "tomorrow"),
+      day_after_tomorrow: p_("CalendarQuickEvent", "day after tomorrow, the day after tomorrow"),
+      next_week: p_("CalendarQuickEvent", "next week, in a week"),
+      in_prefix: p_("CalendarQuickEvent", "in"),
+      date_prefix: p_("CalendarQuickEvent", "on"),
+      day_prefix: p_("CalendarQuickEvent", "the"),
+      ordinal_suffixes: p_("CalendarQuickEvent", "st, nd, rd, th"),
+      month_connector: p_("CalendarQuickEvent", "of"),
+      weekday_prefix: p_("CalendarQuickEvent", "on, this"),
+      duration_prefix: p_("CalendarQuickEvent", "for"),
+      half_hour: p_("CalendarQuickEvent", "half an hour"),
+      one_hour: p_("CalendarQuickEvent", "an hour, one hour"),
+      range_from: p_("CalendarQuickEvent", "from"),
+      range_between: p_("CalendarQuickEvent", "between"),
+      range_to: p_("CalendarQuickEvent", "to, until, till"),
+      range_and: p_("CalendarQuickEvent", "and"),
+      time_prefix: p_("CalendarQuickEvent", "at"),
+      noon: p_("CalendarQuickEvent", "noon, at noon"),
+      morning: p_("CalendarQuickEvent", "in the morning"),
+      evening: p_("CalendarQuickEvent", "in the afternoon, in the evening"),
+      am: p_("CalendarQuickEvent", "am, a.m."),
+      pm: p_("CalendarQuickEvent", "pm, p.m."),
+      trailing_words: p_("CalendarQuickEvent", "the, and")
+    }
   end
 
   def quick_event_summary(parsed, calendar)
