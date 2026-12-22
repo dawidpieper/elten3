@@ -252,9 +252,11 @@ src/eapi/dictionary.rb
 src/eapi/notifications.rb
 src/platforms/windows/invisibleinterface/nativedialogs.rb :windows
 src/platforms/windows/invisibleinterface/hotkeys.rb :windows
-src/platforms/windows/invisibleinterface/service.rb :windows
+src/eapi/invisibleinterface/service.rb :windows
 src/platforms/osx/invisibleinterface/service.rb :osx
-src/platforms/linux/invisibleinterface/service.rb :linux
+src/platforms/linux/invisibleinterface/nativedialogs.rb :linux
+src/platforms/linux/invisibleinterface/hotkeys.rb :linux
+src/eapi/invisibleinterface/service.rb :linux
 src/eapi/audio/encoders/media.rb
 src/eapi/audio/processing.rb
 src/eapi/audio/renderer.rb
