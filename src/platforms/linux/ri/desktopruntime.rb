@@ -507,6 +507,10 @@ module EltenKeyboard
       Array.new(256, false)
     end
 
+    def wayland_session?
+      ENV["WAYLAND_DISPLAY"].to_s != "" || ENV["XDG_SESSION_TYPE"] == "wayland"
+    end
+
     def global_key_down?(key)
       key = key.to_i & 0xff
       scancodes = LinuxWindowNative.scancodes_for_key(key)
@@ -534,10 +538,6 @@ module EltenKeyboard
     end
 
     private
-
-    def wayland_session?
-      ENV["WAYLAND_DISPLAY"].to_s != "" || ENV["XDG_SESSION_TYPE"] == "wayland"
-    end
 
     def keyboard_state
       return EltenWindow.keyboard_state.to_s

@@ -28,6 +28,10 @@ module EltenAPI
       @thread_state_mutex = Mutex.new
 
       class << self
+        def available?
+          true
+        end
+
         def configure(modifiers, queue)
           modifiers = modifiers.to_i
           return true if running? && !@stopping && @modifiers == modifiers && @queue.equal?(queue)
