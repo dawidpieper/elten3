@@ -5112,10 +5112,39 @@ msgctxt "Blog"
 msgid "The selected publication date is in the past"
 msgstr "Wybrano datę publikacji z przeszłości"
 
-#: src/scenes/blog.rb:2296
+#: src/scenes/blog.rb:2508 src/scenes/blog.rb:2512
 msgctxt "Blog"
-msgid "The post has been added."
-msgstr "Wpis został dodany."
+msgid "The post could not be published. Details: %{error}"
+msgstr "Nie udało się opublikować wpisu. %{error}"
+
+#: src/scenes/blog.rb:2533
+msgctxt "Blog"
+msgid "Post scheduled for %{date} at %{time}."
+msgstr "Zaplanowano publikację wpisu na %{date} o godzinie %{time}."
+
+#: src/scenes/blog.rb:2535
+msgctxt "Blog"
+msgid ""
+"Post scheduled for %{date} at %{time}. The saved draft could not be deleted. "
+"If it appears again, discard it to avoid a duplicate."
+msgstr ""
+"Zaplanowano publikację wpisu na %{date} o godzinie %{time}. Nie udało się "
+"usunąć szkicu. Jeśli pojawi się ponownie, odrzuć go, aby uniknąć "
+"powielenia wpisu."
+
+#: src/scenes/blog.rb:2539
+msgctxt "Blog"
+msgid "The post has been published."
+msgstr "Wpis został opublikowany."
+
+#: src/scenes/blog.rb:2541
+msgctxt "Blog"
+msgid ""
+"The post has been published, but its saved draft could not be deleted. If the "
+"old draft appears again, discard it instead of publishing it a second time."
+msgstr ""
+"Wpis został opublikowany, ale nie udało się usunąć szkicu. Jeśli szkic "
+"pojawi się ponownie, odrzuć go, aby nie publikować wpisu drugi raz."
 
 #: src/scenes/blog.rb:2332
 msgctxt "Blog"
