@@ -231,6 +231,35 @@ module NotificationGroups
     changed
   end
 
+  def self.program_notification_name(row, installed = nil)
+    local_name = installed&.name.to_s.strip
+    fallback = local_name.empty? ? row["name"].to_s : local_name
+    names = row["localized_names"]
+    return fallback unless names.is_a?(Hash) && !names.empty?
+
+    language = Programs::ProgramPackageMetadata.normalize_language(Configuration.language)
+    return fallback unless language
+    return local_name if !local_name.empty? && Array(installed.name_languages).include?(language.to_sym)
+
+    names.each do |locale, name|
+      next unless name.is_a?(String) && !name.strip.empty?
+      return name.strip.gsub(/[\r\n\t]+/, " ") if Programs::ProgramPackageMetadata.normalize_language(locale) == language
+    end
+    fallback
+  end
+
+  def self.new_program_alert(notification)
+    payload = notification["payload"]
+    return unless payload.is_a?(Hash)
+
+    original = payload["name"].to_s
+    name = program_notification_name(payload)
+    return if original.empty? || name == original
+
+    # Preserve the server's wording and replace only a complete program name.
+    notification["alert"].to_s.sub(/(?<![[:alnum:]])#{Regexp.escape(original)}(?![[:alnum:]])/) { name }
+  end
+
   def self.installed_program_update_payload
     return [] unless defined?(Programs)
 
@@ -238,6 +267,7 @@ module NotificationGroups
       build_id = EltenLink::System.normalize_build_id(entry.build_id)
       next if entry.id.to_s.empty? || build_id == nil || entry.branch == "local"
 
+      yield entry if block_given?
       { "id" => entry.id.to_s, "build_id" => build_id, "branch" => entry.branch }
     end
   rescue Exception => e
@@ -256,6 +286,9 @@ module NotificationGroups
       change_time = notification_change_time(notification)
       payload = notification.payload
       payload = {} unless payload.is_a?(Hash)
+      if notification.cat.to_s == "new_programs"
+        payload = payload.merge("name" => NotificationGroups.program_notification_name(payload))
+      end
       key = [notification.revoked ? "revoked" : "active", notification.cat, group_key(notification)].join("\u001F")
       group = by_key[key]
       if group == nil
