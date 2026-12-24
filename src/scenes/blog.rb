@@ -1381,7 +1381,8 @@ end
 end
 }
 end
-if !blog.library
+managed_blog = blog.elten && (@type == Session.name || blog.id == Session.name || blog.owners.include?(Session.name))
+if !blog.library && !managed_blog
   menu.option(p_("Blog", "Add to Elten library")) {
   addlib(blog)
   @sel.focus
