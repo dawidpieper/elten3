@@ -35,10 +35,30 @@ module EltenAPI
       SpeechSequence.new(parts)
     end
 
+    def online_user_names
+      EltenLink::Users.online(elten_link).reject(&:empty?).to_h { |name| [name, true] }
+    rescue EltenLink::Error => e
+      Log.warning("Online user lookup failed: #{e.message}")
+      {}
+    end
+
+    def online_user_status
+      EltenAPI::Controls::ListBox.item_status("user_online", p_("EAPI_Speech", "Online"), p_("EAPI_Speech", "Online"))
+    end
+
+    def mark_user_online(field)
+      status = online_user_status
+      if Configuration.soundthemeactivation
+        field.add_sound(status.sound)
+      else
+        field.header = "#{field.header} (#{status.speech_prefix})"
+      end
+    end
+
     def user_status_item_states(user_or_info, onl = true, spn = true)
       info = user_or_info.is_a?(EltenLink::UserStatus) ? user_or_info : getstatusinfo(user_or_info, onl, spn)
       states = []
-      states << EltenAPI::Controls::ListBox.item_status("user_online", p_("EAPI_Speech", "Online"), p_("EAPI_Speech", "Online")) if info.online
+      states << online_user_status if info.online
       states << EltenAPI::Controls::ListBox.item_status("user_sponsor", p_("EAPI_Speech", "Sponsor"), p_("EAPI_Speech", "Sponsor")) if info.sponsor
       states
     end
