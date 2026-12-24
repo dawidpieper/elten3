@@ -139,7 +139,7 @@ module EltenAPI
             raise_if_cancelled!(cancellation_token, data)
             pending_token = nil
             request_generation = nil
-            raise "HTTP/2 unavailable" unless ensure_http2_connection
+            raise "HTTP/2 unavailable" unless ensure_http2_connection(cancellation_token)
             encrypted_request = encrypted.nil? ? encrypted_transport? : encrypted == true
             json, decrypt_context = json_request_body(params, encrypted_request)
             body = "".b
@@ -147,6 +147,7 @@ module EltenAPI
             http_mutex.synchronize do
               stream = nil
               connection_mutex.synchronize do
+                raise_if_cancelled!(cancellation_token, data)
                 request_generation = @connection_generation
                 http = @http
                 ssl = @ssl
@@ -496,17 +497,19 @@ module EltenAPI
         @pending_mutex ||= Mutex.new
       end
 
-      def ensure_http2_connection
-        connect_http2(force: false, reconnect_if_stale: true)
+      def ensure_http2_connection(cancellation_token=nil)
+        connect_http2(force: false, reconnect_if_stale: true, cancellation_token: cancellation_token)
       end
 
-      def connect_http2(force:, reconnect_if_stale:)
+      def connect_http2(force:, reconnect_if_stale:, cancellation_token: nil)
         detached = nil
         socket = nil
         ssl = nil
         generation = nil
 
         connection_mutex.synchronize do
+          # A previous connection attempt may have outlived this waiting request.
+          return false if cancelled?(nil, cancellation_token)
           if connected?
             return true if !force && (!reconnect_if_stale || !stale?)
           end

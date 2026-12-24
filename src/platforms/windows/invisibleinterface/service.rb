@@ -134,6 +134,7 @@ module EltenAPI
         82 => :reply
       }.freeze
       MESSAGE_REQUEST_TIMEOUT = 5
+      MessageRead = Struct.new(:move, :cancellation, :confirmation, :repeated, :replacement)
 
       def stop
         @lifecycle_mutex.synchronize { stop_worker }
@@ -200,7 +201,7 @@ module EltenAPI
         @jobs = jobs = HotkeyJobQueue.new
         @ui_events = Queue.new
         @configuration_signature = nil
-        @message_request_pending = false
+        discard_message_read
         @worker = Thread.new { worker_loop(jobs) }
         @worker.report_on_exception = false
         true
@@ -210,6 +211,8 @@ module EltenAPI
         return if @jobs == nil
         @jobs.close
         @jobs = nil
+        discard_message_read
+        @pending_message_submit = nil
         Hotkeys.stop
       end
 
@@ -220,8 +223,7 @@ module EltenAPI
         @category = nil
         @message_id = 0
         @message_id_pending = false
-        @message_request_pending = false
-        @message_request_token = 0
+        @message_request = nil
         @message_submit_token = 0
         @message_lasttext = nil
         @message_lastsubject = nil
@@ -305,9 +307,9 @@ module EltenAPI
       end
 
       def reset_session
-        @message_request_token = @message_request_token.to_i + 1
+        discard_message_read
+        @pending_message_submit = nil
         @message_submit_token = @message_submit_token.to_i + 1
-        @message_request_pending = false
         @message_id = 0
         @message_id_pending = false
         @message_lasttext = nil
@@ -323,6 +325,7 @@ module EltenAPI
 
       def navigate(action)
         return if action == nil
+        discard_message_read if [:left, :right, :reply, :message, :feed, :stop].include?(action)
         set_category(0, true) if !category_available?
         case @category
         when "messages"
@@ -410,16 +413,39 @@ module EltenAPI
         end
       end
 
+      def discard_message_read
+        request = @message_request
+        @message_request = nil
+        cancel_message_read(request) if request && !request.replacement
+      end
+
+      def cancel_message_read(request)
+        # HTTP stream cancellation can wait for a write. Keep it off the hotkey worker.
+        Thread.new { request.cancellation.cancel }
+      end
+
       def read_message(direction, not_subject=false)
         jobs = @jobs
         return if jobs == nil || !logged_in?
-        if @message_request_pending == true
-          play_border
+        move = [direction, not_subject]
+        request = @message_request
+        if request
+          # Never skip multiple messages on key repeat. If the read fails, one
+          # repeat can retry it. A change of direction supersedes the old read.
+          if request.replacement
+            request.replacement = move
+          elsif request.move == move
+            request.repeated = true
+          else
+            request.replacement = move
+            cancel_message_read(request)
+          end
           return
         end
-        @message_request_pending = true
-        token = @message_request_token.to_i + 1
-        @message_request_token = token
+        confirmation = Queue.new if direction == :next && !not_subject && @pending_message_submit
+        request = MessageRead.new(move, Tasks::CancellationToken.new, confirmation)
+        request.cancellation.on_cancel { confirmation << false } if confirmation
+        @message_request = request
         current_id = @message_id.to_i
         last_subject = @message_lastsubject
         last_recipient = @message_lastrecipient
@@ -428,20 +454,24 @@ module EltenAPI
           message = nil
           error = nil
           begin
-            message = fetch_quick_message(direction, not_subject, current_id, last_subject, last_recipient)
+            message = fetch_quick_message(request, current_id, last_subject, last_recipient)
           rescue Exception => e
             error = e
           ensure
-            jobs << [:message_result, token, message, error]
+            jobs << [:message_result, request, message, error]
+            request.cancellation.cancel if error
           end
         end
       rescue Exception => e
         Log.error("InvisibleInterface message read: #{e.class}: #{e.message}")
-        @message_request_pending = false
+        @message_request = nil
         play_border
       end
 
-      def fetch_quick_message(direction, not_subject, current_id, last_subject, last_recipient)
+      def fetch_quick_message(request, current_id, last_subject, last_recipient)
+        direction, not_subject = request.move
+        cancellation = request.cancellation
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + MESSAGE_REQUEST_TIMEOUT
         client = EltenLink::Client.new
         id = current_id.to_i
         action = direction == :prev ? "prev" : "next"
@@ -453,8 +483,9 @@ module EltenAPI
           action = "prev"
         elsif id == 0
           begin
-            id = EltenLink::Messages.quick_last_id(client, timeout: MESSAGE_REQUEST_TIMEOUT)
-          rescue Exception => e
+            id = EltenLink::Messages.quick_last_id(client, timeout: MESSAGE_REQUEST_TIMEOUT, cancellation_token: cancellation)
+          rescue EltenLink::Error => e
+            raise if ["timeout", "network_error", "cancelled"].include?(e.code)
             Log.error("InvisibleInterface message last id: #{e.class}: #{e.message}")
             id = 0
           end
@@ -463,24 +494,39 @@ module EltenAPI
             action = "prev"
           end
         end
-        Log.debug("InvisibleInterface message quick-read request: direction=#{direction} action=#{action} id=#{id} skip=#{not_subject == true}")
-        message = EltenLink::Messages.quick_message(
-          client,
-          current_id: id,
-          direction: action == "next" ? :next : :previous,
-          skip_subject: not_subject ? last_subject : nil,
-          skip_user: not_subject ? last_recipient : nil,
-          timeout: MESSAGE_REQUEST_TIMEOUT
-        )
-        Log.debug("InvisibleInterface message quick-read result: #{message == nil ? "not_found" : "id=#{message.id.to_i}"}")
-        message
+        # A concurrent send may not yet be visible to quick-read. Only an empty
+        # Next can wait for confirmation and recheck, within the original deadline.
+        confirmation = request.confirmation
+        loop do
+          remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          raise EltenLink::Error.timeout if remaining <= 0
+          Log.debug("InvisibleInterface message quick-read request: direction=#{direction} action=#{action} id=#{id} skip=#{not_subject == true}")
+          message = EltenLink::Messages.quick_message(
+            client,
+            current_id: id,
+            direction: action == "next" ? :next : :previous,
+            skip_subject: not_subject ? last_subject : nil,
+            skip_user: not_subject ? last_recipient : nil,
+            timeout: remaining,
+            cancellation_token: cancellation
+          )
+          Log.debug("InvisibleInterface message quick-read result: #{message == nil ? "not_found" : "id=#{message.id.to_i}"}")
+          return message if message || !confirmation
+          remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          return nil unless remaining > 0 && confirmation.pop(timeout: remaining)
+          confirmation = nil
+        end
       end
 
-      def handle_message_result(token, message, error)
-        return if token.to_i != @message_request_token.to_i
-        @message_request_pending = false
+      def handle_message_result(request, message, error)
+        return unless @message_request.equal?(request)
+        @message_request = nil
+        return read_message(*request.replacement) if request.replacement
         if error != nil
           Log.error("InvisibleInterface message read: #{error.class}: #{error.message}")
+          if request.repeated && error.is_a?(EltenLink::Error) && ["timeout", "network_error"].include?(error.code)
+            return read_message(*request.move)
+          end
           play_border
           return
         end
@@ -858,6 +904,7 @@ module EltenAPI
         return if jobs == nil
         token = @message_submit_token.to_i
         play_sound("messages_update")
+        @pending_message_submit = values
         Thread.new do
           Thread.current.report_on_exception = false
           error = nil
@@ -878,6 +925,14 @@ module EltenAPI
 
       def finish_message_submit(token, values, error)
         return if token.to_i != @message_submit_token.to_i
+        if @pending_message_submit.equal?(values)
+          @pending_message_submit = nil
+          if error && @message_request&.confirmation
+            discard_message_read
+          else
+            @message_request&.confirmation&.push(true)
+          end
+        end
         if error != nil
           Log.error("InvisibleInterface message submit: #{error.class}: #{error.message}")
           open_message_dialog(values[:recipient], values[:subject], values[:text], p_("Messages", "Failed to send message"))

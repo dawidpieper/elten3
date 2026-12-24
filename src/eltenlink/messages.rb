@@ -350,16 +350,16 @@ module EltenLink
         end
       end
 
-      def quick_last_id(client, timeout: Client::DEFAULT_TIMEOUT)
-        client.api_data("GET", "/api/v1/messages/quick-read/last-id", nil, timeout: timeout)["id"].to_i
+      def quick_last_id(client, timeout: Client::DEFAULT_TIMEOUT, cancellation_token: nil)
+        client.api_data("GET", "/api/v1/messages/quick-read/last-id", nil, timeout: timeout, cancellation_token: cancellation_token)["id"].to_i
       end
 
-      def quick_message(client, current_id:, direction:, skip_subject: nil, skip_user: nil, timeout: Client::DEFAULT_TIMEOUT)
+      def quick_message(client, current_id:, direction:, skip_subject: nil, skip_user: nil, timeout: Client::DEFAULT_TIMEOUT, cancellation_token: nil)
         segment = direction.to_sym == :next ? "next" : "previous"
         params = {}
         params["skip_subject"] = skip_subject.to_s if skip_subject != nil && skip_subject.to_s != ""
         params["skip_user"] = skip_user.to_s if skip_user != nil && skip_user.to_s != ""
-        data = client.api_data("GET", "/api/v1/messages/quick-read/#{current_id.to_i}/#{segment}", params, timeout: timeout)
+        data = client.api_data("GET", "/api/v1/messages/quick-read/#{current_id.to_i}/#{segment}", params, timeout: timeout, cancellation_token: cancellation_token)
         return nil unless truthy?(data["found"]) && data["id"].to_i.positive?
 
         QuickMessage.new(
