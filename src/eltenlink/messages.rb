@@ -225,10 +225,10 @@ module EltenLink
         parse_messages(client, data, user: "")
       end
 
-      def filtered_search(client, filters, before: nil, limit: 50)
+      def filtered_search(client, filters, before: nil, limit: 50, &on_wait)
         params = filters.merge("limit" => limit)
         params["before"] = before if before
-        data = client.api_data("POST", "/api/v1/search/messages", params)
+        data = client.api_data("POST", "/api/v1/search/messages", params, &on_wait)
         parse_messages(client, data, user: "")
       end
 

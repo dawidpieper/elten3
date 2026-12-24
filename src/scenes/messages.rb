@@ -867,6 +867,19 @@ def deleteconversation(c)
     p_("Messages", "Messages in conversation %{subject} with %{user}") % {subject: utf8(subject), user: user}
   end
 
+  private def load_search_results(limit, older)
+    before = @messages.last.id if older
+    EltenLink::Messages.filtered_search(elten_link, @search_filters, before: before, limit: limit) do
+      speak(_("Please wait..."))
+    end
+  rescue EltenLink::Error => error
+    return if error.code == "cancelled"
+    raise unless error.code == "invalid_json"
+
+    alert(p_("Messages", "Could not search messages. The server returned an invalid response. Please try again later."))
+    nil
+  end
+
   def load_messages(user,subject,sp=nil,limit=@messages_limit||50,complete=false, announce_header: true, older: false)
     return true if complete && @search_filters
     if @cat == 2 && @form_messages && user == @messages_user && subject == @messages_subject && sp == @messages_sp
@@ -879,7 +892,7 @@ def deleteconversation(c)
                when "flagged"
                  EltenLink::Messages.flagged_messages(elten_link)
                when "search"
-                 EltenLink::Messages.filtered_search(elten_link, @search_filters, before: older ? @messages.last.id : nil, limit: limit)
+                 load_search_results(limit, older) or return false
                else
                  EltenLink::Messages.messages(elten_link, user: user, subject: subject, limit: limit)
                end
