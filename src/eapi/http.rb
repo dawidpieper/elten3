@@ -176,7 +176,7 @@ module EltenAPI
                 head[key.to_s.downcase] = value.to_s
               end
               stream.on(:headers) do |h|
-                response_headers = h.to_h
+                response_headers.merge!(h.to_h)
                 data["headers"] = h if data.is_a?(Hash)
               end
               stream.on(:data) { |chunk| body << chunk.to_s.b }
@@ -186,17 +186,19 @@ module EltenAPI
                 begin
                   @last_response = Time.now.to_i
                   touch_connection_activity(request_generation)
+                  record_json_response(data, response_headers[":status"] || response_headers[:status])
                   decoded = decode_body(body, response_headers)
                   decoded = decrypt_json_response(decoded, decrypt_context) if decrypt_context != nil
                   safe_call(block, decoded, data)
                 rescue Exception => e
                   if transport_session_retry && decrypt_context.is_a?(Hash) && decrypt_context[:mode] == :session
-                    log_warning("Encrypted session request failed, retrying with RSA: #{format_exception(e)}")
+                    log_warning("Encrypted session request failed, retrying with RSA: #{e.class}")
+                    reset_json_response(data)
                     clear_transport_session(decrypt_context[:session_id])
                     ejrequest(method, path, params, data, encrypted: true, headers: headers, transport_session_retry: false, cancellation_token: cancellation_token, protocol: :http2, &block)
                     next
                   end
-                  log_error("JSON body error: #{format_exception(e)}")
+                  log_error("JSON body error: #{e.class}")
                   safe_call(block, :error, data)
                 end
               end
@@ -261,7 +263,8 @@ module EltenAPI
               safe_call(block, body, data)
             rescue Exception => e
               if transport_session_retry && decrypt_context.is_a?(Hash) && decrypt_context[:mode] == :session
-                log_warning("Encrypted session request failed, retrying with RSA: #{format_exception(e)}")
+                log_warning("Encrypted session request failed, retrying with RSA: #{e.class}")
+                reset_json_response(data)
                 clear_transport_session(decrypt_context[:session_id])
                 ejrequest_http1(
                   method, path, params, data,
@@ -273,7 +276,8 @@ module EltenAPI
                 )
                 next
               end
-              raise
+              log_error("HTTP/1.1 JSON body error: #{e.class}")
+              safe_call(block, :error, data)
             end
           rescue Exception => e
             log_error("HTTP/1.1 JSON request error: #{format_exception(e)}") unless cancelled?(data, cancellation_token)
@@ -916,6 +920,19 @@ module EltenAPI
         raise Timeout::Error, "network read timeout" if ready == nil
       end
 
+      # Record only completed responses. A retry can still fail before receiving one.
+      def record_json_response(data, status)
+        return unless data.is_a?(Hash) && data[:json_response].is_a?(Hash)
+
+        info = data[:json_response]
+        info[:received] = true
+        info[:status] = status.to_i if status.to_s.match?(/\A[1-5]\d{2}\z/)
+      end
+
+      def reset_json_response(data)
+        data[:json_response].clear if data.is_a?(Hash) && data[:json_response].is_a?(Hash)
+      end
+
       def decode_body(body, headers)
         data = body.to_s.b
         encoding = header_value(headers, "content-encoding").to_s.downcase
@@ -1312,6 +1329,7 @@ module EltenAPI
             cancellation_token: cancellation_token, accept_json_errors: accept_json_errors)
         end
         status = response[:status].to_i
+        record_json_response(data, status) if accept_json_errors
         if status < 200 || status >= 300
           content_type = header_value(response[:headers], "Content-Type").to_s.downcase
           unless (accept_json_errors || header_value(request_headers, "X-Elten-Operation-ID")) && content_type.start_with?("application/json")
