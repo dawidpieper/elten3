@@ -1309,9 +1309,8 @@ module NotificationGroups
     $main_notifications_changed = true
     Session.notifications_update if defined?(Session)
     true
-  rescue EltenLink::Error => e
-    Log.warning("Notification revoke failed: #{e.message}")
-    alert(_("Error"))
+  rescue EltenLink::Error => error
+    report_notification_read_error(error, :group)
     false
   end
 
@@ -1330,9 +1329,29 @@ module NotificationGroups
     $main_notifications_changed = true
     Session.notifications_update if defined?(Session)
     true
-  rescue EltenLink::Error => e
-    Log.warning("Notification revoke all failed: #{e.message}")
-    alert(_("Error"))
+  rescue EltenLink::Error => error
+    report_notification_read_error(error, :all)
     false
+  end
+
+  private
+
+  def report_notification_read_error(error, scope)
+    return if error.code == "cancelled"
+
+    Log.warning("Marking notifications as read failed: scope=#{scope}, code=#{error.code}, status=#{error.status || 'unknown'}")
+    message = case error.code
+              when "network_error"
+                p_("Notifications", "Could not mark notifications as read. Check your internet connection and try again.")
+              when "timeout"
+                p_("Notifications", "The server took too long to confirm whether notifications were marked as read. Refresh the list to check.")
+              when "invalid_json"
+                p_("Notifications", "The server returned an invalid response. Refresh the list to check which notifications were marked as read.")
+              when "auth.unauthorized"
+                p_("Notifications", "Please sign in again to mark notifications as read.")
+              else
+                p_("Notifications", "Could not mark notifications as read. Please try again later.")
+              end
+    alert(message)
   end
 end
