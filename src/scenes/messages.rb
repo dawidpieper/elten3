@@ -289,8 +289,8 @@ def import(arr)
    @users_limit=limit
     begin
       result=EltenLink::Messages.users(elten_link, limit: @users_limit)
-    rescue EltenLink::Error
-      alert(_("Error"))
+    rescue EltenLink::Error => error
+      report_message_load_error(error, :participants)
       return $scene=Scene_Main.new
       end
 @users=result.users
@@ -676,8 +676,8 @@ end
       else
         EltenLink::Messages.special_conversations(elten_link, sp)
       end
-    rescue EltenLink::Error
-      alert(_("Error"))
+    rescue EltenLink::Error => error
+      report_message_load_error(error, :conversations)
       return $scene=notifications_return_scene
     end
 if result.conversations.empty? and sp=='new'
@@ -883,8 +883,8 @@ def deleteconversation(c)
                else
                  EltenLink::Messages.messages(elten_link, user: user, subject: subject, limit: limit)
                end
-    rescue EltenLink::Error
-      alert(_("Error"))
+    rescue EltenLink::Error => error
+      report_message_load_error(error, :messages)
       $scene = Scene_Main.new unless sp == "search"
       return false
     end
@@ -1293,7 +1293,27 @@ end
                         @form_messages.focus
       end
     end
-    private
+  private
+
+  def report_message_load_error(error, scope)
+    return if error.code == "cancelled"
+
+    Log.warning("Message load failed: scope=#{scope}, code=#{error.code}, status=#{error.status || 'unknown'}")
+    message = case error.code
+              when "network_error"
+                p_("Messages", "Could not load messages. Check your internet connection and try again.")
+              when "timeout"
+                p_("Messages", "The server took too long to respond. Try loading messages again.")
+              when "invalid_json"
+                p_("Messages", "Could not load messages. The server returned an invalid response.")
+              when "auth.unauthorized"
+                p_("Messages", "Please sign in again to load messages.")
+              else
+                p_("Messages", "Could not load messages. Please try again later.")
+              end
+    alert(message)
+  end
+
 def message_attachment_names(message)
   EltenLink::Attachments.names(elten_link, message.attachments, names: message.attachments_names)
 rescue EltenLink::Error
