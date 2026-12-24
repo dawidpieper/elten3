@@ -54,10 +54,9 @@ class Scene_Blog
     if key_pressed?(:key_enter) or key_pressed?(:key_right)
       @index = @sel.index
       case @index
-      when 0
-        $scene = Scene_Blog_List.new(Session.name, self).enter_from_blog_tree
-      when 1..5
-        $scene = Scene_Blog_List.new(@index - 1, self).enter_from_blog_tree
+      when 0..5
+        type = @index.zero? ? Session.name : @index - 1
+        $scene = Scene_Blog_List.new(type, self, list_name: @sel.options[@index]).enter_from_blog_tree
       when 6
         address = input_text(p_("Blog", "Type blog address"), flags: 0, text: "", escapable: true)
         if address
@@ -1063,11 +1062,12 @@ end
 class Scene_Blog_List
   include BlogTreeNavigation
 
-  def initialize(type=0, scene=nil, blog=nil)
-    @type=type
-    @scene=scene
-    @blog=blog
-    end
+  def initialize(type=0, scene=nil, blog=nil, list_name: nil)
+    @type = type
+    @scene = scene
+    @blog = blog
+    @list_name = list_name
+  end
   def main
 index = @sel&.index || 0
 @sel = TableBox.new([nil,nil,p_("Blog", "Author"), p_("Blog", "Posts"), p_("Blog", "Comments"), p_("Blog", "Last post")],[],index: 0,header: p_("Blog", "Blogs list"))
@@ -1082,10 +1082,14 @@ loop do
   break if $scene != self
   end
 end
+private def leave_blog_list
+  parent = @scene || Scene_Blog.new(@type.is_a?(Integer) ? @type + 1 : 0)
+  return_to_blog_parent(parent)
+end
+
 def update
   if key_pressed?(:key_escape) or (!key_held?(0x10)&&key_pressed?(:key_left))
-    parent = @scene || Scene_Blog.new(@type.is_a?(Integer) ? @type + 1 : 0)
-    return return_to_blog_parent(parent)
+    return leave_blog_list
   end
   if (key_pressed?(:key_enter) || key_pressed?(:key_right)) && !key_held?(0x10) && !@blogs.empty?
     open_blog
@@ -1201,20 +1205,14 @@ sel.push([b.name, b.description, b.id[2..-2], nil, nil, nil])
   @blogs.push(b)
     sel.push([b.name, b.description, @blog[2..-2], nil, nil, nil])
     else
-          owner = nil
-          orderby = nil
-    if @type.is_a?(String)
-      owner=@type
-    else
-      orderby=@type
+    owner = @type if @type.is_a?(String)
+    orderby = @type unless owner
+    begin
+      blogtemp = EltenLink::Blog.list(elten_link, owner: owner, orderby: orderby)
+    rescue EltenLink::Error => error
+      report_blog_list_error(error, orderby) unless error.code == "cancelled"
+      return leave_blog_list
     end
-          begin
-          blogtemp = EltenLink::Blog.list(elten_link, owner: owner, orderby: orderby)
-          rescue EltenLink::Error
-     alert(_("Error"))
-     $scene = Scene_Blog.new
-     return
-   end
    knownlanguages = Session.languages.split(",").map{|lg|lg.upcase}
 items=blogtemp.size
 if @scene && !@scene.is_a?(Scene_Blog) && items==0
@@ -1254,6 +1252,23 @@ if selected
 end
 @sel.index = index.clamp(0, [@blogs.size - 1, 0].max)
 end
+private def report_blog_list_error(error, orderby)
+  Log.warning("Blog list load failed: orderby=#{orderby || 'owner'}, code=#{error.code}, status=#{error.status || 'unknown'}")
+  message = case error.code
+            when "network_error"
+              p_("Blog", "Could not load %{list}. Check your internet connection and try again.")
+            when "timeout"
+              p_("Blog", "The server took too long to respond. Try loading %{list} again.")
+            when "invalid_json"
+              p_("Blog", "Could not load %{list}. The server returned an invalid response.")
+            when "auth.unauthorized"
+              p_("Blog", "Please sign in again to load %{list}.")
+            else
+              p_("Blog", "Could not load %{list}. Please try again later.")
+            end
+  alert(message % { list: @list_name || p_("Blog", "Blogs list") })
+end
+
 def addlib(blog)
     langs=[]
   langsmapping=[]
@@ -1438,13 +1453,13 @@ if Session.languages.size>0
       menu.option(s) {
       LocalConfig['BlogShowUnknownLanguages'] = !LocalConfig['BlogShowUnknownLanguages', true, type: :bool]
 refresh
-@sel.focus
+@sel.focus if $scene == self
       }
     end
     end
 menu.option(_("Refresh"), nil, "r") {
 refresh
-@sel.focus
+@sel.focus if $scene == self
 }
 end
 end
