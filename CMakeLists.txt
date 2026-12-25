@@ -697,6 +697,25 @@ else()
     "${ELTEN_EMBEDDED_CPP}"
   )
 
+  add_library(EltenMediaControls SHARED "ext/windows/EltenMediaControls/EltenMediaControls.cpp")
+  target_compile_definitions(EltenMediaControls PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_link_libraries(EltenMediaControls PRIVATE runtimeobject ole32 user32 uuid)
+  if(MINGW)
+    target_link_options(EltenMediaControls PRIVATE -static)
+  endif()
+  set_target_properties(EltenMediaControls PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "EltenMediaControls-${ELTEN_LAUNCHER_ARCH}"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin/ext/windows"
+  )
+  add_custom_command(TARGET EltenMediaControls POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${ELTEN_PACKAGE_ROOT}/bin/ext/windows"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "$<TARGET_FILE:EltenMediaControls>" "${ELTEN_PACKAGE_ROOT}/bin/ext/windows/"
+    VERBATIM
+  )
+  add_dependencies(EltenLauncher EltenMediaControls)
+
   set(ELTEN_SAPI_BRIDGE_TARGET "")
   if(ELTEN_LAUNCHER_ARCH STREQUAL "x86")
     set(ELTEN_SAPI_BRIDGE_TARGET EltenSapiBridge32)
@@ -819,7 +838,7 @@ foreach(config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
       RUNTIME_OUTPUT_DIRECTORY_${config} "${ELTEN_PACKAGE_ROOT}"
     )
   endif()
-  foreach(bridge_target EltenSapiBridge32 EltenSapiBridge64)
+  foreach(bridge_target EltenSapiBridge32 EltenSapiBridge64 EltenMediaControls)
     if(TARGET ${bridge_target})
       set_target_properties(${bridge_target} PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY_${config} "${CMAKE_SOURCE_DIR}/bin/ext/windows"
