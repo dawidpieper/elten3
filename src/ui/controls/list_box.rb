@@ -70,29 +70,40 @@ class Flags
     @@audio_control_frame += 1 if update_controls
     @@audio_entries.delete_if do |id, entry|
       player=entry[:player]
-      if player==nil
-        true
-      elsif entry[:last_control_frame] < @@audio_control_frame - 1
+      if entry[:last_control_frame] < @@audio_control_frame - 1
+        EltenAPI::MediaControls.release(entry) if defined?(EltenAPI::MediaControls)
         begin
-          player.close
+          player.close if player
         rescue Exception
         end
         entry[:player]=nil
         true
+      elsif player==nil
+        !replay_pending?(entry)
       else
         announce_item_audio_completion(entry, player)
-        if player.completed
-          begin
-            player.close
-          rescue Exception
-          end
-          entry[:player]=nil
-          true
-        else
-          false
-        end
+        # A media Stop can reset the position to zero. Retire that Player
+        # before the next queued Play can reach an unselected item.
+        stopped = defined?(EltenAPI::MediaControls) && EltenAPI::MediaControls.stopped?(player)
+        (player.completed || stopped) ? !finish_item_audio(entry) : false
       end
     end
+  end
+
+  def self.replay_pending?(entry)
+    defined?(EltenAPI::MediaControls) && EltenAPI::MediaControls.replay_pending?(entry)
+  end
+
+  def self.finish_item_audio(entry)
+    player = entry[:player]
+    keep = defined?(EltenAPI::MediaControls) &&
+      EltenAPI::MediaControls.offer_replay(player, entry, entry[:replay])
+    begin
+      player.close
+    rescue StandardError
+    end
+    entry[:player] = nil
+    keep
   end
 
   def self.announce_item_audio_completion(entry, player)
@@ -576,6 +587,7 @@ def close_item_audio(id)
   return if @item_audio_entries==nil || @item_audio_entries[id]==nil
   entry=@item_audio_entries.delete(id)
   @@audio_entries.delete(entry.object_id)
+  EltenAPI::MediaControls.release(entry) if defined?(EltenAPI::MediaControls)
   begin
     entry[:player].close if entry[:player]!=nil
   rescue Exception
@@ -598,6 +610,12 @@ def item_audio_entry(id=self.index)
       :completion_announced=>false,
       :pan=>lpos
     }
+    if defined?(EltenAPI::MediaControls)
+      entry[:replay] = proc do
+        current = self.index
+        play_item_audio(current) if @item_audio_entries[current].equal?(entry)
+      end
+    end
     @item_audio_entries[id]=entry
   else
     entry[:completion_label]=@item_audio_completion_labels[id]
@@ -626,8 +644,8 @@ end
 def mark_item_audio_active(id=self.index, playing_only: false)
   entry = @item_audio_entries[id]
   player = entry && entry[:player]
-  return false unless player
-  return false if playing_only && player.paused?
+  return false unless player || (entry && self.class.replay_pending?(entry))
+  return false if playing_only && (!player || player.paused?)
   entry[:last_control_frame] = @@audio_control_frame + 1
   entry[:pan] = lpos
   @@audio_entries[entry.object_id] = entry
@@ -820,7 +838,7 @@ def toggle_item_audio_stop(id=self.index)
   return false if id==nil || id<0 || hidden?(id) || !item_audio?(id)
   entry=@item_audio_entries[id] if @item_audio_entries!=nil
   if entry!=nil && entry[:player]!=nil && !entry[:player].completed
-    close_item_audio(id)
+    close_item_audio(id) unless self.class.finish_item_audio(entry)
   else
     close_item_audio(id) if entry!=nil && entry[:player]!=nil
     play_item_audio(id)

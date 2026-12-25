@@ -325,7 +325,6 @@ def stop
   return if sound==nil || sound.closed?
   Programs.emit_event(:player_stop)
   sound.stop
-  EltenAPI::MediaControls.release(self) if defined?(EltenAPI::MediaControls)
   @pause=true
 end
 
