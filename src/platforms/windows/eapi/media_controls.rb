@@ -6,21 +6,28 @@ module EltenAPI
   module MediaControls
     PLAY, PAUSE, STOP = 0, 1, 2 # Windows.Media.SystemMediaTransportControlsButton
     @commands = Queue.new
+    @background = []
     @generation = 0
 
     class << self
       def started(player)
-        return if @disabled
-        unless @owner.equal?(player)
-          @generation = @generation % 0x7fffffff + 1
-          @owner = player
-          @commands.clear
+        return if @disabled || !player.sound&.opened?
+        unless current?(player)
+          @background.delete_if { |other| other.equal?(player) || !other.sound&.playing? }
+          @background << @owner if @owner && @owner.sound&.playing?
+          select_player(player)
         end
         @check_at = 0
       end
 
+      def current?(player)
+        @owner.equal?(player)
+      end
+
       def release(player)
-        return unless @owner.equal?(player)
+        @background.delete(player)
+        return unless current?(player)
+        return if restore_playing
         @owner = nil
         @commands.clear
         publish(0)
@@ -41,13 +48,15 @@ module EltenAPI
         @dispatching = true
         begin
           sound = player.sound
-          return release(player) if !sound || sound.closed? || sound.finished?
+          return release(player) if !sound&.opened? || sound.finished?
           generation, command = @commands.pop(timeout: 0) unless @commands.empty?
           if generation == @generation && @owner.equal?(player)
             case command
             when PLAY then player.play if player.paused?
             when PAUSE then player.pause unless player.paused?
-            when STOP then player.stop
+            when STOP
+              player.stop
+              return release(player)
             end
           end
           publish(player.paused? ? 2 : 1) if @owner.equal?(player)
@@ -61,12 +70,30 @@ module EltenAPI
 
       # Called on the window thread while its HWND is still valid.
       def shutdown
+        @background.clear
         @owner = @requested = nil
         @commands.clear
         sync(0, 0) if @sync
       end
 
       private
+
+      def select_player(player)
+        @generation = @generation % 0x7fffffff + 1
+        @owner = player
+        @commands.clear
+      end
+
+      # Give the buttons back without restarting or resuming any recording.
+      def restore_playing
+        while (player = @background.pop)
+          next unless player.sound&.playing?
+          select_player(player)
+          publish(1)
+          return true
+        end
+        false
+      end
 
       def publish(state)
         request = [@generation, state]
@@ -95,6 +122,7 @@ module EltenAPI
 
       def disable(error)
         @disabled = true
+        @background.clear
         @owner = @requested = nil
         @commands.clear
         Log.debug("Windows media controls unavailable: #{error.message}")
