@@ -316,7 +316,7 @@ def play
   return if sound==nil || sound.closed?
   @pause=false
   Programs.emit_event(:player_play)
-  sound.play
+  sound.play.tap { EltenAPI::MediaControls.started(self) if defined?(EltenAPI::MediaControls) }
 end
 
 def stop
@@ -362,6 +362,7 @@ def fade
 def close
   return if @closed
   @closed=true
+  EltenAPI::MediaControls.release(self) if defined?(EltenAPI::MediaControls)
   @pause=true
   Programs.emit_event(:player_close)
   if @sound!=nil && !@sound.closed?

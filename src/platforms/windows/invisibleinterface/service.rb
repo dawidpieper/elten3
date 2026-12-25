@@ -208,6 +208,7 @@ module EltenAPI
 
       def stop_worker
         return if @jobs == nil
+        MediaControls.release(@quick_audio) if @quick_audio && defined?(MediaControls)
         @jobs.close
         @jobs = nil
         Hotkeys.stop
@@ -251,6 +252,10 @@ module EltenAPI
         when :hotkey
           action = KEY_ACTIONS[job[1].to_i]
           navigate(action) if action != nil
+        when :media_command
+          control_quick_audio(job[1], job[2], job[3])
+        when :close_quick_audio
+          close_quick_audio if @quick_audio.equal?(job[1])
         when :session_changed
           reset_session
         when :message_result
@@ -293,6 +298,10 @@ module EltenAPI
           break if Configuration.iienabled != true || !events.equal?(@ui_events)
           event = events.pop(true)
           case event[0]
+          when :quick_audio_started
+            register_quick_audio(event[1], event[2])
+          when :quick_audio_closed
+            MediaControls.release(event[1])
           when :hotkey_errors
             Log.error("#{event[1]} errors while registering Invisible Interface hotkeys")
             alert(p_("EAPI_UI", "Errors occurred while trying to register keyboard shortcuts for the Invisible Interface. Make sure that the specified shortcuts are not used by other applications. You can change the Invisible Interface modifier keys in the Settings window.")) rescue nil
@@ -315,6 +324,9 @@ module EltenAPI
         @message_lastrecipient = nil
         @feed_id = nil
         @feed_lasttext = nil
+        @audio_session = Object.new
+        sound = @quick_audio
+        @jobs&.<<([:close_quick_audio, sound]) if sound
       end
 
       def default_categories
@@ -897,13 +909,38 @@ module EltenAPI
       end
 
       def quick_audio_play(url)
+        session = @audio_session
         quick_audio_stop
         url = EltenLink::Client.absolute_api_url(url)
         @quick_audio = Sound.new(url)
+        return close_quick_audio unless session.equal?(@audio_session) && @quick_audio.opened?
         @quick_audio.volume = 0.5
         @quick_audio.play
+        @ui_events << [:quick_audio_started, @quick_audio, MediaControls.last_start] if defined?(MediaControls)
       rescue Exception => e
         Log.error("InvisibleInterface audio: #{e.class}: #{e.message}")
+      end
+
+      def register_quick_audio(sound, last_start)
+        # Another recording can start before the UI drains this notification.
+        return unless @quick_audio.equal?(sound) && last_start == MediaControls.last_start
+        jobs = @jobs
+        MediaControls.started(sound) { |command, id| jobs << [:media_command, sound, command, id] }
+      end
+
+      def control_quick_audio(sound, command, generation)
+        return unless MediaControls.current?(sound, generation)
+        return unless @quick_audio.equal?(sound) && sound.opened?
+        status = sound.status
+        case command
+        when MediaControls::PLAY
+          sound.position = 0 if status.stopped?
+          sound.play if status.stopped? || status.paused?
+        when MediaControls::PAUSE
+          sound.pause unless status.stopped? || status.paused?
+        when MediaControls::STOP
+          sound.stop unless status.stopped?
+        end
       end
 
       def quick_audio_stop
@@ -914,6 +951,7 @@ module EltenAPI
       def close_quick_audio
         if @quick_audio != nil
           @quick_audio.close rescue nil
+          @ui_events << [:quick_audio_closed, @quick_audio] if defined?(MediaControls)
           @quick_audio = nil
         end
       end
