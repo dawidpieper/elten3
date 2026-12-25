@@ -28,6 +28,7 @@ src/eapi/structs.rb
 src/eapi/log.rb
 src/eapi/tls.rb
 src/platforms/windows/ri/desktopruntime.rb :windows
+src/platforms/windows/eapi/media_controls.rb :windows
 src/platforms/osx/ri/desktopruntime.rb :osx
 src/platforms/linux/eapi/sdl2.rb :linux
 src/platforms/linux/eapi/x11keyboard.rb :linux
