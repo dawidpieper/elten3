@@ -13,8 +13,8 @@ module EltenAPI
       def started(player)
         return if @disabled || !player.sound&.opened?
         unless current?(player)
-          @background.delete_if { |other| other.equal?(player) || !other.sound&.playing? }
-          @background << @owner if @owner && @owner.sound&.playing?
+          @background.delete_if { |other| other.equal?(player) || !active_playback?(other) }
+          @background << @owner if @owner && active_playback?(@owner)
           select_player(player)
         end
         @check_at = 0
@@ -78,6 +78,12 @@ module EltenAPI
 
       private
 
+      # A buffering recording can resume without another call to play.
+      def active_playback?(player)
+        status = player.sound&.status
+        status && (status.playing? || status.stalled?)
+      end
+
       def select_player(player)
         @generation = @generation % 0x7fffffff + 1
         @owner = player
@@ -87,7 +93,7 @@ module EltenAPI
       # Give the buttons back without restarting or resuming any recording.
       def restore_playing
         while (player = @background.pop)
-          next unless player.sound&.playing?
+          next unless active_playback?(player)
           select_player(player)
           publish(1)
           return true
