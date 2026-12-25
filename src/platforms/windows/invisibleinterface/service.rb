@@ -253,7 +253,7 @@ module EltenAPI
           action = KEY_ACTIONS[job[1].to_i]
           navigate(action) if action != nil
         when :media_command
-          control_quick_audio(job[1], job[2])
+          control_quick_audio(job[1], job[2], job[3])
         when :close_quick_audio
           close_quick_audio if @quick_audio.equal?(job[1])
         when :session_changed
@@ -913,23 +913,24 @@ module EltenAPI
         quick_audio_stop
         url = EltenLink::Client.absolute_api_url(url)
         @quick_audio = Sound.new(url)
-        return close_quick_audio unless session.equal?(@audio_session)
+        return close_quick_audio unless session.equal?(@audio_session) && @quick_audio.opened?
         @quick_audio.volume = 0.5
         @quick_audio.play
-        @ui_events << [:quick_audio_started, @quick_audio, MediaControls.generation] if defined?(MediaControls)
+        @ui_events << [:quick_audio_started, @quick_audio, MediaControls.last_start] if defined?(MediaControls)
       rescue Exception => e
         Log.error("InvisibleInterface audio: #{e.class}: #{e.message}")
       end
 
-      def register_quick_audio(sound, generation)
+      def register_quick_audio(sound, last_start)
         # Another recording can start before the UI drains this notification.
-        return unless @quick_audio.equal?(sound) && generation == MediaControls.generation
+        return unless @quick_audio.equal?(sound) && last_start == MediaControls.last_start
         jobs = @jobs
-        MediaControls.started(sound) { |command| jobs << [:media_command, sound, command] }
+        MediaControls.started(sound) { |command, id| jobs << [:media_command, sound, command, id] }
       end
 
-      def control_quick_audio(sound, command)
-        return unless @quick_audio.equal?(sound) && MediaControls.current?(sound) && !sound.closed?
+      def control_quick_audio(sound, command, generation)
+        return unless MediaControls.current?(sound, generation)
+        return unless @quick_audio.equal?(sound) && sound.opened?
         status = sound.status
         case command
         when MediaControls::PLAY

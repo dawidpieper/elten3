@@ -644,8 +644,10 @@ end
 def mark_item_audio_active(id=self.index, playing_only: false)
   entry = @item_audio_entries[id]
   player = entry && entry[:player]
-  return false unless player || (entry && self.class.replay_pending?(entry))
-  return false if playing_only && (!player || player.paused?)
+  return false unless player || (!playing_only && entry && self.class.replay_pending?(entry))
+  if playing_only && player.paused?
+    return false unless defined?(EltenAPI::MediaControls) && EltenAPI::MediaControls.current?(player)
+  end
   entry[:last_control_frame] = @@audio_control_frame + 1
   entry[:pan] = lpos
   @@audio_entries[entry.object_id] = entry
