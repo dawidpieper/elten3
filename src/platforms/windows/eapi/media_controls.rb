@@ -2,18 +2,21 @@
 require "fiddle"
 
 module EltenAPI
-  # Only an explicitly started Player owns the Windows media session.
+  # The most recently started Player or Invisible Interface recording owns the session.
   module MediaControls
     PLAY, PAUSE, STOP = 0, 1, 2 # Windows.Media.SystemMediaTransportControlsButton
     @commands = Queue.new
     @generation = 0
 
     class << self
-      def started(player)
+      attr_reader :generation
+
+      def started(player, &dispatch)
         return if @disabled
         unless @owner.equal?(player)
           @generation = @generation % 0x7fffffff + 1
           @owner = player
+          @dispatch = dispatch
           @replay = nil
           @commands.clear
         end
@@ -38,9 +41,13 @@ module EltenAPI
         @owner.equal?(entry) && !@replay.nil?
       end
 
+      def current?(player)
+        @owner.equal?(player)
+      end
+
       def release(player)
-        return unless @owner.equal?(player)
-        @owner = @replay = nil
+        return unless current?(player)
+        @owner = @dispatch = @replay = nil
         @commands.clear
         publish(0)
       end
@@ -66,6 +73,15 @@ module EltenAPI
             replay = @replay
             release(player)
             return replay.call
+          end
+
+          # A worker-owned Sound exposes its status here, but all playback
+          # operations (including seeking for replay) belong to its worker.
+          if @dispatch
+            return release(player) if player.closed?
+            @dispatch.call(command) if command
+            status = player.status
+            return publish(status.stopped? ? 3 : (status.paused? ? 2 : 1))
           end
 
           sound = player.sound
@@ -94,7 +110,7 @@ module EltenAPI
 
       # Called on the window thread while its HWND is still valid.
       def shutdown
-        @owner = @replay = @requested = nil
+        @owner = @dispatch = @replay = @requested = nil
         @commands.clear
         sync(0, 0) if @sync
       end
@@ -128,7 +144,7 @@ module EltenAPI
 
       def disable(error)
         @disabled = true
-        @owner = @replay = @requested = nil
+        @owner = @dispatch = @replay = @requested = nil
         @commands.clear
         Log.debug("Windows media controls unavailable: #{error.message}")
       end
