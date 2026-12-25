@@ -1599,6 +1599,7 @@ def value
                               return @audiotext!=nil || @audiostream!=nil || @audioplayer!=nil
                               end
                       def blur
+      EltenAPI::MediaControls.release(@audioplayer) if @audioplayer && defined?(EltenAPI::MediaControls)
                                                 if @audioplayer!=nil && !@audioplayer.paused?
                         @audioplayer.stop
                         end
