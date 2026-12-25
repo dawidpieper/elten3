@@ -74,6 +74,8 @@ The x64 and x86 builds also produce `EltenSapiBridge64.exe` and `EltenSapiBridge
 
 The helpers are optional when running directly from source. Without compiling them, Elten still starts normally; the only resulting constraint is that SAPI voices requiring another process architecture are unavailable.
 
+Each Windows launcher build also produces `EltenMediaControls-<arch>.dll` for its architecture (`x86`, `x64` or `arm64`). CMake writes it to `bin\ext\windows\` and copies it to `build\release\windows\bin\ext\windows\`. A missing DLL disables headset and media key support for that architecture. Packaging warns about each missing DLL and continues.
+
 The x86 target is deprecated. `tools\build-windows.bat` is the multi-architecture release helper. Individual launchers are written to `build\release\windows\`.
 
 Additional CMake arguments may be passed to the per-architecture scripts. Release builds may also provide `--build-id`; ordinary contributor builds may leave it unset.
