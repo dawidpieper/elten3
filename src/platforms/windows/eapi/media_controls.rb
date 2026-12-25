@@ -17,8 +17,8 @@ module EltenAPI
       def started(player, &dispatch)
         return if @disabled || !sound_for(player, dispatch)&.opened?
         unless current?(player)
-          @background.delete_if { |other, callback| other.equal?(player) || !sound_for(other, callback)&.playing? }
-          @background << [@owner, @dispatch] if @owner && !@replay && sound_for(@owner, @dispatch)&.playing?
+          @background.delete_if { |other, callback| other.equal?(player) || !active_playback?(other, callback) }
+          @background << [@owner, @dispatch] if @owner && !@replay && active_playback?(@owner, @dispatch)
           select_player(player, dispatch)
           @last_start = @generation
         end
@@ -129,6 +129,12 @@ module EltenAPI
         dispatch ? player : player.sound
       end
 
+      # A buffering recording can resume without another call to play.
+      def active_playback?(player, dispatch)
+        status = sound_for(player, dispatch)&.status
+        status && (status.playing? || status.stalled?)
+      end
+
       def select_player(player, dispatch)
         @generation = @generation % 0x7fffffff + 1
         @owner = player
@@ -141,7 +147,7 @@ module EltenAPI
       def restore_playing
         while (entry = @background.pop)
           player, dispatch = entry
-          next unless sound_for(player, dispatch)&.playing?
+          next unless active_playback?(player, dispatch)
           select_player(player, dispatch)
           publish(1)
           return true
