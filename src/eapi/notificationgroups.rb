@@ -32,6 +32,7 @@ module NotificationGroups
     "followedforumpost" => "followedforum"
   }.freeze
   NOTIFICATION_HISTORY_LIMIT = 100
+  MISSED_CALL_KEY_PREFIX = "virtual:missed_call:".freeze
 
   NotificationGroup = Struct.new(:key, :cat, :label, :category, :date, :revoked, :ids, :payload, :payloads, :fallback_text, :event_count, :virtual, :action, :program_class, :app_notification, :presentation, keyword_init: true) do
     def virtual?
@@ -115,7 +116,7 @@ module NotificationGroups
   def self.add_missed_call(caller)
     return if caller.to_s.empty?
     helper = Object.new.extend(NotificationGroups)
-    key = "virtual:missed_call:#{caller.to_s.downcase}"
+    key = "#{MISSED_CALL_KEY_PREFIX}#{caller.to_s.downcase}"
     @@virtual_notification_mutex.synchronize do
       previous = @@missed_call_groups.delete(key)
       count = if previous && !@@virtual_notification_revoked[key]
@@ -165,7 +166,7 @@ module NotificationGroups
   def self.refresh_program_notifications
     store_virtual_notification_groups do
       yield if block_given?
-      @@virtual_notification_groups.reject { |group| group.cat == "program_updates" }
+      @@virtual_notification_groups
     end
   end
 
@@ -203,12 +204,13 @@ module NotificationGroups
     end
   end
 
-  def self.store_virtual_notification_groups
+  def self.store_virtual_notification_groups(groups = nil)
     now = Time.now.to_i
     changed = false
     helper = Object.new.extend(NotificationGroups)
     @@virtual_notification_mutex.synchronize do
-      groups = yield(helper)
+      groups ||= yield(helper)
+      groups = groups.reject { |group| group.cat == "program_updates" || group.key.to_s.start_with?(MISSED_CALL_KEY_PREFIX) }
       automatic = load_configuration_boolean("Updates", "AutoUpdatePrograms", false)
       apps = automatic ? @@failed_program_updates.values : @@program_updates.values
       programs_group = helper.program_updates_notification(apps, failed: automatic)
