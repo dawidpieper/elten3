@@ -5,6 +5,7 @@ require "securerandom"
 
 require "json"
 require "nokogiri"
+require "uri"
 
 module EltenLink
   BlogCategory = Struct.new(:id, :name, :parent, :posts, :url, keyword_init: true)
@@ -179,6 +180,31 @@ module EltenLink
           comments_open: truthy?(data["comments_open"]),
           is_elten_blog: truthy?(data["is_elten_blog"])
         )
+      end
+
+      def public_post_uri(blog:, post_id:, error:)
+        return unless error.code == "blogs.wordpress_error" && error.details.is_a?(Hash)
+        return unless error.details["wordpress_code"] == "rest_comment_disabled" || error.details["wordpress_status"] == 429
+
+        host = blog.to_s[/\A\[\*((?:[A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,})\]\z/, 1]
+        return unless host && post_id.to_i.positive?
+
+        URI::HTTPS.build(host: host, path: "/wp-json/wp/v2/posts/#{post_id.to_i}", query: "_fields=id,content")
+      end
+
+      def parse_public_post(raw, post_id:, author:, date:)
+        return unless raw
+
+        data = JSON.parse(raw.to_s)
+        return unless data.is_a?(Hash) && data["id"] == post_id && data["content"].is_a?(Hash)
+
+        content = data["content"]
+        return if content["protected"] || !content["rendered"].is_a?(String) || content["rendered"].strip.empty?
+
+        entry = build_read_entry("id" => post_id, "author" => author, "date" => date, "content" => content["rendered"])
+        BlogReadResult.new(entries: [entry], known_posts: 0, comments_open: false, is_elten_blog: false)
+      rescue JSON::ParserError
+        nil
       end
 
       def create_comment(client, blog:, post_id:, content:)
