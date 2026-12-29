@@ -1185,6 +1185,8 @@ def generate_pushtotalkkeyslabel
       kb.push("CTRL")
       when 0x12
         kb.push("ALT")
+        when 0x13
+          kb.push(p_("Conference", "Pause key"))
         when 0xA0
     kb.push("SHIFT ("+p_("Conference", "Left")+")")
     when 0xA2
@@ -1237,10 +1239,10 @@ form=Form.new([
   lst_modifiers.selected[0]=ks.include?(0x10)
   lst_modifiers.selected[1]=ks.include?(0x11)
   lst_modifiers.selected[2]=ks.include?(0x12)
-  lst_modifiers.selected[3]=ks.include?(0x10)
+  lst_modifiers.selected[3] = ks.include?(0xA0)
   lst_modifiers.selected[4]=ks.include?(0xA2)
   lst_modifiers.selected[5]=ks.include?(0xA4)
-    lst_modifiers.selected[6]=ks.include?(0x1a)
+    lst_modifiers.selected[6] = ks.include?(0xA1)
   lst_modifiers.selected[7]=ks.include?(0xA3)
   lst_modifiers.selected[8]=ks.include?(0xA5)
   for k in ks
