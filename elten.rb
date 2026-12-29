@@ -9,8 +9,8 @@ Dir.chdir(root)
 $LOAD_PATH.unshift(File.join(root, "src")) unless defined?(::EltenEmbedded)
 
 module Elten
-  VERSION_STRING = "ELTEN 3.0.6 BETA 3"
-  BRANCH = "beta"
+  VERSION_STRING = "ELTEN 3.0.6 RC 1"
+  BRANCH = "rc"
 
   class << self
     def version

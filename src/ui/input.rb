@@ -370,6 +370,7 @@ module EltenAPI
          $key_update_serial=($key_update_serial||0)+1
          $keyboard_state_frame_serial = $input_frame_serial
          $keyboard_state_frame_thread = Thread.current
+         jaws_direction = JAWS.take_reading_gesture if defined?(JAWS)
       if !EltenWindow.keyboard_active?
         @@altdown=false
         @@altdowntime=0
@@ -402,6 +403,7 @@ module EltenAPI
         end
       end
 tokeys=[]
+tokeys.push(0x2D, jaws_direction) if jaws_direction
 if defined?(NVDA) && NVDA.check
   g=NVDA.getgestures
   for k in g
@@ -424,6 +426,11 @@ if $setkeys.is_a?(Array)
   pressed_implies_held = EltenWindow.keyboard_pressed_implies_held?
   native_repeat_events = EltenWindow.respond_to?(:keyboard_native_repeat_events?) && EltenWindow.keyboard_native_repeat_events?
   EltenAPI::KeyboardState.update(raw_state: raw_state, events: events, synthetic_keys: tokeys, pressed_implies_held: pressed_implies_held, synthesize_repeats: !keyboard_flags_driven && !native_repeat_events)
+  # Discard pending speech before the next index update. Leave Shift available
+  # for selection and shortcuts, and let JAWS handle the current utterance.
+  if defined?(JAWS) && EltenAPI::KeyboardState.first_pressed?(0x10) && Configuration.voice == "JAWS" && JAWS.interrupt
+    clear_speech_queue
+  end
         end
 
         def keyboard_events_from_flags(flags)

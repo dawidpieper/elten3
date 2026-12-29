@@ -30,6 +30,7 @@ src/eapi/tls.rb
 src/platforms/windows/ri/desktopruntime.rb :windows
 src/platforms/osx/ri/desktopruntime.rb :osx
 src/platforms/linux/eapi/sdl2.rb :linux
+src/platforms/linux/eapi/x11keyboard.rb :linux
 src/platforms/linux/ri/desktopruntime.rb :linux
 src/eltenlink/__eltenlink.rb
 src/eltenlink/error.rb
@@ -65,6 +66,7 @@ src/eltenlink/blog.rb
 src/eltenlink/notes.rb
 src/eltenlink/time_zones.rb
 src/eltenlink/calendars.rb
+src/eltenlink/calendar_quick_event.rb
 src/eltenlink/tasks.rb
 src/eltenlink/forum_template.rb
 src/eltenlink/forum.rb
@@ -170,6 +172,7 @@ src/eapi/documents.rb
 src/platforms/windows/eapi/childprocess.rb :windows
 src/platforms/windows/eapi/sapi_bridge.rb :windows
 src/platforms/windows/eapi/sapi.rb :windows
+src/platforms/windows/eapi/jaws.rb :windows
 src/platforms/windows/eapi/spellcheck.rb :windows
 src/platforms/osx/eapi/spellcheck.rb :osx
 src/platforms/linux/eapi/spellcheck.rb :linux
@@ -250,9 +253,11 @@ src/eapi/dictionary.rb
 src/eapi/notifications.rb
 src/platforms/windows/invisibleinterface/nativedialogs.rb :windows
 src/platforms/windows/invisibleinterface/hotkeys.rb :windows
-src/platforms/windows/invisibleinterface/service.rb :windows
+src/eapi/invisibleinterface/service.rb :windows
 src/platforms/osx/invisibleinterface/service.rb :osx
-src/platforms/linux/invisibleinterface/service.rb :linux
+src/platforms/linux/invisibleinterface/nativedialogs.rb :linux
+src/platforms/linux/invisibleinterface/hotkeys.rb :linux
+src/eapi/invisibleinterface/service.rb :linux
 src/eapi/audio/encoders/media.rb
 src/eapi/audio/processing.rb
 src/eapi/audio/renderer.rb
