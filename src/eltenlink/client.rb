@@ -25,7 +25,7 @@ module EltenLink
       @last_error = nil
     end
 
-    def json(method, path, params = nil, timeout: DEFAULT_TIMEOUT, headers: nil, cancellation_token: nil)
+    def json(method, path, params = nil, timeout: DEFAULT_TIMEOUT, headers: nil, cancellation_token: nil, response_info: {}, &on_wait)
       raise_if_cancelled!(cancellation_token)
       Log.debug("Server JSON request to #{self.class.redacted_path(path)}")
       call_context(:play, "signal") if $netsignal
@@ -60,7 +60,14 @@ module EltenLink
           next unless accept_response
 
           response = resp == :error ? nil : resp
-          @last_error = Error.network(module_name: safe_request_path) if resp == :error
+          response_info.merge!(_data[:json_response]) if _data && _data[:json_response]
+          if resp == :error
+            @last_error = if response_info[:received]
+                            invalid_json_error(safe_request_path, response_info[:status])
+                          else
+                            Error.network(module_name: safe_request_path)
+                          end
+          end
           done = true
         end
       end
@@ -76,8 +83,10 @@ module EltenLink
         wait_for_response_iteration(interaction_owner)
         elapsed = Time.now.to_f - started
         if interaction_owner && elapsed > 2 && waiting_visible == false
+          next if state_mutex.synchronize { done }
           call_context(:waiting)
           waiting_visible = true
+          on_wait&.call
         elsif elapsed > timeout.to_f
           should_timeout = state_mutex.synchronize do
             if done
@@ -127,18 +136,19 @@ module EltenLink
       response
     end
 
-    def api_payload(method, path, params = nil, timeout: DEFAULT_TIMEOUT, headers: nil, cancellation_token: nil)
-      raw = json(method, path, params, timeout: timeout, headers: headers, cancellation_token: cancellation_token)
+    def api_payload(method, path, params = nil, timeout: DEFAULT_TIMEOUT, headers: nil, cancellation_token: nil, &on_wait)
+      response_info = {}
+      raw = json(method, path, params, timeout: timeout, headers: headers, cancellation_token: cancellation_token,
+        response_info: response_info, &on_wait)
       return nil if raw == nil
       JSON.parse(raw.to_s)
     rescue JSON::ParserError
-      safe_path = self.class.redacted_path(path)
-      @last_error = Error.new("Invalid JSON response (#{safe_path})", code: "invalid_json", module_name: safe_path, response: raw)
+      @last_error = invalid_json_error(self.class.redacted_path(path), response_info[:status])
       nil
     end
 
-    def api_data(method, path, params = nil, timeout: DEFAULT_TIMEOUT, headers: nil, cancellation_token: nil)
-      payload = api_payload(method, path, params, timeout: timeout, headers: headers, cancellation_token: cancellation_token)
+    def api_data(method, path, params = nil, timeout: DEFAULT_TIMEOUT, headers: nil, cancellation_token: nil, &on_wait)
+      payload = api_payload(method, path, params, timeout: timeout, headers: headers, cancellation_token: cancellation_token, &on_wait)
       response_data(payload, path)
     end
 
@@ -442,8 +452,13 @@ module EltenLink
       Error.new(message, code: code || "api_error", module_name: safe_path, response: payload)
     end
 
+    def invalid_json_error(path, status)
+      Log.warning("Invalid JSON response, HTTP status=#{status || 'unknown'}")
+      Error.new(code: "invalid_json", module_name: path, response: { "error" => { "status" => status } })
+    end
+
     def submit_json_request(method, path, params, headers: nil, cancellation_token: nil, &block)
-      e_json_request(method, path, params, nil, headers: headers, cancellation_token: cancellation_token, &block)
+      e_json_request(method, path, params, { json_response: {} }, headers: headers, cancellation_token: cancellation_token, &block)
     end
 
     def raise_if_cancelled!(cancellation_token)
