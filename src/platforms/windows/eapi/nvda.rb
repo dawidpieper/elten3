@@ -379,6 +379,7 @@ class NVDA < SpeechOutput
   @write_ready = ConditionVariable.new
   @reply_ready = ConditionVariable.new
   @lifecycle_mutex = Mutex.new
+  @retry_ready = ConditionVariable.new
   @writes = []
   @addon_mode = :auto
   @addon_layers = %w[gestures typingecho]
@@ -398,6 +399,7 @@ class NVDA < SpeechOutput
         was_enabled = addon_enabled?
         @addon_mode = mode
         if was_enabled && !addon_enabled?
+          cancel_pipe_retry
           close_pipes
           @write_mutex.synchronize do
             @writes.clear
@@ -419,7 +421,7 @@ class NVDA < SpeechOutput
     end
 
     private def start_pipes
-      @announce_reconnection = @initialized && (@announce_reconnection || !@layer_support.nil?)
+      @announce_reconnection = @initialized && (@announce_reconnection || !@layer_support.nil?) unless @retry_thread
       close_pipes if @initialized
       @in_flight = []
       @checked = nil
@@ -469,10 +471,37 @@ SetSecurityDescriptorDacl.call(sd, 1, acl, 0)
       Log.debug("NVDA pipes registered: #{@pipein}, #{@pipeout}")
       @starttime = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       @pipethread = Thread.new { run_pipes(pipefile) }
+      cancel_pipe_retry
+      @pipethread
     rescue StandardError => error
       close_pipes
       Log.warning("Cannot start the NVDA bridge: #{error.message}")
+      schedule_pipe_retry
       false
+    end
+
+    # One timer per outage. Waiting releases the lifecycle lock so settings and
+    # shutdown can cancel the retry even before its thread begins to wait.
+    private def schedule_pipe_retry
+      return if @retry_thread || !@started || !addon_enabled?
+
+      @retry_thread = Thread.new do
+        @lifecycle_mutex.synchronize do
+          delay = 1
+          while @retry_thread == Thread.current
+            @retry_ready.wait(@lifecycle_mutex, delay)
+            break unless @retry_thread == Thread.current
+
+            start_pipes
+            delay = [delay * 2, 30].min
+          end
+        end
+      end
+    end
+
+    private def cancel_pipe_retry
+      @retry_thread = nil
+      @retry_ready.broadcast
     end
 
     private def open_pipe(suffix, mode, attributes)
@@ -498,12 +527,7 @@ SetSecurityDescriptorDacl.call(sd, 1, acl, 0)
         now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         if now >= next_poll
           unless File.exist?(pipefile)
-            unless @exiting
-              worker = Thread.current
-              Thread.new do
-                @lifecycle_mutex.synchronize { start_pipes if @pipethread == worker && !@exiting }
-              end
-            end
+            restart_pipe_worker unless @exiting
             break
           end
 
@@ -557,6 +581,25 @@ SetSecurityDescriptorDacl.call(sd, 1, acl, 0)
       end
     rescue StandardError => e
       Log.error("NVDA: #{e.class}: #{e.message}, #{e.backtrace}")
+      restart_pipe_worker(delayed: true) unless @exiting
+    end
+
+    # Closing the pipes joins their worker, so the worker must hand off the restart.
+    private def restart_pipe_worker(delayed: false)
+      worker = Thread.current
+      Thread.new do
+        @lifecycle_mutex.synchronize do
+          next unless @pipethread == worker && !@exiting
+
+          if delayed
+            @announce_reconnection = true unless @layer_support.nil?
+            close_pipes
+            schedule_pipe_retry
+          else
+            start_pipes
+          end
+        end
+      end
     end
 
     private def next_pipe_write
@@ -931,6 +974,7 @@ end
     def destroy
       @lifecycle_mutex.synchronize do
         @started = false
+        cancel_pipe_retry
         close_pipes
       end
     end
@@ -963,6 +1007,7 @@ end
       stop_pipe_worker
       @write_mutex.synchronize do
         @initialized = false
+        @iswaiting = false
         @layer_support = nil
         @writes.delete_if { |command| %w[init layers].include?(command["ac"]) }
         @reads.clear
@@ -983,6 +1028,7 @@ end
 
     def join
       worker = @lifecycle_mutex.synchronize do
+        cancel_pipe_retry
         request_pipe_stop(:drain) if @pipethread && @exiting != :close
         @pipethread
       end
