@@ -43,18 +43,35 @@ module EltenAPI
       end
 
       def tips
+        main = main_modifier_name
+        nav = fragment_modifier
         [
           p_("EAPI_Form", "Up and Down change the volume of the selection or the whole recording by one percentage point."),
-          p_("EAPI_Form", "Press the Space bar to play or pause"),
-          p_("EAPI_Form", "Use the Left/Right Arrow keys to seek"),
-          p_("EAPI_Form", "Use Ctrl+Up/Down Arrow to change tempo").sub(/Ctrl/i, main_modifier_name),
-          p_("EAPI_Form", "Press B and N to select a range, S to split and Delete to remove the selection."),
-          p_("EAPI_Form", "Use %{nav}+Left or %{nav}+Right to move between fragments and %{main}+Space to toggle selection.") %
-            {nav: fragment_modifier, main: main_modifier_name},
+          p_("EAPI_Form", "Press M to mute or unmute."),
+          p_("EAPI_Form", "Press Space to play or pause, Shift+Space to play the current fragment or %{main}+Shift+Space to play the selection.") % {main: main},
+          p_("EAPI_Form", "Use Left and Right to seek by 5 seconds or %{main}+Comma and %{main}+Period to seek by 0.1 seconds.") % {main: main},
+          p_("EAPI_Form", "Press %{start} to go to the start or %{finish} to go to the end.") %
+            {start: keyboard_action_label(:player_start), finish: keyboard_action_label(:player_end)},
+          p_("EAPI_Form", "Press T to hear the current position, fragment and selection details."),
+          p_("EAPI_Form", "Press B to mark the start of a selection and N to mark its end."),
+          p_("EAPI_Form", "Use 1 and 2 to move the start back and forward by 0.1 seconds, or 3 and 4 to adjust the end."),
+          p_("EAPI_Form", "Press S to split at the current position."),
+          p_("EAPI_Form", "Use %{nav}+Left or %{nav}+Right to move between fragments and %{main}+Space to toggle selection of the current fragment.") %
+            {nav: nav, main: main},
+          p_("EAPI_Form", "Press %{all} to select all fragments or %{clear} to clear the selection.") %
+            {all: keyboard_action_label(:select_all), clear: keyboard_action_label(:deselect_all)},
+          p_("EAPI_Form", "Press O to preview a cut or Delete to remove the selection."),
+          p_("EAPI_Form", "Use %{main}+X to cut, %{main}+C to copy and %{main}+V to paste at the current position.") % {main: main},
+          p_("EAPI_Form", "Use %{nav}+Shift+Left or %{nav}+Shift+Right to move the selection or the current fragment.") % {nav: nav},
+          p_("EAPI_Form", "Press F to fade in or Shift+F to fade out. Set the fade duration in the context menu."),
+          p_("EAPI_Form", "Press %{undo} to undo or %{redo} to redo.") %
+            {undo: keyboard_action_label(:undo), redo: keyboard_action_label(:redo)},
+          p_("EAPI_Form", "Use Ctrl+Up/Down Arrow to change tempo").sub(/Ctrl/i, main),
           p_("EAPI_Form", "Use Shift+Left/Right Arrow to change panning"),
           p_("EAPI_Form", "Use Shift+Up/Down Arrow to change pitch"),
           p_("EAPI_Form", "Press Backspace to reset playback settings."),
-          p_("EAPI_Form", "The context menu lists editing commands and keyboard shortcuts.")
+          p_("EAPI_Form", "Open the context menu for more options, including inserting silence and looping the selection."),
+          p_("EAPI_Form", "Press Tab for Preview, Enter to apply changes or Escape to cancel.")
         ]
       end
 
