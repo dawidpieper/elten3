@@ -221,7 +221,7 @@ module EltenAPI
         live ||= [:adjust_gain, :toggle_mute].include?(action) && @playback.live_gain?
         @playback.pause unless live && @playback.mode == :all
         success = if action == :normalize
-          peak = Tasks.run(title: p_("EAPI_Form", "Normalizing recording. Press Escape to cancel.")) do |_, token|
+          peak = Tasks.run(title: p_("EAPI_Form", "Normalising recording. Press Escape to cancel.")) do |_, token|
             @edit.peak { token.raise_if_cancelled! }
           end
           @edit.normalize(peak)
