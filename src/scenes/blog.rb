@@ -694,17 +694,13 @@ class Scene_Blog_Read
     @isowner=(blogowners(post.owner)||"").include?(Session.name)
           end
   def main
-begin
-blogtemp = EltenLink::Blog.read_post(elten_link, blog: @post.owner, post_id: @post.id)
-rescue EltenLink::Error => e
-  if e.code == "blogs.post_not_found"
-    alert(p_("Blog", "The blog post is unavailable. It may have been deleted or you may not have access to it."))
-  else
-    alert(_("Error"))
+  begin
+    blogtemp = EltenLink::Blog.read_post(elten_link, blog: @post.owner, post_id: @post.id)
+  rescue EltenLink::Error => error
+    report_post_load_error(error)
+    $scene = @scene || Scene_Blog_Main.new(@post.owner)
+    return
   end
-  $scene = @scene || Scene_Blog_Main.new(@post.owner)
-  return
-end
 if @post.mention!=nil
   EltenLink::Blog.read_mention(elten_link, mention_id: @post.mention.id)
   end
@@ -855,6 +851,27 @@ if @scene == nil
     end
   end
 end
+private def report_post_load_error(error)
+  return if error.code == "cancelled"
+
+  Log.warning("Blog post load failed: #{error.code}, status=#{error.status || 'unknown'}")
+  message = case error.code
+            when "blogs.post_not_found"
+              p_("Blog", "The blog post is unavailable. It may have been deleted or you may not have access to it.")
+            when "network_error"
+              p_("Blog", "Could not load this blog post. Check your internet connection and try again.")
+            when "timeout"
+              p_("Blog", "The server took too long to respond. Try opening the blog post again.")
+            when "invalid_json"
+              p_("Blog", "Could not load this blog post. The server returned an invalid response.")
+            when "auth.unauthorized"
+              p_("Blog", "Please sign in again to open this blog post.")
+            else
+              p_("Blog", "Could not load this blog post. Please try again later.")
+            end
+  alert(message)
+end
+
 def first_unread_comment_field
   entry_index = [@knownposts, 1].max
   entry_index + 2 if entry_index < @posts.size
