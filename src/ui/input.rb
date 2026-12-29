@@ -9,14 +9,29 @@ module EltenAPI
     DO_NOT_DISTURB_MODES = %i[off notifications calls all].freeze
 
     def self.do_not_disturb_mode
-      @do_not_disturb_mode || :off
+      active = QuietHours.active(Time.now)
+      @quiet_hours_override = nil if @quiet_hours_override && @quiet_hours_override.first != active
+      return @quiet_hours_override.last if @quiet_hours_override
+
+      manual = @do_not_disturb_mode || :off
+      return manual if active.empty?
+
+      flags = active.reduce(DO_NOT_DISTURB_MODES.index(manual)) { |mode, (_, period)| mode | period["mode"] }
+      DO_NOT_DISTURB_MODES.fetch(flags)
     end
 
     def self.do_not_disturb_mode=(mode)
       unless DO_NOT_DISTURB_MODES.include?(mode)
         raise ArgumentError, "Do Not Disturb mode must be one of #{DO_NOT_DISTURB_MODES.inspect}"
       end
-      @do_not_disturb_mode = mode
+      active = QuietHours.active(Time.now)
+      if active.empty?
+        @quiet_hours_override = nil
+        @do_not_disturb_mode = mode
+      else
+        @quiet_hours_override = [active, mode]
+      end
+      mode
     end
 
     def self.cycle_do_not_disturb
