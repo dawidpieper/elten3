@@ -121,6 +121,7 @@ src/eapi/audio/capture.rb
 src/eapi/audio/effectchain.rb
 src/eapi/audio/broadcast.rb
 src/eapi/audio/source.rb
+src/eapi/audio/recording_edit.rb
 src/eapi/audio/sound.rb
 src/eapi/audio/soundpool.rb
 src/eapi/audio/spatial.rb
@@ -242,6 +243,8 @@ src/ui/controls/date_field.rb
 src/ui/controls/player.rb
 src/ui/controls/menu.rb
 src/ui/controls/map.rb
+src/ui/controls/recording_playback.rb
+src/ui/controls/recording_editor.rb
 src/ui/controls/opus_record_button.rb
 src/ui/controls/date_button.rb
 src/ui/controls/__controls.rb
