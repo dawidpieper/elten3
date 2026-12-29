@@ -8,7 +8,7 @@ msgstr ""
 "Project-Id-Version: Elten 3.0\n"
 "Report-Msgid-Bugs-To: dawidpieper@o2.pl\n"
 "POT-Creation-Date: 2026-12-21 16:48+0100\n"
-"PO-Revision-Date: 2026-12-29 19:57+0300\n"
+"PO-Revision-Date: 2026-12-29 20:19+0300\n"
 "Last-Translator: Danil Kostenkov <danilkostenkov38@gmail.com>\n"
 "Language-Team: monstricek, russiandan2019\n"
 "Language: ru\n"
@@ -15650,7 +15650,7 @@ msgstr "Разделять длинные строки в текстовых п�
 #: src/scenes/settings.rb:274
 msgctxt "Settings"
 msgid "Selection-list navigation mode"
-msgstr "Режим навигации по спискам выбора"
+msgstr "Режим навигации по спискам"
 
 #: src/scenes/settings.rb:274
 msgctxt "Settings"
@@ -15735,7 +15735,7 @@ msgstr "Использовать навигацию по символам в с�
 #: src/scenes/settings.rb:282
 msgctxt "Settings"
 msgid "System Default"
-msgstr "Использовать устройство по умолчанию"
+msgstr "По умолчанию (как в системе)"
 
 #: src/scenes/settings.rb:282
 msgctxt "Settings"
