@@ -20,6 +20,7 @@ module EltenAPI
 
       ringtone = user_ringtone_set?(user)
       actions = user_menu_actions(user, user_info, ringtone)
+      yield actions if block_given?
       play_sound("menu_open") unless submenu
       Menu.menubg_play if !submenu && Configuration.bgsounds == true && Configuration.soundthemeactivation == true
 
