@@ -1,5 +1,4 @@
 # Part of Elten. Licensed under GPL-3.0-or-later.
-require "fiddle"
 
 module EltenAPI
   # Only an explicitly started Player owns the Windows media session.
@@ -73,7 +72,7 @@ module EltenAPI
         @background.clear
         @owner = @requested = nil
         @commands.clear
-        sync(0, 0) if @sync
+        sync(0, 0) if defined?(SystemMediaControls)
       end
 
       private
@@ -113,15 +112,7 @@ module EltenAPI
       end
 
       def sync(generation, state)
-        unless @sync
-          path = File.join(EltenRuntimePaths.bin_root, "ext", "windows",
-                           "EltenMediaControls-#{EltenRuntimePaths.architecture}.dll")
-          @library = Fiddle.dlopen(path)
-          int = Fiddle::TYPE_INT
-          @sync = Fiddle::Function.new(@library["EltenMediaSync"], [Fiddle::TYPE_VOIDP, int, int, int], int)
-        end
-        result = @sync.call(EltenWindow.hwnd, EltenWindow::WM_MEDIA_BUTTON, generation, state)
-        raise "SMTC HRESULT 0x%08X" % (result & 0xffffffff) if result < 0
+        SystemMediaControls.sync(EltenWindow.hwnd, EltenWindow::WM_MEDIA_BUTTON, generation, state)
       rescue StandardError, LoadError => error
         disable(error)
       end
