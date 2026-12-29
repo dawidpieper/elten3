@@ -44,71 +44,116 @@ if dsplevel
   return w
       end
   end
-  Events=[]
-  @@logfile=nil
-    class <<self
-      include EltenAPI
-      def add(level,msg, tm=nil)
-        if @@logfile==nil
-          path=EltenPath.join(Dirs.eltendata, "elten.log")
-          oldpath=EltenPath.join(Dirs.eltendata, "elten.old.log")
-          begin
-            File.binwrite(oldpath, File.binread(path)) if File.file?(path)
-            @@logfile=File.open(path, "wb")
-            @@logfile.sync=true
-          rescue
-            @@logfile=false
-          end
-          end
-                  tm=Time.now if tm==nil
-                  e=Entry.new(level, msg, tm)
-                Events.push(e)
-                                if @@logfile!=false && @@logfile!=nil
-tx=e.to_s+"\n"
-@@logfile.write(tx)
-end
-      end
-      def debug(msg)
-        add(-1,msg)
-      end
-      def info(msg)
-        add(0,msg)
-      end
-      def warning(msg)
-        add(1,msg)
-      end
-      def error(msg)
-        add(2,msg)
-      end
-      def head(msg)
-        add(nil,msg)
-      end
-      def get(limit=100, level=0, dsplevel=true, dspdate=true)
-        lg=[]
-        lgh=[]
-last=nil
-        (0...Events.size).each do |i|
-  l=Events[i]
-  txt=l.to_s(dsplevel, dspdate)
-  if l.level==nil
-    lgh.push(txt)
-  elsif l.level>=level
-if last!=nil && last.message==l.message && last.level==l.level
-  lg.delete_at(lg.size-1)
-l.occurrences=last.occurrences+1
-l.first_occurrence=last.first_occurrence||last.time
-txt=l.to_s(dsplevel, dspdate)
-  end
-    lg.push(txt)
-  last=l
-        end
-  end
-  li=0
-  li=lg.size-limit if lg.size>limit
-return lgh.join("\r\n")+"\r\n"+lg[li..-1].join("\r\n")
-       
-        end
-     end 
-   end
+MAX_ENTRIES = 4_096
+  MAX_HEADINGS = 32
+  Events = []
+  @events_by_level = {-1 => Events, 0 => [], 1 => [], 2 => []}
+  @headings = []
+  @mutex = Mutex.new
+  @logfile = nil
 
-   end
+  class << self
+    include EltenAPI
+
+    def add(level, msg, tm = nil)
+      entry = Entry.new(level, msg.to_s.dup.freeze, tm || Time.now)
+      @mutex.synchronize do
+        if level.nil?
+          @headings << entry
+          @headings.shift if @headings.size > MAX_HEADINGS
+        else
+          @events_by_level.each do |minimum, events|
+            next if level < minimum
+
+            if matching_entries?(events.last, entry)
+              events[-1] = combine(events.last, entry)
+            else
+              events << entry
+              events.shift if events.size > MAX_ENTRIES
+            end
+          end
+        end
+        write_entry(entry)
+      end
+    end
+
+    def debug(msg)
+      add(-1, msg)
+    end
+
+    def info(msg)
+      add(0, msg)
+    end
+
+    def warning(msg)
+      add(1, msg)
+    end
+
+    def error(msg)
+      add(2, msg)
+    end
+
+    def head(msg)
+      add(nil, msg)
+    end
+
+    def get(limit = 100, level = 0, dsplevel = true, dspdate = true)
+      headings, entries = @mutex.synchronize do
+        latest = []
+        if limit > 0
+          minimum = @events_by_level.keys.reverse_each.find { |candidate| candidate <= level }
+          events = @events_by_level.fetch(minimum, Events)
+          events.reverse_each do |entry|
+            next if entry.level < level
+
+            if matching_entries?(latest.last, entry)
+              latest[-1] = combine(entry, latest.last)
+            elsif latest.size < limit
+              latest << entry
+            else
+              break
+            end
+          end
+        end
+        [@headings.dup, latest.reverse]
+      end
+
+      [headings, entries].map do |group|
+        group.map { |entry| entry.to_s(dsplevel, dspdate) }.join("\r\n")
+      end.join("\r\n")
+    end
+
+    private
+
+    def matching_entries?(left, right)
+      left && left.level == right.level && left.message == right.message
+    end
+
+    def combine(earlier, later)
+      entry = later.dup
+      entry.occurrences += earlier.occurrences
+      entry.first_occurrence = earlier.first_occurrence || earlier.time
+      entry
+    end
+
+    def write_entry(entry)
+      @logfile = open_log if @logfile.nil?
+      @logfile.write(entry.to_s + "\n") if @logfile
+    rescue IOError, SystemCallError
+      begin
+        @logfile.close if @logfile
+      rescue IOError, SystemCallError
+      ensure
+        @logfile = false
+      end
+    end
+
+    def open_log
+      path = EltenPath.join(Dirs.eltendata, "elten.log")
+      oldpath = EltenPath.join(Dirs.eltendata, "elten.old.log")
+      File.rename(path, oldpath) if File.file?(path)
+      File.open(path, "wb").tap { |file| file.sync = true }
+    end
+  end
+end
+end
