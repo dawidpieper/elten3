@@ -565,7 +565,11 @@ form.resume
           download = Tempfile.create(["elten-input-", ".opus"], Dirs.temp)
           download.close
           path = download.path
-          return unless download_file(@current_filename, path, override: true)
+          token = Tasks::CancellationToken.new
+          unless download_file(@current_filename, path, override: true, cancellation_token: token)
+            token.raise_if_cancelled!
+            raise IOError, "Recording download failed"
+          end
         end
         edit = Tasks.run(title: p_("EAPI_Form", "Opening recording. Press Escape to cancel.")) do
           Audio::RecordingEdit.new(Audio.open(path), time_limit: @timelimit)
