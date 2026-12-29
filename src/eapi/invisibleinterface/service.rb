@@ -113,7 +113,7 @@ module EltenAPI
       include EltenAPI
 
       def available?
-        true
+        Hotkeys.available?
       end
 
       KEY_ACTIONS = {
@@ -142,6 +142,8 @@ module EltenAPI
       end
 
       def tick
+        return unless available?
+
         events = @lifecycle_mutex.synchronize do
           if Configuration.iienabled != true
             stop_worker

@@ -10,9 +10,13 @@ require "socket"
 probe = ARGV.first == "--probe"
 abort "Usage: ruby #{$0} [--probe [checkout]]" unless ARGV.empty? || (probe && ARGV.size <= 2)
 root = File.expand_path(ARGV[1] || File.join(__dir__, ".."))
-%w[eapi/tasks eapi/http eltenlink/error eltenlink/client eltenlink/messages platforms/windows/invisibleinterface/service].each do |file|
+%w[eapi/tasks eapi/http eltenlink/error eltenlink/client eltenlink/messages].each do |file|
   require File.join(root, "src", file)
 end
+# --probe also measures checkouts from before the Linux port.
+service = File.join(root, "src/eapi/invisibleinterface/service.rb")
+service = File.join(root, "src/platforms/windows/invisibleinterface/service.rb") if probe && !File.file?(service)
+require service
 
 II = EltenAPI::InvisibleInterface
 HTTP = EltenAPI::HTTPClient
@@ -527,6 +531,9 @@ Timeout.timeout(8) do
   key(0x26)
   up = peer.read(10)
   peer.respond(up, {"found" => false})
+  # A lost confirmation now triggers a single retry of the same submission.
+  HTTP.send(:fail_pending_requests_for_generation, 1)
+  peer.sent
   HTTP.send(:fail_pending_requests_for_generation, 1)
   process_result(:message_submit_result)
   process_result
