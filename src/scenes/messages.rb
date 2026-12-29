@@ -1598,10 +1598,10 @@ def audiolimit
       return false unless audio
 
       EltenLink::Messages.send_audio(elten_link, to: recipient, subject: subject, data: audio,
-        attachments: @attachments, polls: @polls, submission: @message_submission)
+        attachments: @attachments, polls: @polls, submission: @message_submission, &method(:send_attachment))
     else
       EltenLink::Messages.send_text(elten_link, to: recipient, subject: subject, text: text,
-        attachments: @attachments, polls: @polls, admin: admin, submission: @message_submission)
+        attachments: @attachments, polls: @polls, admin: admin, submission: @message_submission, &method(:send_attachment))
     end
     true
   rescue EltenLink::Error => error
@@ -1676,10 +1676,10 @@ def audiolimit
       begin
         if audio
           EltenLink::Messages.send_audio(elten_link, to: recipient, subject: subject, data: audio,
-            attachments: @attachments, polls: @polls, submission: @message_submission)
+            attachments: @attachments, polls: @polls, submission: @message_submission, &method(:send_attachment))
         else
           EltenLink::Messages.send_text(elten_link, to: recipient, subject: subject, text: text,
-            attachments: @attachments, polls: @polls, submission: @message_submission)
+            attachments: @attachments, polls: @polls, submission: @message_submission, &method(:send_attachment))
         end
       rescue EltenLink::Error, SystemCallError => error
         Log.warning("Could not confirm a separate message: #{error.message}")

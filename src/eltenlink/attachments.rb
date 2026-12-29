@@ -51,13 +51,14 @@ module EltenLink
         infos
       end
 
-      def send_file(client, file)
+      def send_file(client, file, cancellation_token: nil)
         File.open(file, "rb") do |input|
           result = client.api_binary_data(
             "POST",
             "/api/v1/attachments",
             input,
-            { "Content-Type" => "application/octet-stream", "X-Elten-Filename" => File.basename(file) }
+            { "Content-Type" => "application/octet-stream", "X-Elten-Filename" => File.basename(file) },
+            timeout_on_inactivity: true, cancellation_token: cancellation_token
           )
           result["id"].to_s
         end

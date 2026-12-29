@@ -19,7 +19,9 @@ module ForumSceneClient
     true
   rescue EltenLink::Error => e
     log_forum_error(e)
-    if e.code == EltenLink::Client::ALREADY_SEEN && on_already_seen
+    if %w[attachment_upload_failed attachment_upload_cancelled].include?(e.code)
+      alert(e.message)
+    elsif e.code == EltenLink::Client::ALREADY_SEEN && on_already_seen
       on_already_seen.call
     else
       alert(error_message)
@@ -3766,7 +3768,7 @@ form.wait
       format=0
       format=form.fields[2].checked if form.fields[2]!=nil
       ft = forum_attempt(nil, p_("Forum", "Error creating thread!")) {
-        attachments = submission.attachment_ids(elten_link, files)
+        attachments = submission.attachment_ids(elten_link, files, &method(:send_attachment))
         EltenLink::Forum.create_thread(elten_link, forumid: forumclasses[form.fields[-3].index].id, name: name, text: text, format: format, follow: form.fields[-4].checked, polls: polls, attachments: attachments, questions: questions, submission: submission)
       }
     else
@@ -4497,7 +4499,7 @@ loop do
       markdown = @form.fields[@postscount * POST_FIELDS + 4]&.checked
       result = nil
       if forum_attempt(nil, on_already_seen: -> { refresh(after_unconfirmed_reply: true) }) {
-        attachments = @reply_submission.attachment_ids(elten_link, @attachments)
+        attachments = @reply_submission.attachment_ids(elten_link, @attachments, &method(:send_attachment))
         result = EltenLink::Forum.submit_reply(elten_link, thread_id: @thread, text: text, attachments: attachments,
           format: markdown, questions: @reply_questions, submission: @reply_submission) { choose_reply_append_target(markdown) }
       } && result
@@ -5563,18 +5565,10 @@ form.wait
               loop_update
               form.update
               if form.fields[0].text.size > 0 and (((key_pressed?(:key_enter) or key_pressed?(:key_space)) and form.index == 3) or (key_pressed?(:key_enter) and key_held?(0x11) and form.index < 3))
-                attachments=""
-        for a in atts
-          if a[0]==nil
-          attachments += send_attachment(a[1]) + ","
-        else
-          attachments += a[0]+","
-          end
-        end
-        attachments.chop! if attachments[-1..-1] == ","
-        if forum_attempt(nil) {
-          EltenLink::Forum.edit_post(elten_link, post_id: post.id, text: form.fields[0].text, attachments: attachments, format: form.fields[2].checked)
-        }
+                if forum_attempt(nil) {
+                  attachments = atts.map { |id, file| id || send_attachment(file) }.join(",")
+                  EltenLink::Forum.edit_post(elten_link, post_id: post.id, text: form.fields[0].text, attachments: attachments, format: form.fields[2].checked)
+                }
                   alert(p_("Forum", "The post has been modified"))
                   @lastpostindex = @form.index
                   refresh
