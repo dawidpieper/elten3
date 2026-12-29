@@ -54,10 +54,9 @@ class Scene_Blog
     if key_pressed?(:key_enter) or key_pressed?(:key_right)
       @index = @sel.index
       case @index
-      when 0
-        $scene = Scene_Blog_List.new(Session.name, self).enter_from_blog_tree
-      when 1..5
-        $scene = Scene_Blog_List.new(@index - 1, self).enter_from_blog_tree
+      when 0..5
+        type = @index.zero? ? Session.name : @index - 1
+        $scene = Scene_Blog_List.new(type, self, list_name: @sel.options[@index]).enter_from_blog_tree
       when 6
         address = input_text(p_("Blog", "Type blog address"), flags: 0, text: "", escapable: true)
         if address
@@ -694,17 +693,13 @@ class Scene_Blog_Read
     @isowner=(blogowners(post.owner)||"").include?(Session.name)
           end
   def main
-begin
-blogtemp = EltenLink::Blog.read_post(elten_link, blog: @post.owner, post_id: @post.id)
-rescue EltenLink::Error => e
-  if e.code == "blogs.post_not_found"
-    alert(p_("Blog", "The blog post is unavailable. It may have been deleted or you may not have access to it."))
-  else
-    alert(_("Error"))
+  begin
+    blogtemp = EltenLink::Blog.read_post(elten_link, blog: @post.owner, post_id: @post.id)
+  rescue EltenLink::Error => error
+    report_post_load_error(error)
+    $scene = @scene || Scene_Blog_Main.new(@post.owner)
+    return
   end
-  $scene = @scene || Scene_Blog_Main.new(@post.owner)
-  return
-end
 if @post.mention!=nil
   EltenLink::Blog.read_mention(elten_link, mention_id: @post.mention.id)
   end
@@ -855,6 +850,27 @@ if @scene == nil
     end
   end
 end
+private def report_post_load_error(error)
+  return if error.code == "cancelled"
+
+  Log.warning("Blog post load failed: #{error.code}, status=#{error.status || 'unknown'}")
+  message = case error.code
+            when "blogs.post_not_found"
+              p_("Blog", "The blog post is unavailable. It may have been deleted or you may not have access to it.")
+            when "network_error"
+              p_("Blog", "Could not load this blog post. Check your internet connection and try again.")
+            when "timeout"
+              p_("Blog", "The server took too long to respond. Try opening the blog post again.")
+            when "invalid_json"
+              p_("Blog", "Could not load this blog post. The server returned an invalid response.")
+            when "auth.unauthorized"
+              p_("Blog", "Please sign in again to open this blog post.")
+            else
+              p_("Blog", "Could not load this blog post. Please try again later.")
+            end
+  alert(message)
+end
+
 def first_unread_comment_field
   entry_index = [@knownposts, 1].max
   entry_index + 2 if entry_index < @posts.size
@@ -1063,11 +1079,12 @@ end
 class Scene_Blog_List
   include BlogTreeNavigation
 
-  def initialize(type=0, scene=nil, blog=nil)
-    @type=type
-    @scene=scene
-    @blog=blog
-    end
+  def initialize(type=0, scene=nil, blog=nil, list_name: nil)
+    @type = type
+    @scene = scene
+    @blog = blog
+    @list_name = list_name
+  end
   def main
 index = @sel&.index || 0
 @sel = TableBox.new([nil,nil,p_("Blog", "Author"), p_("Blog", "Posts"), p_("Blog", "Comments"), p_("Blog", "Last post")],[],index: 0,header: p_("Blog", "Blogs list"))
@@ -1082,10 +1099,14 @@ loop do
   break if $scene != self
   end
 end
+private def leave_blog_list
+  parent = @scene || Scene_Blog.new(@type.is_a?(Integer) ? @type + 1 : 0)
+  return_to_blog_parent(parent)
+end
+
 def update
   if key_pressed?(:key_escape) or (!key_held?(0x10)&&key_pressed?(:key_left))
-    parent = @scene || Scene_Blog.new(@type.is_a?(Integer) ? @type + 1 : 0)
-    return return_to_blog_parent(parent)
+    return leave_blog_list
   end
   if (key_pressed?(:key_enter) || key_pressed?(:key_right)) && !key_held?(0x10) && !@blogs.empty?
     open_blog
@@ -1201,20 +1222,14 @@ sel.push([b.name, b.description, b.id[2..-2], nil, nil, nil])
   @blogs.push(b)
     sel.push([b.name, b.description, @blog[2..-2], nil, nil, nil])
     else
-          owner = nil
-          orderby = nil
-    if @type.is_a?(String)
-      owner=@type
-    else
-      orderby=@type
+    owner = @type if @type.is_a?(String)
+    orderby = @type unless owner
+    begin
+      blogtemp = EltenLink::Blog.list(elten_link, owner: owner, orderby: orderby)
+    rescue EltenLink::Error => error
+      report_blog_list_error(error, orderby) unless error.code == "cancelled"
+      return leave_blog_list
     end
-          begin
-          blogtemp = EltenLink::Blog.list(elten_link, owner: owner, orderby: orderby)
-          rescue EltenLink::Error
-     alert(_("Error"))
-     $scene = Scene_Blog.new
-     return
-   end
    knownlanguages = Session.languages.split(",").map{|lg|lg.upcase}
 items=blogtemp.size
 if @scene && !@scene.is_a?(Scene_Blog) && items==0
@@ -1254,6 +1269,23 @@ if selected
 end
 @sel.index = index.clamp(0, [@blogs.size - 1, 0].max)
 end
+private def report_blog_list_error(error, orderby)
+  Log.warning("Blog list load failed: orderby=#{orderby || 'owner'}, code=#{error.code}, status=#{error.status || 'unknown'}")
+  message = case error.code
+            when "network_error"
+              p_("Blog", "Could not load %{list}. Check your internet connection and try again.")
+            when "timeout"
+              p_("Blog", "The server took too long to respond. Try loading %{list} again.")
+            when "invalid_json"
+              p_("Blog", "Could not load %{list}. The server returned an invalid response.")
+            when "auth.unauthorized"
+              p_("Blog", "Please sign in again to load %{list}.")
+            else
+              p_("Blog", "Could not load %{list}. Please try again later.")
+            end
+  alert(message % { list: @list_name || p_("Blog", "Blogs list") })
+end
+
 def addlib(blog)
     langs=[]
   langsmapping=[]
@@ -1438,13 +1470,13 @@ if Session.languages.size>0
       menu.option(s) {
       LocalConfig['BlogShowUnknownLanguages'] = !LocalConfig['BlogShowUnknownLanguages', true, type: :bool]
 refresh
-@sel.focus
+@sel.focus if $scene == self
       }
     end
     end
 menu.option(_("Refresh"), nil, "r") {
 refresh
-@sel.focus
+@sel.focus if $scene == self
 }
 end
 end
@@ -2401,7 +2433,7 @@ loop do
   end
   end
   if btn_send.pressed? || (key_held?(0x11) && key_pressed?(:key_enter))
-    date=0
+    scheduled_at = nil
     suc=true
     if chk_schedule.checked
       if btn_scheduledate.year==0
@@ -2409,16 +2441,15 @@ loop do
         suc=false
         @form.index=btn_scheduledate
         btn_scheduledate.focus
-        else
-            tim=Time.local(btn_scheduledate.year, btn_scheduledate.month, btn_scheduledate.day, btn_scheduledate.hour, btn_scheduledate.min, btn_scheduledate.sec)
-            if tim.to_i<=Time.now.to_i
-              alert(p_("Blog", "The selected publication date is in the past"))
-              suc=false
-            else
-             date=tim.to_i 
-              end
-            end
-end
+      else
+        scheduled_at = Time.local(btn_scheduledate.year, btn_scheduledate.month, btn_scheduledate.day,
+                                  btn_scheduledate.hour, btn_scheduledate.min, btn_scheduledate.sec)
+        if scheduled_at.to_i <= Time.now.to_i
+          alert(p_("Blog", "The selected publication date is in the past"))
+          suc=false
+        end
+      end
+    end
     case lst_editor.index
     when 0
       text = edt_post.text_html
@@ -2434,9 +2465,8 @@ for i in 0...@tags.size
   tagids.push(@tags[i].id) if lst_tags.selected[i] == true
 end
 if suc
-  date_value = nil
-  date_value=date if date!=0
-  date_value=Time.now.to_i if date_value==nil && resetdate
+  date_value = scheduled_at&.to_i
+  date_value = Time.now.to_i if resetdate && scheduled_at.nil?
   excerpt = nil
   excerpt = edt_excerpt.text if edt_excerpt.text!="" || @post>0
   audio_url = btn_audio.uploaded_source
@@ -2516,11 +2546,7 @@ if suc
     next
   end
         draft_deleted = @draft == nil || @draft.sent(show_error: false)
-        if draft_deleted
-          alert(p_("Blog", "The post has been published."))
-        else
-          alert(p_("Blog", "The post has been published, but its saved draft could not be deleted. If the old draft appears again, discard it instead of publishing it a second time."))
-        end
+        alert(publication_message(scheduled_at, draft_deleted: draft_deleted))
         btn_audio.delete_audio(true)
         break
       end
@@ -2530,7 +2556,24 @@ if suc
   ensure
     @draft&.detach
   end
+
+  private
+
+  def publication_message(scheduled_at, draft_deleted:)
+    if scheduled_at
+      message = if draft_deleted
+                  p_("Blog", "Post scheduled for %{date} at %{time}.")
+                else
+                  p_("Blog", "Post scheduled for %{date} at %{time}. The saved draft could not be deleted. If it appears again, discard it to avoid a duplicate.")
+                end
+      message % { date: format_localized_date(scheduled_at, include_weekday: false), time: scheduled_at.strftime("%H:%M:%S") }
+    elsif draft_deleted
+      p_("Blog", "The post has been published.")
+    else
+      p_("Blog", "The post has been published, but its saved draft could not be deleted. If the old draft appears again, discard it instead of publishing it a second time.")
+    end
   end
+end
   
   class Struct_Blog_Category
     attr_accessor :id
