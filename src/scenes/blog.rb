@@ -2401,7 +2401,7 @@ loop do
   end
   end
   if btn_send.pressed? || (key_held?(0x11) && key_pressed?(:key_enter))
-    date=0
+    scheduled_at = nil
     suc=true
     if chk_schedule.checked
       if btn_scheduledate.year==0
@@ -2409,16 +2409,15 @@ loop do
         suc=false
         @form.index=btn_scheduledate
         btn_scheduledate.focus
-        else
-            tim=Time.local(btn_scheduledate.year, btn_scheduledate.month, btn_scheduledate.day, btn_scheduledate.hour, btn_scheduledate.min, btn_scheduledate.sec)
-            if tim.to_i<=Time.now.to_i
-              alert(p_("Blog", "The selected publication date is in the past"))
-              suc=false
-            else
-             date=tim.to_i 
-              end
-            end
-end
+      else
+        scheduled_at = Time.local(btn_scheduledate.year, btn_scheduledate.month, btn_scheduledate.day,
+                                  btn_scheduledate.hour, btn_scheduledate.min, btn_scheduledate.sec)
+        if scheduled_at.to_i <= Time.now.to_i
+          alert(p_("Blog", "The selected publication date is in the past"))
+          suc=false
+        end
+      end
+    end
     case lst_editor.index
     when 0
       text = edt_post.text_html
@@ -2434,9 +2433,8 @@ for i in 0...@tags.size
   tagids.push(@tags[i].id) if lst_tags.selected[i] == true
 end
 if suc
-  date_value = nil
-  date_value=date if date!=0
-  date_value=Time.now.to_i if date_value==nil && resetdate
+  date_value = scheduled_at&.to_i
+  date_value = Time.now.to_i if resetdate && scheduled_at.nil?
   excerpt = nil
   excerpt = edt_excerpt.text if edt_excerpt.text!="" || @post>0
   audio_url = btn_audio.uploaded_source
@@ -2516,11 +2514,7 @@ if suc
     next
   end
         draft_deleted = @draft == nil || @draft.sent(show_error: false)
-        if draft_deleted
-          alert(p_("Blog", "The post has been published."))
-        else
-          alert(p_("Blog", "The post has been published, but its saved draft could not be deleted. If the old draft appears again, discard it instead of publishing it a second time."))
-        end
+        alert(publication_message(scheduled_at, draft_deleted: draft_deleted))
         btn_audio.delete_audio(true)
         break
       end
@@ -2530,7 +2524,24 @@ if suc
   ensure
     @draft&.detach
   end
+
+  private
+
+  def publication_message(scheduled_at, draft_deleted:)
+    if scheduled_at
+      message = if draft_deleted
+                  p_("Blog", "Post scheduled for %{date} at %{time}.")
+                else
+                  p_("Blog", "Post scheduled for %{date} at %{time}. The saved draft could not be deleted. If it appears again, discard it to avoid a duplicate.")
+                end
+      message % { date: format_localized_date(scheduled_at, include_weekday: false), time: scheduled_at.strftime("%H:%M:%S") }
+    elsif draft_deleted
+      p_("Blog", "The post has been published.")
+    else
+      p_("Blog", "The post has been published, but its saved draft could not be deleted. If the old draft appears again, discard it instead of publishing it a second time.")
+    end
   end
+end
   
   class Struct_Blog_Category
     attr_accessor :id
