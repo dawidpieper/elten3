@@ -64,6 +64,7 @@ super(label)
     @btn_record.on(:press) {
         if @status==0 or confirm(p_("EAPI_Form", "Are you sure you want to delete the previous recording and create a new one?"))
           @current_filename = @filename
+          @tags = @last_tags = nil
     @source_changed = true
     @source_needs_upload = true
     @uploaded_source = nil
@@ -188,6 +189,7 @@ delete_audio
         @form.hide(@btn_tags)
         @form.hide(@btn_play)
         @status=0
+        @tags = @last_tags = nil
         @source_changed = true
         @source_needs_upload = false
         @uploaded_source = nil
@@ -513,6 +515,7 @@ form.resume
         @btn_stop.press if @recorder!=nil
                 @status=2
         @current_filename = file
+        @tags = @last_tags = nil
         @source_changed = changed
         @source_needs_upload = needs_upload
         @uploaded_source = (!needs_upload && (file[0..4]=="http:" || file[0..5]=="https:")) ? file : nil
@@ -527,7 +530,6 @@ form.resume
         @form.show(@btn_adjust)
         end
       def get_recording_file(force=false)
-        @last_tags||=nil
         return nil if @status!=2
         if @current_filename[0..4]=="http:" || @current_filename[0..5]=="https:"
           if force
@@ -546,7 +548,7 @@ form.resume
               @current_filename = @filename
               @last_tags = get_tags
     @form.hide(@btn_encodeplay)
-  elsif @last_tags!=get_tags
+  elsif @tags && @last_tags != @tags
     @tempname = @filename+"_edtags.opus"
     c=Recorder.copy_opus_file(@filename, @tempname, get_tags)
     if c>0
