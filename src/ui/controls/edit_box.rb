@@ -617,16 +617,18 @@ eredo
 search
     }
   end
-  menu.option(p_("EAPI_Form", "Quick translation"), nil, "t") {
-  if requires_premiumpackage("scribe")
-  espeech(translatetext(0,Configuration.language,get_check_or_all))
-  end
-  }
+  if (@flags&Flags::Password)==0
+    menu.option(p_("EAPI_Form", "Quick translation"), nil, "t") {
+      if requires_premiumpackage("scribe")
+        espeech(translatetext(0,Configuration.language,get_check))
+      end
+    }
     menu.option(p_("EAPI_Form", "Translate"), nil, "T") {
-    if requires_premiumpackage("scribe")
-  translator(get_check_or_all)
+      if requires_premiumpackage("scribe")
+        translator(get_check)
+      end
+    }
   end
-  }
   for a in @@customactions
       menu.option(a[0]) {
     a[1].call(self)
