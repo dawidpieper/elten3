@@ -257,7 +257,7 @@ sactivate=p_("PremiumPackages", "Activate package using code")
       def apply_sponsor_only_offer
         sponsor=@packages.find{|package|package.package=="sponsor"}
         return if sponsor==nil
-        sponsor.profits=@packages.select{|package|SPONSOR_MERGED_PACKAGES.include?(package.package)}.flat_map(&:profits).uniq
+        sponsor.profits |= @packages.select{|package|SPONSOR_MERGED_PACKAGES.include?(package.package)}.flat_map(&:profits)
       end
       def apply_offer_availability
         @packages.each do |package|
