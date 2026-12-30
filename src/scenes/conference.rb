@@ -824,13 +824,17 @@ chk_hidden = CheckBox.new(p_("Conference", "Make this channel hidden"), checked:
       alert(p_("Conference", "Enter a non-negative P2P participant limit"))
       suc=false
     end
-    if suc && (edt_height.text.to_i<1 || edt_height.text.to_i<1)
-      alert(p_("Conference", "Channel width and height must be at least 1"))
-      suc=false
-    end
-    if suc && (edt_width.text.to_i>225 || edt_height.text.to_i>225)
-      alert(p_("Conference", "%{value} is the maximum allowed channel width and height")%{:value=>"225"})
-      suc=false
+    if suc
+      invalid_dimension = [edt_width, edt_height].find { |field| !(1..225).cover?(field.text.to_i) }
+      if invalid_dimension
+        if invalid_dimension.text.to_i < 1
+          alert(p_("Conference", "Channel width and height must be at least 1"))
+        else
+          alert(p_("Conference", "%{value} is the maximum allowed channel width and height")%{:value=>"225"})
+        end
+        form.index = invalid_dimension
+        suc=false
+      end
     end
     if suc
       name=edt_name.text
