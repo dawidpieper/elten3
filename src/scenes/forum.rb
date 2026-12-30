@@ -5589,14 +5589,20 @@ form.wait
   def showbookmarks
     loop_update
     bookmarks=forum_fetch([], nil) { EltenLink::Forum.list_bookmarks(elten_link, thread_id: @thread) }
-    for b in bookmarks
-      for i in 0...@posts.size
-        b.postnum=i if @posts[i].id==b.post
-      end
+    positions = @posts.each_with_index.to_h { |post, i| [post.id, i] }
+    unavailable = p_("Forum", "The bookmarked post is unavailable.")
+    rows = bookmarks.map do |b|
+      index = positions[b.post]
+      b.postnum = index
+      next b.description + " (" + unavailable + ")" if index.nil?
+      post = @posts[index]
+      label = p_("Forum", "Post %{postnumber} by %{author}")%{:postnumber=>index+1, :author=>post.author}
+      b.description + " (" + label + "): " + post.post[0...100]
     end
     refr=false
-    sel=ListBox.new(bookmarks.map{|b| b.description+" ("+p_("Forum", "Post %{postnumber} by %{author}")%{:postnumber=>b.postnum+1, :author=>@posts[b.postnum].author}+"): "+@posts[b.postnum].post[0...100]}, header: p_("Forum", "Bookmarks"), index: 0, flags: 0, quiet: false)
+    sel=ListBox.new(rows, header: p_("Forum", "Bookmarks"), index: 0, flags: 0, quiet: false)
     bookmarks.each_with_index do |b,i|
+      next if b.postnum.nil?
       post=@posts[b.postnum]
       sel.set_item_audio(i, post.audio_url) if post!=nil && post.respond_to?(:audio_url) && post.audio_url.to_s!=""
     end
@@ -5617,8 +5623,13 @@ form.wait
     loop do
       loop_update
       sel.update
-      if sel.selected?
-        @form.index=bookmarks[sel.index].postnum * POST_FIELDS
+      if sel.selected? && !bookmarks.empty?
+        index = bookmarks[sel.index].postnum
+        if index.nil?
+          alert(unavailable)
+          next
+        end
+        @form.index=index * POST_FIELDS
         @form.focus
         break
         end
