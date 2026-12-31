@@ -197,7 +197,7 @@ module EltenAPI
       PERCENT = "%".freeze
       NO_FIELDS = [].freeze
       FORMAT_TOKEN = /(%%)|(%\{[^}]*\})|
-        %(?:<([^>]*)>|([1-9]\d*)\$)?[-+ #0]*(\d+|\*(?:[1-9]\d*\$)?)?
+        %(?:<([^>]*)>|([1-9]\d*)\$)?(?![ ][a-zA-Z])[-+ #0]*(\d+|\*(?:[1-9]\d*\$)?)?
         (?:\.(\d*|\*(?:[1-9]\d*\$)?))?([bBdiouxXeEfgGaAcps])|(%)/x
 
       def initialize(data, label = nil)
