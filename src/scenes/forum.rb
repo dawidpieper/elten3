@@ -3877,6 +3877,7 @@ class Scene_Forum_Thread
   include ForumSceneClient
 
   POST_FIELDS = 5
+  THREAD_PLAYBACK_BATCH_SIZE = 4096
 
   FORUM_SIGNATURE_MODE_KEY = "ForumSignatureMode"
   FORUM_LIKE_COUNT_SOUND_KEY = "ForumLikeCountSound"
@@ -3933,9 +3934,10 @@ refresh
 return $scene=(@scene || Scene_Forum.new(@thread, @param, @cat, @query, @threadclass, @tag)) if @form==nil
     loop do
       loop_update
-      if @thread_playback_id && @form.index < @posts.size * POST_FIELDS &&
+      playback_id = @thread_playback ? @thread_playback[:sequence].id : @thread_playback_id
+      if playback_id && @form.index < @posts.size * POST_FIELDS &&
           keyboard_binding_pressed?([:space, :shift], first: true) &&
-          current_speechsequence&.id == @thread_playback_id &&
+          current_speechsequence&.id == playback_id &&
           speech_output.pause_supported? && (speech_actived || speech_output.paused?)
         speech_togglepause
         next
@@ -4035,9 +4037,106 @@ return $scene=(@scene || Scene_Forum.new(@thread, @param, @cat, @query, @threadc
         end
       end
       break if $scene != self
+      update_thread_playback if @thread_playback
     end
+  ensure
+    @thread_playback = @thread_playback_id = nil
   end
   
+  private def thread_playback_posts(first_post, separator)
+    @posts.drop(first_post).lazy.with_index.map do |post, position|
+      parts = []
+      if separator && position.positive?
+        parts << EltenAPI::SpeechCommands::SoundCommand.new("signal", immediate: false)
+      end
+      parts << "#{post.author}\r\n#{post.post}\r\n#{post.date}\r\n\r\n"
+    end
+  end
+
+  private def thread_playback_batches(posts)
+    Enumerator.new do |batches|
+      parts = []
+      length = 0
+      posts.each do |post_parts|
+        text = EltenLink.legacy_line_to_text(post_parts.last)
+        remaining = text.length
+        if length.positive? && length + remaining > THREAD_PLAYBACK_BATCH_SIZE
+          batches << EltenAPI::SpeechSequence.new(parts)
+          parts = []
+          length = 0
+        end
+        parts.concat(post_parts[0...-1])
+        while remaining > THREAD_PLAYBACK_BATCH_SIZE
+          split = thread_playback_split(text)
+          parts << text[0, split]
+          batches << EltenAPI::SpeechSequence.new(parts)
+          parts = []
+          text = text[split..]
+          remaining -= split
+        end
+        parts << text
+        length += remaining
+      end
+      batches << EltenAPI::SpeechSequence.new(parts) unless parts.empty?
+    end
+  end
+
+  private def thread_playback_split(text)
+    limit = THREAD_PLAYBACK_BATCH_SIZE
+    prefix = text[0, limit]
+    paragraph = prefix.rindex(/(?<=\n)\r?\n/)
+    return prefix.index("\n", paragraph) + 1 if paragraph && paragraph >= limit / 2
+
+    sentence = prefix.rindex(/[.!?](?=[[:space:]])/)
+    return sentence + 1 if sentence && sentence >= limit / 2
+
+    space = prefix.rindex(/[[:space:]&&[^\r]]/)
+    return space + 1 if space && space >= limit / 2
+
+    length = 0
+    text[0, limit + 1].each_grapheme_cluster do |cluster|
+      break if length + cluster.length > limit
+
+      length += cluster.length
+    end
+    length.positive? ? length : limit
+  end
+
+  private def start_thread_playback(output, posts)
+    @thread_playback = nil
+    batches = thread_playback_batches(posts)
+    sequence = batches.next
+    return unless queue_speech_sequence(sequence)
+
+    @thread_playback = { batches: batches, sequence: sequence, output: output, voice: SpeechOutput.configured_voice }
+  rescue StopIteration
+    nil
+  end
+
+  private def update_thread_playback
+    playback = @thread_playback
+    sequence = playback[:sequence]
+    output = playback[:output]
+    if !current_speechsequence.equal?(sequence) || playback[:voice] != SpeechOutput.configured_voice
+      @thread_playback = nil
+      return
+    end
+
+    case output.sequence_completion(sequence.id)
+    when :pending
+      return
+    when :completed
+      next_sequence = playback[:batches].next
+      if queue_speech_sequence(next_sequence, after: sequence)
+        playback[:sequence] = next_sequence
+        return
+      end
+    end
+    @thread_playback = nil
+  rescue StopIteration
+    @thread_playback = nil
+  end
+
   def question_display_button(post)
     return nil unless post.questions_count > 0
     label = post.questions_count == 1 ? p_("Forum", "Show attached question") : p_("Forum", "Show attached questions")
@@ -4212,6 +4311,7 @@ loop do
       end
   
   def refresh(after_unconfirmed_reply: false, focus_post_id: nil)
+    @thread_playback = @thread_playback_id = nil
     keep_reply = after_unconfirmed_reply || focus_post_id
     reply_fields = @form.fields.drop(@postscount * POST_FIELDS) if keep_reply
     pretext=""
@@ -4688,16 +4788,16 @@ if post.edited && !post.locked
     if @form.index < @posts.size * POST_FIELDS
       if @type!=2
       menu.option(p_("Forum", "Listen to the thread"), nil, ";") {
+        @thread_playback = @thread_playback_id = nil
         separator = LocalConfig["ForumThreadPostSeparator", @type != 0, type: :bool]
         if @type == 0 && speech_indexes_supported?
-          parts = []
-          @posts.drop(@form.index / POST_FIELDS).each do |post|
-            if separator && !parts.empty?
-              parts << EltenAPI::SpeechCommands::SoundCommand.new("signal", immediate: false)
-            end
-            parts << "#{post.author}\r\n#{post.post}\r\n#{post.date}\r\n\r\n"
+          output = speech_output
+          parts = thread_playback_posts(@form.index / POST_FIELDS, separator)
+          if output.sequence_completion_supported?
+            start_thread_playback(output, parts)
+          else
+            @thread_playback_id = speak(EltenAPI::SpeechSequence.new(parts.to_a.flatten(1)), limit: 0)&.id
           end
-          @thread_playback_id = speak(EltenAPI::SpeechSequence.new(parts), limit: 0)&.id
         else
           cur = @form.index / POST_FIELDS - 1
           started = false
