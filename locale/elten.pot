@@ -8,8 +8,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Elten 3.0\n"
 "Report-Msgid-Bugs-To: dawidpieper@o2.pl\n"
-"POT-Creation-Date: 2026-12-31 22:55+0100\n"
-"PO-Revision-Date: 2026-12-31 22:55+0100\n"
+"POT-Creation-Date: 2026-12-31 23:31+0100\n"
+"PO-Revision-Date: 2026-12-31 23:31+0100\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -40,11 +40,11 @@ msgstr ""
 #: src/eapi/eltensrv/users.rb:103 src/eapi/quickactions.rb:33
 #: src/eapi/quickactions.rb:48 src/eapi/quickactions.rb:212
 #: src/eapi/task_timer_prompt.rb:167 src/scenes/account.rb:551
-#: src/scenes/account.rb:609 src/scenes/account.rb:907
-#: src/scenes/account.rb:915 src/scenes/account.rb:926
-#: src/scenes/account.rb:954 src/scenes/account.rb:1010
-#: src/scenes/account.rb:1032 src/scenes/account.rb:1059
-#: src/scenes/account.rb:1076 src/scenes/account.rb:1126
+#: src/scenes/account.rb:609 src/scenes/account.rb:913
+#: src/scenes/account.rb:921 src/scenes/account.rb:932
+#: src/scenes/account.rb:960 src/scenes/account.rb:1016
+#: src/scenes/account.rb:1038 src/scenes/account.rb:1065
+#: src/scenes/account.rb:1082 src/scenes/account.rb:1132
 #: src/scenes/admins.rb:67 src/scenes/auctions.rb:35
 #: src/scenes/authentication.rb:18 src/scenes/authentication.rb:63
 #: src/scenes/authentication.rb:111 src/scenes/authentication.rb:126
@@ -134,8 +134,8 @@ msgstr ""
 #: src/eapi/invisibleinterface/service.rb:832
 #: src/eapi/invisibleinterface/service.rb:849 src/eapi/program_settings.rb:198
 #: src/eapi/speechtofile.rb:146 src/eapi/speechtofile.rb:174
-#: src/scenes/account.rb:133 src/scenes/account.rb:998
-#: src/scenes/account.rb:1099 src/scenes/ban.rb:26 src/scenes/ban.rb:119
+#: src/scenes/account.rb:133 src/scenes/account.rb:1004
+#: src/scenes/account.rb:1105 src/scenes/ban.rb:26 src/scenes/ban.rb:119
 #: src/scenes/blog.rb:314 src/scenes/blog.rb:1285 src/scenes/blog.rb:1487
 #: src/scenes/blog.rb:1606 src/scenes/blog.rb:1665 src/scenes/blog.rb:1797
 #: src/scenes/blog.rb:2235 src/scenes/blog.rb:2769 src/scenes/blog.rb:2900
@@ -171,7 +171,7 @@ msgstr ""
 #: src/scenes/tasks.rb:42 src/scenes/tasks.rb:150 src/scenes/tasks.rb:199
 #: src/scenes/tasks.rb:374 src/scenes/tasks.rb:702 src/scenes/tasks.rb:799
 #: src/ui/controls/date_button.rb:34 src/ui/controls/edit_box.rb:548
-#: src/ui/controls/edit_box.rb:659 src/ui/controls/edit_box.rb:763
+#: src/ui/controls/edit_box.rb:661 src/ui/controls/edit_box.rb:765
 #: src/ui/controls/opus_record_button.rb:226
 #: src/ui/controls/opus_record_button.rb:305
 #: src/ui/controls/opus_record_button.rb:368
@@ -185,7 +185,7 @@ msgctxt "EAPI_Common"
 msgid "Hide program in Tray"
 msgstr ""
 
-#: src/eapi/common/__common.rb:18 src/scenes/account.rb:937
+#: src/eapi/common/__common.rb:18 src/scenes/account.rb:943
 #: src/scenes/authentication.rb:24 src/scenes/authentication.rb:26
 #: src/scenes/forgotpassword.rb:32 src/scenes/loading.rb:300
 msgid "Exit"
@@ -903,7 +903,7 @@ msgid "The attachment has been downloaded."
 msgstr ""
 
 #: src/eapi/eltensrv/attachments.rb:106 src/eapi/network.rb:75
-#: src/scenes/account.rb:1119 src/ui/controls/player.rb:286
+#: src/scenes/account.rb:1125 src/ui/controls/player.rb:286
 msgctxt "EAPI_Network"
 msgid "The file already exists. Do you want to overwrite it?"
 msgstr ""
@@ -1407,7 +1407,7 @@ msgctxt "MainMenu"
 msgid "Menu"
 msgstr ""
 
-#: src/eapi/mainmenu.rb:51 src/ui/controls/edit_box.rb:636
+#: src/eapi/mainmenu.rb:51 src/ui/controls/edit_box.rb:638
 #: src/ui/controls/files_tree.rb:422 src/ui/form.rb:238 src/ui/form.rb:240
 msgid "Context menu"
 msgstr ""
@@ -1732,538 +1732,548 @@ msgctxt "MainMenu"
 msgid "Window %{number}"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:69
+#: src/eapi/notificationgroups.rb:70
 msgctxt "Notifications"
 msgid "%{user} started a voice call in %{group}."
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:78
+#: src/eapi/notificationgroups.rb:79
 msgctxt "Notifications"
 msgid "%{owner} shared the note “%{name}” with you."
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:88
+#: src/eapi/notificationgroups.rb:89
 msgctxt "Notifications"
 msgid "You now have moderator privileges in the group %{group}."
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:90
+#: src/eapi/notificationgroups.rb:91
 msgctxt "Notifications"
 msgid "You now have administrator privileges in the group %{group}."
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:486
+#: src/eapi/notificationgroups.rb:487
 msgctxt "Notifications"
 msgid "Update available (%{version})"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:578
+#: src/eapi/notificationgroups.rb:579
 msgctxt "Notifications"
 msgid "Description"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:578
+#: src/eapi/notificationgroups.rb:579
 msgctxt "Notifications"
 msgid "Count"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:578
+#: src/eapi/notificationgroups.rb:579
 msgctxt "Notifications"
 msgid "Type"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:589
+#: src/eapi/notificationgroups.rb:590
 msgctxt "Notifications"
 msgid "New"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:656
+#: src/eapi/notificationgroups.rb:659
 msgctxt "Notifications"
 msgid "Notification"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:667
+#: src/eapi/notificationgroups.rb:670
 msgctxt "Notifications"
 msgid "Messages"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:669
+#: src/eapi/notificationgroups.rb:672
 msgctxt "Notifications"
 msgid "Group voice calls"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:671
+#: src/eapi/notificationgroups.rb:674
 msgctxt "Notifications"
 msgid "Followed threads"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:673 src/eapi/notificationgroups.rb:675
+#: src/eapi/notificationgroups.rb:676 src/eapi/notificationgroups.rb:678
 msgctxt "Notifications"
 msgid "Followed forums"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:677
+#: src/eapi/notificationgroups.rb:680
 msgctxt "Notifications"
 msgid "Forum mentions"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:679
+#: src/eapi/notificationgroups.rb:682
 msgctxt "Notifications"
 msgid "Thread transfer offers"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:681
+#: src/eapi/notificationgroups.rb:684
 msgctxt "Notifications"
 msgid "Forum post reports"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:683
+#: src/eapi/notificationgroups.rb:686
 msgctxt "Notifications"
 msgid "Forum post report results"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:685
+#: src/eapi/notificationgroups.rb:688
 msgctxt "Notifications"
 msgid "Contacts"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:687
+#: src/eapi/notificationgroups.rb:690
 msgctxt "Notifications"
 msgid "Birthdays"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:689
+#: src/eapi/notificationgroups.rb:692 src/scenes/account.rb:703
+msgctxt "AccountStatistics"
+msgid "Activity statistics"
+msgstr ""
+
+#: src/eapi/notificationgroups.rb:694
 msgctxt "Notifications"
 msgid "Shared notes"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:691
+#: src/eapi/notificationgroups.rb:696
 msgctxt "Notifications"
 msgid "Calendar reminders"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:693
+#: src/eapi/notificationgroups.rb:698
 msgctxt "Notifications"
 msgid "Task reminders"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:695
+#: src/eapi/notificationgroups.rb:700
 msgctxt "Notifications"
 msgid "Followed blogs"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:697
+#: src/eapi/notificationgroups.rb:702
 msgctxt "Notifications"
 msgid "Blog comments"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:699
+#: src/eapi/notificationgroups.rb:704
 msgctxt "Notifications"
 msgid "Followed blog posts"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:701
+#: src/eapi/notificationgroups.rb:706
 msgctxt "Notifications"
 msgid "Blog followers"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:703
+#: src/eapi/notificationgroups.rb:708
 msgctxt "Notifications"
 msgid "Blog mentions"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:705
+#: src/eapi/notificationgroups.rb:710
 msgctxt "Notifications"
 msgid "Group invitations"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:707
+#: src/eapi/notificationgroups.rb:712
 msgctxt "Notifications"
 msgid "Group roles"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:709
+#: src/eapi/notificationgroups.rb:714
 msgctxt "Notifications"
 msgid "Online monitors"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:711
+#: src/eapi/notificationgroups.rb:716
 msgctxt "Notifications"
 msgid "Programs"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:713
+#: src/eapi/notificationgroups.rb:718
 msgctxt "Notifications"
 msgid "Program updates"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:715
+#: src/eapi/notificationgroups.rb:720
 msgctxt "Notifications"
 msgid "Updates"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:717
+#: src/eapi/notificationgroups.rb:722
 msgctxt "Notifications"
 msgid "Other"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:762
+#: src/eapi/notificationgroups.rb:763
+msgctxt "Notifications"
+msgid "Your activity statistics for %{year} are now available."
+msgstr ""
+
+#: src/eapi/notificationgroups.rb:769
 msgctxt "Notifications"
 msgid "Calendar reminder: %{event}, %{time}"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:766
+#: src/eapi/notificationgroups.rb:773
 msgctxt "Notifications"
 msgid "Task reminder: %{task}, %{date}"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:793
+#: src/eapi/notificationgroups.rb:800
 msgctxt "Notifications"
 msgid "%{sender} sent a new message to %{group}: %{subject}"
 msgid_plural "%{sender} sent new messages to %{group}: %{subject}"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/eapi/notificationgroups.rb:795
+#: src/eapi/notificationgroups.rb:802
 msgctxt "Notifications"
 msgid "%{sender} sent a new message: %{subject}"
 msgid_plural "%{sender} sent new messages: %{subject}"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/eapi/notificationgroups.rb:799
+#: src/eapi/notificationgroups.rb:806
 msgctxt "Notifications"
 msgid "%{sender} sent a new message to %{group}"
 msgid_plural "%{sender} sent new messages to %{group}"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/eapi/notificationgroups.rb:801
+#: src/eapi/notificationgroups.rb:808
 msgctxt "Notifications"
 msgid "%{sender} sent a new message"
 msgid_plural "%{sender} sent new messages"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/eapi/notificationgroups.rb:811
+#: src/eapi/notificationgroups.rb:818
 msgctxt "Notifications"
 msgid "%{thread}: new post by %{authors} in a thread you follow"
 msgid_plural "%{thread}: new posts by %{authors} in a thread you follow"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/eapi/notificationgroups.rb:813
+#: src/eapi/notificationgroups.rb:820
 msgctxt "Notifications"
 msgid "%{thread}: new post in a thread you follow"
 msgid_plural "%{thread}: new posts in a thread you follow"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/eapi/notificationgroups.rb:824
+#: src/eapi/notificationgroups.rb:831
 msgctxt "Notifications"
 msgid "%{thread}: new thread started by %{authors} in %{forum}, a forum you follow"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:826
+#: src/eapi/notificationgroups.rb:833
 msgctxt "Notifications"
 msgid "%{thread}: new thread in %{forum}, a forum you follow"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:828
+#: src/eapi/notificationgroups.rb:835
 msgctxt "Notifications"
 msgid "%{thread}: new thread started by %{authors} in a forum you follow"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:830
+#: src/eapi/notificationgroups.rb:837
 msgctxt "Notifications"
 msgid "%{thread}: new thread in a forum you follow"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:841
+#: src/eapi/notificationgroups.rb:848
 msgctxt "Notifications"
 msgid "%{thread}: new post by %{authors} in %{forum}, a forum you follow"
 msgid_plural "%{thread}: new posts by %{authors} in %{forum}, a forum you follow"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/eapi/notificationgroups.rb:843
+#: src/eapi/notificationgroups.rb:850
 msgctxt "Notifications"
 msgid "%{thread}: new post in %{forum}, a forum you follow"
 msgid_plural "%{thread}: new posts in %{forum}, a forum you follow"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/eapi/notificationgroups.rb:845
+#: src/eapi/notificationgroups.rb:852
 msgctxt "Notifications"
 msgid "%{thread}: new post by %{authors} in a forum you follow"
 msgid_plural "%{thread}: new posts by %{authors} in a forum you follow"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/eapi/notificationgroups.rb:847
+#: src/eapi/notificationgroups.rb:854
 msgctxt "Notifications"
 msgid "%{thread}: new post in a forum you follow"
 msgid_plural "%{thread}: new posts in a forum you follow"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/eapi/notificationgroups.rb:858
+#: src/eapi/notificationgroups.rb:865
 msgctxt "Notifications"
 msgid "%{author} sent you a forum mention in %{thread}"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:859
+#: src/eapi/notificationgroups.rb:866
 msgctxt "Notifications"
 msgid "%{author} sent you a forum mention in %{thread}: %{message}"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:861
+#: src/eapi/notificationgroups.rb:868
 msgctxt "Notifications"
 msgid "%{author} sent you a forum mention"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:862
+#: src/eapi/notificationgroups.rb:869
 msgctxt "Notifications"
 msgid "%{author} sent you a forum mention: %{message}"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:873
+#: src/eapi/notificationgroups.rb:880
 msgctxt "Notifications"
 msgid "%{thread} from %{forum} has been offered to the group %{group}"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:875
+#: src/eapi/notificationgroups.rb:882
 msgctxt "Notifications"
 msgid "%{thread} has been offered to the group %{group}"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:877
+#: src/eapi/notificationgroups.rb:884
 msgctxt "Notifications"
 msgid "%{thread} has been offered to one of your groups"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:888
+#: src/eapi/notificationgroups.rb:895
 msgctxt "Notifications"
 msgid "%{reporter} reported a post in %{thread}"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:890
+#: src/eapi/notificationgroups.rb:897
 msgctxt "Notifications"
 msgid "%{reporter} reported a forum post"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:892
+#: src/eapi/notificationgroups.rb:899
 msgctxt "Notifications"
 msgid "A post in %{thread} was reported"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:894
+#: src/eapi/notificationgroups.rb:901
 msgctxt "Notifications"
 msgid "%{title}: %{comment}"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:904
+#: src/eapi/notificationgroups.rb:911
 msgctxt "Notifications"
 msgid "%{moderator} accepted your report in %{thread}"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:904
+#: src/eapi/notificationgroups.rb:911
 msgctxt "Notifications"
 msgid "%{moderator} rejected your report in %{thread}"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:906
+#: src/eapi/notificationgroups.rb:913
 msgctxt "Notifications"
 msgid "Your report in %{thread} was rejected"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:906
+#: src/eapi/notificationgroups.rb:913
 msgctxt "Notifications"
 msgid "Your report in %{thread} was accepted"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:908
+#: src/eapi/notificationgroups.rb:915
 msgctxt "Notifications"
 msgid "Your forum post report was rejected"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:908
+#: src/eapi/notificationgroups.rb:915
 msgctxt "Notifications"
 msgid "Your forum post report was accepted"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:911
+#: src/eapi/notificationgroups.rb:918
 msgctxt "Notifications"
 msgid "%{title}. The suggested action was applied"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:913
+#: src/eapi/notificationgroups.rb:920
 msgctxt "Notifications"
 msgid "%{title}. Response: %{response}"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:926
+#: src/eapi/notificationgroups.rb:933
 msgctxt "Notifications"
 msgid "%{blog}, a blog you follow, has a new post: %{post}"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:938
+#: src/eapi/notificationgroups.rb:945
 msgctxt "Notifications"
 msgid "%{post}, a post you follow on %{blog}, has a new comment from %{authors}"
 msgid_plural "%{post}, a post you follow on %{blog}, has new comments from %{authors}"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/eapi/notificationgroups.rb:940
+#: src/eapi/notificationgroups.rb:947
 msgctxt "Notifications"
 msgid "%{post}, a post you follow on %{blog}, has a new comment"
 msgid_plural "%{post}, a post you follow on %{blog}, has new comments"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/eapi/notificationgroups.rb:944
+#: src/eapi/notificationgroups.rb:951
 msgctxt "Notifications"
 msgid "%{post}, your post on %{blog}, has a new comment from %{authors}"
 msgid_plural "%{post}, your post on %{blog}, has new comments from %{authors}"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/eapi/notificationgroups.rb:946
+#: src/eapi/notificationgroups.rb:953
 msgctxt "Notifications"
 msgid "%{post}, your post on %{blog}, has a new comment"
 msgid_plural "%{post}, your post on %{blog}, has new comments"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/eapi/notificationgroups.rb:956
+#: src/eapi/notificationgroups.rb:963
 msgctxt "Notifications"
 msgid "%{author} sent you a blog mention in %{post}"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:957
+#: src/eapi/notificationgroups.rb:964
 msgctxt "Notifications"
 msgid "%{author} sent you a blog mention in %{post}: %{message}"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:966
+#: src/eapi/notificationgroups.rb:973
 msgctxt "Notifications"
 msgid "Blog %{blog} has a new follower: %{users}"
 msgid_plural "Blog %{blog} has new followers: %{users}"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/eapi/notificationgroups.rb:973
+#: src/eapi/notificationgroups.rb:980
 msgctxt "Notifications"
 msgid "%{user} added you to their contacts"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:980
+#: src/eapi/notificationgroups.rb:987
 msgctxt "Notifications"
 msgid "It is %{user}'s birthday today"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:990
+#: src/eapi/notificationgroups.rb:997
 msgctxt "Notifications"
 msgid "%{inviter} invited you to join the group %{group}"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:992
+#: src/eapi/notificationgroups.rb:999
 msgctxt "Notifications"
 msgid "You have been invited to join the group %{group}"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:999
+#: src/eapi/notificationgroups.rb:1006
 msgctxt "Notifications"
 msgid "%{user} came online"
 msgid_plural "%{user} came online more than once"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/eapi/notificationgroups.rb:1051
+#: src/eapi/notificationgroups.rb:1058
 msgctxt "Notifications"
 msgid "and others"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:1054
+#: src/eapi/notificationgroups.rb:1061
 msgctxt "Notifications"
 msgid "and"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:1085
+#: src/eapi/notificationgroups.rb:1092
 msgctxt "Notifications"
 msgid "A new Elten version is available"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:1087
+#: src/eapi/notificationgroups.rb:1094
 msgctxt "Notifications"
 msgid "A new Elten version is available: %{version}"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:1099
+#: src/eapi/notificationgroups.rb:1106
 msgctxt "Notifications"
 msgid "Automatic program update failed"
 msgid_plural "Automatic program updates failed"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/eapi/notificationgroups.rb:1100
+#: src/eapi/notificationgroups.rb:1107
 msgctxt "Notifications"
 msgid "Automatic update failed: %{programs}"
 msgid_plural "Automatic updates failed: %{programs}"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/eapi/notificationgroups.rb:1103
+#: src/eapi/notificationgroups.rb:1110
 msgctxt "Notifications"
 msgid "A program update is available"
 msgid_plural "Program updates are available"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/eapi/notificationgroups.rb:1105
+#: src/eapi/notificationgroups.rb:1112
 msgctxt "Notifications"
 msgid "A program update is available: %{programs}"
 msgid_plural "Program updates are available: %{programs}"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/eapi/notificationgroups.rb:1244
+#: src/eapi/notificationgroups.rb:1253
 msgctxt "Notifications"
 msgid "The moderator is not available."
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:1247
+#: src/eapi/notificationgroups.rb:1256
 msgctxt "Notifications"
 msgid "Would you like to write a private message to %{moderator}?"
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:1347
+#: src/eapi/notificationgroups.rb:1356
 msgctxt "Notifications"
 msgid ""
 "Could not mark notifications as read. Check your internet connection and try a"
 "gain."
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:1349
+#: src/eapi/notificationgroups.rb:1358
 msgctxt "Notifications"
 msgid ""
 "The server took too long to confirm whether notifications were marked as read."
 " Refresh the list to check."
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:1351
+#: src/eapi/notificationgroups.rb:1360
 msgctxt "Notifications"
 msgid ""
 "The server returned an invalid response. Refresh the list to check which notif"
 "ications were marked as read."
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:1353
+#: src/eapi/notificationgroups.rb:1362
 msgctxt "Notifications"
 msgid "Please sign in again to mark notifications as read."
 msgstr ""
 
-#: src/eapi/notificationgroups.rb:1355
+#: src/eapi/notificationgroups.rb:1364
 msgctxt "Notifications"
 msgid "Could not mark notifications as read. Please try again later."
 msgstr ""
@@ -2788,7 +2798,7 @@ msgid "Bitrate"
 msgstr ""
 
 #: src/eapi/speechtofile.rb:145 src/scenes/account.rb:132
-#: src/scenes/account.rb:1098 src/scenes/blog.rb:1486 src/scenes/blog.rb:1606
+#: src/scenes/account.rb:1104 src/scenes/blog.rb:1486 src/scenes/blog.rb:1606
 #: src/scenes/blog.rb:1796 src/scenes/calendar.rb:97 src/scenes/calendar.rb:266
 #: src/scenes/calendar.rb:447 src/scenes/calendar.rb:1175
 #: src/scenes/clock.rb:11 src/scenes/clock.rb:68 src/scenes/conference.rb:1149
@@ -2845,12 +2855,12 @@ msgstr ""
 
 #: src/eapi/spellcheckdictionary.rb:39
 msgctxt "SpellCheckDictionary"
-msgid "No"
+msgid "Yes"
 msgstr ""
 
 #: src/eapi/spellcheckdictionary.rb:39
 msgctxt "SpellCheckDictionary"
-msgid "Yes"
+msgid "No"
 msgstr ""
 
 #: src/eapi/task_timer.rb:189
@@ -3496,8 +3506,8 @@ msgstr ""
 
 #: src/scenes/account.rb:445 src/scenes/account.rb:480
 #: src/scenes/account.rb:520 src/scenes/account.rb:631
-#: src/scenes/account.rb:902 src/scenes/account.rb:1002
-#: src/scenes/account.rb:1054 src/scenes/account.rb:1071
+#: src/scenes/account.rb:908 src/scenes/account.rb:1008
+#: src/scenes/account.rb:1060 src/scenes/account.rb:1077
 msgctxt "Account"
 msgid "Enter your password."
 msgstr ""
@@ -3607,184 +3617,179 @@ msgctxt "Account"
 msgid "Last logins"
 msgstr ""
 
-#: src/scenes/account.rb:666
+#: src/scenes/account.rb:670
 msgctxt "AccountStatistics"
 msgid "The activity statistics could not be downloaded."
 msgstr ""
 
-#: src/scenes/account.rb:671
+#: src/scenes/account.rb:675
 msgctxt "AccountStatistics"
 msgid ""
 "Your activity statistics are being prepared. They should be available within a"
 "n hour."
 msgstr ""
 
-#: src/scenes/account.rb:688
+#: src/scenes/account.rb:693
 msgctxt "AccountStatistics"
 msgid "Year"
 msgstr ""
 
-#: src/scenes/account.rb:689 src/scenes/account.rb:713
+#: src/scenes/account.rb:694 src/scenes/account.rb:719
 msgctxt "AccountStatistics"
 msgid "Forum posts"
 msgstr ""
 
-#: src/scenes/account.rb:690
+#: src/scenes/account.rb:695
 msgctxt "AccountStatistics"
 msgid "Messages"
 msgstr ""
 
-#: src/scenes/account.rb:691 src/scenes/account.rb:717
+#: src/scenes/account.rb:696 src/scenes/account.rb:723
 msgctxt "AccountStatistics"
 msgid "Blog posts"
 msgstr ""
 
-#: src/scenes/account.rb:692
+#: src/scenes/account.rb:697
 msgctxt "AccountStatistics"
 msgid "Blog comments"
 msgstr ""
 
-#: src/scenes/account.rb:693
+#: src/scenes/account.rb:698
 msgctxt "AccountStatistics"
 msgid "Conferences"
 msgstr ""
 
-#: src/scenes/account.rb:694 src/scenes/account.rb:722
+#: src/scenes/account.rb:699 src/scenes/account.rb:728
 msgctxt "AccountStatistics"
 msgid "Logins"
 msgstr ""
 
-#: src/scenes/account.rb:698
-msgctxt "AccountStatistics"
-msgid "Activity statistics"
-msgstr ""
-
-#: src/scenes/account.rb:714
+#: src/scenes/account.rb:720
 msgctxt "AccountStatistics"
 msgid "Forum threads"
 msgstr ""
 
-#: src/scenes/account.rb:715 src/scenes/account.rb:813
+#: src/scenes/account.rb:721 src/scenes/account.rb:819
 msgctxt "AccountStatistics"
 msgid "Messages sent"
 msgstr ""
 
-#: src/scenes/account.rb:716 src/scenes/account.rb:813
+#: src/scenes/account.rb:722 src/scenes/account.rb:819
 msgctxt "AccountStatistics"
 msgid "Messages received"
 msgstr ""
 
-#: src/scenes/account.rb:718
+#: src/scenes/account.rb:724
 msgctxt "AccountStatistics"
 msgid "Blog comments received"
 msgstr ""
 
-#: src/scenes/account.rb:719
+#: src/scenes/account.rb:725
 msgctxt "AccountStatistics"
 msgid "Comments written on other blogs"
 msgstr ""
 
-#: src/scenes/account.rb:720
+#: src/scenes/account.rb:726
 msgctxt "AccountStatistics"
 msgid "Time in conferences"
 msgstr ""
 
-#: src/scenes/account.rb:721
+#: src/scenes/account.rb:727
 msgctxt "AccountStatistics"
 msgid "Time in private calls"
 msgstr ""
 
-#: src/scenes/account.rb:723
+#: src/scenes/account.rb:729
 msgctxt "AccountStatistics"
 msgid "Feed posts"
 msgstr ""
 
-#: src/scenes/account.rb:724
+#: src/scenes/account.rb:730
 msgctxt "AccountStatistics"
 msgid "Feed responses"
 msgstr ""
 
-#: src/scenes/account.rb:725
+#: src/scenes/account.rb:731
 msgctxt "AccountStatistics"
 msgid "Mentions on the feed"
 msgstr ""
 
-#: src/scenes/account.rb:726
+#: src/scenes/account.rb:732
 msgctxt "AccountStatistics"
 msgid "Forum mentions sent"
 msgstr ""
 
-#: src/scenes/account.rb:727
+#: src/scenes/account.rb:733
 msgctxt "AccountStatistics"
 msgid "Forum mentions received"
 msgstr ""
 
-#: src/scenes/account.rb:748 src/scenes/account.rb:758
+#: src/scenes/account.rb:754 src/scenes/account.rb:764
 msgctxt "AccountStatistics"
 msgid "Statistics for %{year}"
 msgstr ""
 
-#: src/scenes/account.rb:754 src/scenes/conference.rb:347
+#: src/scenes/account.rb:760 src/scenes/conference.rb:347
 msgctxt "Conference"
 msgid "Copy to clipboard"
 msgstr ""
 
-#: src/scenes/account.rb:755
+#: src/scenes/account.rb:761
 msgctxt "AccountStatistics"
 msgid "Close"
 msgstr ""
 
-#: src/scenes/account.rb:763 src/scenes/conference.rb:349
+#: src/scenes/account.rb:769 src/scenes/conference.rb:349
 #: src/scenes/programs.rb:460 src/scenes/programs.rb:1766
 msgid "Copied"
 msgstr ""
 
-#: src/scenes/account.rb:787
+#: src/scenes/account.rb:793
 msgctxt "AccountStatistics"
 msgid "Most frequently used forums"
 msgstr ""
 
-#: src/scenes/account.rb:811
+#: src/scenes/account.rb:817
 msgctxt "AccountStatistics"
 msgid "Most frequent correspondents"
 msgstr ""
 
-#: src/scenes/account.rb:826
+#: src/scenes/account.rb:832
 msgctxt "AccountStatistics"
 msgid "Most frequent commenters"
 msgstr ""
 
-#: src/scenes/account.rb:839
+#: src/scenes/account.rb:845
 msgctxt "AccountStatistics"
 msgid "Most frequently commented blogs"
 msgstr ""
 
-#: src/scenes/account.rb:851
+#: src/scenes/account.rb:857
 msgctxt "AccountStatistics"
 msgid "Details"
 msgstr ""
 
-#: src/scenes/account.rb:852
+#: src/scenes/account.rb:858
 msgctxt "AccountStatistics"
 msgid "No additional details are available for this year."
 msgstr ""
 
-#: src/scenes/account.rb:884
+#: src/scenes/account.rb:890
 msgctxt "AccountStatistics"
 msgid "No data"
 msgstr ""
 
-#: src/scenes/account.rb:887
+#: src/scenes/account.rb:893
 msgctxt "AccountStatistics"
 msgid "New activity"
 msgstr ""
 
-#: src/scenes/account.rb:896
+#: src/scenes/account.rb:902
 msgctxt "AccountStatistics"
 msgid "%{hours} h %{minutes} min"
 msgstr ""
 
-#: src/scenes/account.rb:911
+#: src/scenes/account.rb:917
 msgctxt "Account"
 msgid ""
 "You can configure Elten to notify you by email about changes to your account a"
@@ -3792,34 +3797,34 @@ msgid ""
 "ou want to verify it now?"
 msgstr ""
 
-#: src/scenes/account.rb:935
+#: src/scenes/account.rb:941
 msgctxt "Account"
 msgid "Enable mail events reporting"
 msgstr ""
 
-#: src/scenes/account.rb:935
+#: src/scenes/account.rb:941
 msgctxt "Account"
 msgid "Disable mail events reporting"
 msgstr ""
 
-#: src/scenes/account.rb:936
+#: src/scenes/account.rb:942
 msgctxt "Account"
 msgid "Mail events reporting is enabled."
 msgstr ""
 
-#: src/scenes/account.rb:936
+#: src/scenes/account.rb:942
 msgctxt "Account"
 msgid ""
 "Email event reporting is disabled. If you wish, you can enable it to receive i"
 "nformation about changes to your account and logins from new devices by email."
 msgstr ""
 
-#: src/scenes/account.rb:970
+#: src/scenes/account.rb:976
 msgctxt "Account"
 msgid "The verification code has been sent to you via E-mail. Please type it here."
 msgstr ""
 
-#: src/scenes/account.rb:980
+#: src/scenes/account.rb:986
 msgctxt "Account"
 msgid ""
 "Archiving your account will have the following effects:\n"
@@ -3844,89 +3849,89 @@ msgid ""
 " removed data will not be restored."
 msgstr ""
 
-#: src/scenes/account.rb:996
+#: src/scenes/account.rb:1002
 msgctxt "Account"
 msgid "Information"
 msgstr ""
 
-#: src/scenes/account.rb:997
+#: src/scenes/account.rb:1003
 msgctxt "Account"
 msgid "Continue"
 msgstr ""
 
-#: src/scenes/account.rb:1006
+#: src/scenes/account.rb:1012
 msgctxt "Account"
 msgid "Are you sure you want to archive this account?"
 msgstr ""
 
-#: src/scenes/account.rb:1014
+#: src/scenes/account.rb:1020
 msgctxt "Account"
 msgid "Account archived"
 msgstr ""
 
-#: src/scenes/account.rb:1036
+#: src/scenes/account.rb:1042
 msgctxt "Account"
 msgid "No data export is available"
 msgstr ""
 
-#: src/scenes/account.rb:1038
+#: src/scenes/account.rb:1044
 msgctxt "Account"
 msgid ""
 "The export of your account data is currently being prepared. This may take up "
 "to some hours. Please return here later."
 msgstr ""
 
-#: src/scenes/account.rb:1040
+#: src/scenes/account.rb:1046
 msgctxt "Account"
 msgid "Export date"
 msgstr ""
 
-#: src/scenes/account.rb:1040
+#: src/scenes/account.rb:1046
 msgctxt "Account"
 msgid "Next export available"
 msgstr ""
 
-#: src/scenes/account.rb:1040
+#: src/scenes/account.rb:1046
 msgctxt "Account"
 msgid "The export of your account data is ready."
 msgstr ""
 
-#: src/scenes/account.rb:1043
+#: src/scenes/account.rb:1049
 msgctxt "Account"
 msgid "Export status"
 msgstr ""
 
-#: src/scenes/account.rb:1044
+#: src/scenes/account.rb:1050
 msgctxt "Account"
 msgid "Download data export"
 msgstr ""
 
-#: src/scenes/account.rb:1045
+#: src/scenes/account.rb:1051
 msgctxt "Account"
 msgid "Generate data export"
 msgstr ""
 
-#: src/scenes/account.rb:1046
+#: src/scenes/account.rb:1052
 msgctxt "Account"
 msgid "Close"
 msgstr ""
 
-#: src/scenes/account.rb:1061
+#: src/scenes/account.rb:1067
 msgctxt "Account"
 msgid "Data export queued for processing"
 msgstr ""
 
-#: src/scenes/account.rb:1096
+#: src/scenes/account.rb:1102
 msgctxt "Account"
 msgid "Destination"
 msgstr ""
 
-#: src/scenes/account.rb:1097
+#: src/scenes/account.rb:1103
 msgctxt "Account"
 msgid "File name"
 msgstr ""
 
-#: src/scenes/account.rb:1108
+#: src/scenes/account.rb:1114
 msgctxt "Account"
 msgid "Data export saved"
 msgstr ""
@@ -4673,7 +4678,7 @@ msgctxt "Blog"
 msgid "Could not load this blog post. Please try again later."
 msgstr ""
 
-#: src/scenes/blog.rb:925 src/ui/controls/edit_box.rb:1579
+#: src/scenes/blog.rb:925 src/ui/controls/edit_box.rb:1581
 msgctxt "EAPI_Form"
 msgid "Media"
 msgstr ""
@@ -6782,7 +6787,7 @@ msgctxt "CallHistory"
 msgid "Unanswered"
 msgstr ""
 
-#: src/scenes/changes.rb:154
+#: src/scenes/changes.rb:155
 msgctxt "Changes"
 msgid "Changelog"
 msgstr ""
@@ -11393,7 +11398,7 @@ msgctxt "Forum"
 msgid "All authors"
 msgstr ""
 
-#: src/scenes/forum.rb:4973 src/ui/controls/edit_box.rb:828
+#: src/scenes/forum.rb:4973 src/ui/controls/edit_box.rb:830
 msgctxt "EAPI_Form"
 msgid "No match found."
 msgstr ""
@@ -20748,8 +20753,8 @@ msgid "Opening a link..."
 msgstr ""
 
 #: src/ui/controls/edit_box.rb:276 src/ui/controls/edit_box.rb:283
-#: src/ui/controls/edit_box.rb:301 src/ui/controls/edit_box.rb:973
-#: src/ui/controls/edit_box.rb:1060 src/ui/controls/edit_box.rb:1075
+#: src/ui/controls/edit_box.rb:301 src/ui/controls/edit_box.rb:975
+#: src/ui/controls/edit_box.rb:1062 src/ui/controls/edit_box.rb:1077
 msgctxt "EAPI_Form"
 msgid "End of line"
 msgstr ""
@@ -20759,17 +20764,17 @@ msgctxt "EAPI_Form"
 msgid "Format"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:500 src/ui/controls/edit_box.rb:1868
+#: src/ui/controls/edit_box.rb:500 src/ui/controls/edit_box.rb:1870
 msgctxt "EAPI_Form"
 msgid "Bold"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:505 src/ui/controls/edit_box.rb:1870
+#: src/ui/controls/edit_box.rb:505 src/ui/controls/edit_box.rb:1872
 msgctxt "EAPI_Form"
 msgid "Italic"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:510 src/ui/controls/edit_box.rb:1872
+#: src/ui/controls/edit_box.rb:510 src/ui/controls/edit_box.rb:1874
 msgctxt "EAPI_Form"
 msgid "Underline"
 msgstr ""
@@ -20779,7 +20784,7 @@ msgctxt "EAPI_Form"
 msgid "Heading"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:517 src/ui/controls/edit_box.rb:1874
+#: src/ui/controls/edit_box.rb:517 src/ui/controls/edit_box.rb:1876
 msgctxt "EAPI_Form"
 msgid "Heading level %{level}"
 msgstr ""
@@ -20789,8 +20794,8 @@ msgctxt "EAPI_Form"
 msgid "Insert"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:542 src/ui/controls/edit_box.rb:1036
-#: src/ui/controls/edit_box.rb:1689 src/ui/controls/edit_box.rb:1876
+#: src/ui/controls/edit_box.rb:542 src/ui/controls/edit_box.rb:1038
+#: src/ui/controls/edit_box.rb:1691 src/ui/controls/edit_box.rb:1878
 msgctxt "EAPI_Form"
 msgid "Link"
 msgstr ""
@@ -20865,181 +20870,181 @@ msgctxt "EAPI_Form"
 msgid "Find"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:620
+#: src/ui/controls/edit_box.rb:621
 msgctxt "EAPI_Form"
 msgid "Quick translation"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:625
+#: src/ui/controls/edit_box.rb:626
 msgctxt "EAPI_Form"
 msgid "Translate"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:636 src/ui/controls/edit_box.rb:1577
+#: src/ui/controls/edit_box.rb:638 src/ui/controls/edit_box.rb:1579
 msgctxt "EAPI_Form"
 msgid "Text field"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:637 src/ui/controls/files_tree.rb:417
+#: src/ui/controls/edit_box.rb:639 src/ui/controls/files_tree.rb:417
 msgctxt "EAPI_Form"
 msgid "Edit"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:657
+#: src/ui/controls/edit_box.rb:659
 msgctxt "EAPI_Form"
 msgid "Language"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:658
+#: src/ui/controls/edit_box.rb:660
 msgctxt "EAPI_Form"
 msgid "Replace"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:691
+#: src/ui/controls/edit_box.rb:693
 msgctxt "EAPI_Form"
 msgid "Add to dictionary"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:691
+#: src/ui/controls/edit_box.rb:693
 msgctxt "EAPI_Form"
 msgid "Use custom text"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:691
+#: src/ui/controls/edit_box.rb:693
 msgctxt "EAPI_Form"
 msgid "Ignore"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:738
+#: src/ui/controls/edit_box.rb:740
 msgctxt "EAPI_Form"
 msgid "%{count} word replaced"
 msgid_plural "%{count} words replaced"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/ui/controls/edit_box.rb:739 src/ui/controls/edit_box.rb:742
+#: src/ui/controls/edit_box.rb:741 src/ui/controls/edit_box.rb:744
 msgctxt "EAPI_Form"
 msgid "%{count} entry added to the dictionary"
 msgid_plural "%{count} entries added to the dictionary"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/ui/controls/edit_box.rb:759
+#: src/ui/controls/edit_box.rb:761
 msgctxt "EAPI_Form"
 msgid "Pattern"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:760
+#: src/ui/controls/edit_box.rb:762
 msgctxt "EAPI_Form"
 msgid "Match anywhere"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:760
+#: src/ui/controls/edit_box.rb:762
 msgctxt "EAPI_Form"
 msgid "Regular expression"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:760
+#: src/ui/controls/edit_box.rb:762
 msgctxt "EAPI_Form"
 msgid "Match type"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:760
+#: src/ui/controls/edit_box.rb:762
 msgctxt "EAPI_Form"
 msgid "Whole word"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:761
+#: src/ui/controls/edit_box.rb:763
 msgctxt "EAPI_Form"
 msgid "Case sensitive"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:762
+#: src/ui/controls/edit_box.rb:764
 msgctxt "EAPI_Form"
 msgid "Save to dictionary"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:773
+#: src/ui/controls/edit_box.rb:775
 msgctxt "EAPI_Form"
 msgid "This entry is already in the dictionary."
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:775
+#: src/ui/controls/edit_box.rb:777
 msgctxt "EAPI_Form"
 msgid "Invalid regular expression."
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:777
+#: src/ui/controls/edit_box.rb:779
 msgctxt "EAPI_Form"
 msgid "Please enter a pattern."
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:790
+#: src/ui/controls/edit_box.rb:792
 msgctxt "EAPI_Form"
 msgid "copied"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:797
+#: src/ui/controls/edit_box.rb:799
 msgctxt "EAPI_Form"
 msgid "Cut out"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:802
+#: src/ui/controls/edit_box.rb:804
 msgctxt "EAPI_Form"
 msgid "pasted"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:810
+#: src/ui/controls/edit_box.rb:812
 msgctxt "EAPI_Form"
 msgid "undone"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:818
+#: src/ui/controls/edit_box.rb:820
 msgctxt "EAPI_Form"
 msgid "Redone"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:821
+#: src/ui/controls/edit_box.rb:823
 msgctxt "EAPI_Form"
 msgid "Enter a phrase to look for"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:1578
+#: src/ui/controls/edit_box.rb:1580
 msgctxt "EAPI_Form"
 msgid "Text"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:1878
+#: src/ui/controls/edit_box.rb:1880
 msgctxt "EAPI_Form"
 msgid "List"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:1880
+#: src/ui/controls/edit_box.rb:1882
 msgctxt "EAPI_Form"
 msgid "List item"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:1882
+#: src/ui/controls/edit_box.rb:1884
 msgctxt "EAPI_Form"
 msgid "Frame"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:1906
+#: src/ui/controls/edit_box.rb:1908
 msgctxt "EAPI_Form"
 msgid "Use H or the number keys 1 to 6 to navigate to the next heading"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:1907
+#: src/ui/controls/edit_box.rb:1909
 msgctxt "EAPI_Form"
 msgid "Use k to navigate to the next link"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:1908
+#: src/ui/controls/edit_box.rb:1910
 msgctxt "EAPI_Form"
 msgid "Use i to navigate to the next list item"
 msgstr ""
 
-#: src/ui/controls/edit_box.rb:1909
+#: src/ui/controls/edit_box.rb:1911
 msgctxt "EAPI_Form"
 msgid "Use the above shortcuts with shift to navigate to the previous items"
 msgstr ""
