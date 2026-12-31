@@ -13,6 +13,7 @@ module NotificationGroups
     forumpostreportresolved
     friend
     birthday
+    annual_statistics
     noteshare
     calendar
     tasks
@@ -635,6 +636,8 @@ module NotificationGroups
       ["blog", payload["blog"], payload["postid"].to_i].join(":")
     when "blogfollower"
       ["blog", payload["blog"]].join(":")
+    when "annual_statistics"
+      [cat, payload["year"]].join(":")
     when "friend", "mtr"
       [cat, payload["user"]].join(":")
     else
@@ -685,6 +688,8 @@ module NotificationGroups
       p_("Notifications", "Contacts")
     when "birthday"
       p_("Notifications", "Birthdays")
+    when "annual_statistics"
+      p_("AccountStatistics", "Activity statistics")
     when "noteshare"
       p_("Notifications", "Shared notes")
     when "calendar"
@@ -754,6 +759,8 @@ module NotificationGroups
       contact_title(payload, payloads: payloads)
     when "birthday"
       birthday_title(payload, payloads: payloads)
+    when "annual_statistics"
+      p_("Notifications", "Your activity statistics for %{year} are now available.") % { year: payload["year"] }
     when "noteshare"
       NotificationGroups.note_share_title(payload)
     when "calendar"
@@ -1137,6 +1144,8 @@ module NotificationGroups
       Proc.new { insert_scene(Scene_Users_AddedMeToContacts.new(true, Scene_Main.new), true, return_to_main: true) }
     when "birthday"
       Proc.new { open_birthday(payload) }
+    when "annual_statistics"
+      Proc.new { insert_scene(Scene_Account_Statistics.new(year: payload["year"].to_i), true, return_to_main: true) }
     when "noteshare"
       note_id = payload["noteid"].to_i
       Proc.new { insert_scene(Scene_Notes.new(note_id: note_id), true, return_to_main: true) } if note_id.positive?

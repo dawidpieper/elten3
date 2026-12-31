@@ -659,6 +659,10 @@ $scene=Scene_Main.new
 end
 
 class Scene_Account_Statistics
+  def initialize(year: nil)
+    @year = year
+  end
+
   def main
     begin
       @statistics = EltenLink::Accounts.statistics(elten_link)
@@ -672,6 +676,7 @@ class Scene_Account_Statistics
       return $scene = Scene_Main.new
     end
 
+    selected = @statistics.index { |statistic| statistic.year == @year }
     rows = @statistics.map do |statistic|
       [
         statistic.year.to_s,
@@ -694,10 +699,11 @@ class Scene_Account_Statistics
         p_("AccountStatistics", "Logins")
       ],
       rows,
-      index: 0,
+      index: selected || 0,
       header: p_("AccountStatistics", "Activity statistics"),
-      quiet: false
+      quiet: !selected.nil?
     )
+    show_details(@statistics[selected]) if selected
     loop do
       loop_update
       @table.update
