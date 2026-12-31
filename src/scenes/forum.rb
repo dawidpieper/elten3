@@ -2817,6 +2817,11 @@ break
     @lastthreadindex = nil
     target_forum = @forums.find { |candidate| candidate.id == id }
     @forumtype = target_forum&.type || 0
+    if id == -6 || id == -4
+      followed_forum_ids = @forums.each_with_object({}) do |forum, ids|
+        ids[forum.id] = true if forum.followed == true
+      end
+    end
     @sthreads = []
   @sthreads=@threads.map{|t|
       case id
@@ -2868,25 +2873,9 @@ break
         end
         r
       when -6
-        folfor = []
-        for forum in @forums
-          folfor.push(forum.id) if forum.followed == true
-        end
-        if folfor.include?(t.forum.id) and t.readposts < t.posts
-          t
-        else
-          nil
-          end
+        t if followed_forum_ids.key?(t.forum.id) && t.readposts < t.posts
       when -4
-        folfor = []
-        for forum in @forums
-          folfor.push(forum.id) if forum.followed == true
-        end
-        if folfor.include?(t.forum.id) and t.readposts == 0
-          t
-        else
-          nil
-          end
+        t if followed_forum_ids.key?(t.forum.id) && t.readposts == 0
       when -3
         t if @results.key?(t.id)
       when -2
