@@ -368,6 +368,7 @@ class Scene_Forum
 
   module StructureCache
     SessionEntry = Struct.new(:server, :auth, :structure, :request, :force_full)
+    ReturnRefresh = Struct.new(:previous, :task)
     @mutex = Mutex.new
 
     def self.with_session
@@ -379,6 +380,41 @@ class Scene_Forum
         end
         yield @entry
       end
+    end
+
+    # Preview only the exact, still reusable list from which this thread was opened.
+    # The worker never publishes a result or interacts with a control.
+    def self.refresh_on_return(thread, forum_id)
+      entry, previous = with_session do |current|
+        next if current.request || current.force_full || !current.structure&.reusable?
+        next unless thread.forum&.id == forum_id && current.structure.threads.include?(thread)
+
+        [current, current.structure]
+      end
+      return unless previous
+
+      task = EltenAPI::Tasks.start do |token|
+        EltenLink::Forum.structure(EltenLink::Client.new, session_auth: entry.auth,
+          last_ident: previous.ident, last_cache: previous.raw_cache, previous: previous, cancellation_token: token)
+      end
+      ReturnRefresh.new(previous, task)
+    rescue EltenAPI::Tasks::Busy
+      nil
+    end
+
+    def self.accept_refresh(previous, outcome)
+      with_session do |current|
+        next if current.request || current.force_full || !current.structure.equal?(previous)
+        next unless previous.reusable?
+        next :error if outcome.error
+        next unless outcome.value.reusable?
+
+        current.structure = outcome.value
+      end
+    end
+
+    def self.temporary_failure?(error)
+      error.is_a?(EltenLink::Error) && %w[network_error timeout invalid_json invalid_response].include?(error.code.to_s)
     end
 
     def self.fetch(client, force_full: false, cached_forum_id: nil)
@@ -410,7 +446,7 @@ class Scene_Forum
       error_code = error.code.to_s if error.is_a?(EltenLink::Error)
       active, fallback = with_session do |current|
         owns_request = current.equal?(entry) && current.request.equal?(request)
-        if owns_request && cached_forum_id && %w[network_error timeout invalid_json invalid_response].include?(error_code)
+        if owns_request && cached_forum_id && temporary_failure?(error)
           cached = current.structure if current.structure&.forums&.any? { |forum| forum.id == cached_forum_id }
         end
         [owns_request, cached]
@@ -447,7 +483,7 @@ class Scene_Forum
     { "type" => "group_reports", "groupid" => group_id.to_i, "reportid" => report_id.to_i }
   end
 
-  def initialize(pre = nil, preparam = nil, cat = 0, query = "", tc=nil, tag=nil, return_scene: nil)
+  def initialize(pre = nil, preparam = nil, cat = 0, query = "", tc=nil, tag=nil, return_scene: nil, preview_return: false)
     @pre = pre
     @preparam = preparam
     @lastlist = @cat = cat
@@ -455,6 +491,7 @@ class Scene_Forum
     @grpindex ||= []
     @close=false
     @tc=tc
+    @preview_return = preview_return
   @tag=tag
     @return_scene=return_scene
     end
@@ -598,7 +635,15 @@ class Scene_Forum
       @noteditable = false
     end
     cached_forum_id = @preparam if @tc && @pre == @tc.id && forum_id?(@preparam)
-    load_result = getcache(cached_forum_id: cached_forum_id)
+    if cached_forum_id && @preview_return
+      @return_refresh = StructureCache.refresh_on_return(@tc, cached_forum_id)
+    end
+    if @return_refresh
+      use_forum_structure(@return_refresh.previous)
+      load_result = :preview
+    else
+      load_result = getcache(cached_forum_id: cached_forum_id)
+    end
     return if $scene != self
     return $scene = (@return_scene || Scene_Main.new) unless load_result
     if @pre == nil
@@ -647,6 +692,8 @@ class Scene_Forum
         threadsmain(@preparam)
       end
     end
+  ensure
+    cancel_return_refresh
   end
   
   def makesort(type,cat, sort)
@@ -2791,7 +2838,68 @@ break
     end
   end
 
+  private def thread_rows(id)
+    dates = {}
+    @sthreads.map do |thread|
+      row = [thread_row_title(thread, id), thread.author, thread.posts.to_s, (thread.posts - thread.readposts).to_s]
+      row << "(#{thread.forum.fullname}, #{thread.forum.group.name})" if id == -11
+      row << activity_date(thread.lastupdate, dates)
+      row
+    end
+  end
+
+  private def forum_threads(id)
+    pinned, others = @threads.select { |thread| thread.forum&.id == id }.partition(&:pinned)
+    pinned + others
+  end
+
+  private def cancel_return_refresh
+    @return_refresh&.task&.cancel
+    @return_refresh = nil
+  end
+
+  private def finish_return_refresh(id, result)
+    previous = @return_refresh.previous
+    @return_refresh = nil
+    fresh = StructureCache.accept_refresh(previous, result)
+    return unless fresh
+    if fresh == :error
+      Log.error("Failed to load forum data: " + result.error.message)
+      if StructureCache.temporary_failure?(result.error)
+        header = p_("Forum", "Could not refresh the forum. Showing the last loaded list. %{forum}") % { forum: @thrsel.header }
+        @thrsel.header = @thrsel.sel.header = header
+        speak(header, stop: false, break_sequence: false)
+        return
+      end
+      alert(p_("Forum", "Could not load forum data."))
+      return $scene = (@return_scene || Scene_Main.new)
+    end
+    return if fresh.threads.equal?(@threads)
+
+    use_forum_structure(fresh)
+    forum = @forums.find { |candidate| candidate.id == id }
+    unless forum
+      alert(p_("Forum", "Could not load forum data."))
+      return $scene = (@return_scene || Scene_Main.new)
+    end
+
+    # The user may already be navigating. Keep their current thread, column and tag.
+    index = @thrsel.index
+    selected_id = @sthreads[index]&.id
+    @group = @grpsetindex = forum.group.id
+    @forumtype = forum.type
+    @sthreads = forum_threads(id)
+    position = @sthreads.index { |thread| thread.id == selected_id }
+    @thrsel.header = @thrsel.sel.header = thread_list_header(id, forum)
+    @thrsel.rows = thread_rows(id)
+    @thrsel.reload
+    @sthreads.each_with_index { |thread, i| apply_thread_row_states(i, thread, id) }
+    @thrsel.index = position || index.clamp(0, [@sthreads.size - 1, 0].max)
+    @thrsel.focus(announce_header: false) if !position || @thrsel.sel.hidden?(position)
+  end
+
   def threadsmain(id, announce_header: true, refresh_failed: false)
+    cancel_return_refresh if @thrsel
     if id == -11 && !requires_premiumpackage("courier")
       $scene = @return_scene || Scene_Main.new if @thrsel == nil && @grpsel == nil && @frmsel == nil
       return
@@ -2817,8 +2925,10 @@ break
     @lastthreadindex = nil
     target_forum = @forums.find { |candidate| candidate.id == id }
     @forumtype = target_forum&.type || 0
-    @sthreads = []
-  @sthreads=@threads.map{|t|
+    if forum_id?(id)
+      @sthreads = forum_threads(id)
+    else
+      @sthreads=@threads.map{|t|
       case id
       when -13
         []
@@ -2910,18 +3020,7 @@ break
           nil
           end
       end
-    }.compact.flatten
-    if forum_id?(id)
-      u = []
-      d = []
-      @sthreads.each { |t|
-        if t.pinned
-          u.push(t)
-        else
-          d.push(t)
-        end
-      }
-      @sthreads = u + d
+      }.compact.flatten
     end
     if id == -3 && @results.each_value.any?
       @sthreads.sort_by! { |thread| [-(@results[thread.id] || thread.lastupdate), -thread.id] }
@@ -2948,26 +3047,10 @@ break
       return $scene = Scene_Main.new
     end
     index = @sthreads.size - 1 if index!=nil && index >= @sthreads.size
-    setindex=nil
-    date_translations = {}
-    thrselt = @sthreads.map{|thread|
-    if setindex==nil
-      if id!=-11
-        setindex=thread if thread.id == @pre
-      else
-        mention = thread.mention
-        setindex = thread if @tc!=nil && @tc.mention!=nil && mention!=nil && mention.id == @tc.mention.id
-      end
-      end
-            tmp = [thread_row_title(thread, id)]
-      tmp[1]=thread.author#.lore
-      tmp[2]=thread.posts.to_s
-      tmp[3]=(thread.posts - thread.readposts).to_s
-      tmp[4]="(#{thread.forum.fullname}, #{thread.forum.group.name})" if id==-11
-      tmp << activity_date(thread.lastupdate, date_translations)
-      tmp
-    }
-    index=@sthreads.index(setindex)||0 if index==nil
+    index ||= @sthreads.index do |thread|
+      id == -11 ? thread.mention && @tc&.mention && thread.mention.id == @tc.mention.id : thread.id == @pre
+    end
+    index ||= 0
     if !(@pre==nil&&@preparam!=nil)
     @pre = nil
     @preparam = nil
@@ -2980,7 +3063,7 @@ break
     if refresh_failed
       header = p_("Forum", "Could not refresh the forum. Showing the last loaded list. %{forum}") % { forum: header }
     end
-    @thrsel = TableBox.new(thrselh, thrselt, index: index, header: header,
+    @thrsel = TableBox.new(thrselh, thread_rows(id), index: index, header: header,
       quiet: true, flags: ListBox::Flags::Tagged, column: column)
     @sthreads.each_with_index do |thread, i|
       apply_thread_row_states(i, thread, id)
@@ -2997,6 +3080,7 @@ break
       @thrsel.update
       LocalConfig["ForumColumnThread"] = @thrsel.column if LocalConfig["ForumColumnThread", type: :numeric] != @thrsel.column
       if (key_pressed?(:key_left) and !key_held?(0x10)) or key_pressed?(:key_escape)
+        cancel_return_refresh
         return $scene=@return_scene if @return_scene!=nil
         return $scene=Scene_Main.new if @pre==nil && (forum_target?(@preparam) || @preparam.is_a?(Integer))
         if id == -12 && @cat == 9
@@ -3016,6 +3100,10 @@ break
         threadopen(@thrsel.index)
       end
       break if $scene!=self
+      if @return_refresh && (result = @return_refresh.task.take)
+        finish_return_refresh(id, result)
+        break if $scene != self
+      end
     end
   end
 
@@ -3963,7 +4051,8 @@ return $scene=(@scene || Scene_Forum.new(@thread, @param, @cat, @query, @threadc
           if r==true
         speech_stop
         if @scene==nil
-        $scene = Scene_Forum.new(@thread, @param, @cat, @query, @threadclass, @tag)
+        $scene = Scene_Forum.new(@thread, @param, @cat, @query, @threadclass, @tag,
+          preview_return: @preview_return && @followed == @threadclass.followed)
       else
         $scene=@scene
         end
@@ -5663,6 +5752,9 @@ form.wait
   def getcache
     page = forum_fetch(nil, nil) { EltenLink::Forum.thread(elten_link, thread_id: @thread) }
     return false if page == nil
+    # A new read marker or an edit/reload needs authoritative counters before focus.
+    @preview_return = @cache.nil? && page.count == @threadclass.posts &&
+      @threadclass.readposts == page.count && page.read_posts == page.count
     @cache = page
     @thread_loaded_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     @postscount = page.count
