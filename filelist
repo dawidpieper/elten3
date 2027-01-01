@@ -162,6 +162,7 @@ src/scenes/messages.rb
 src/scenes/online.rb
 src/eapi/mainmenu.rb
 src/scenes/forum_templates.rb
+src/scenes/forum_thread_playback.rb
 src/scenes/forum.rb
 src/scenes/main.rb
 src/scenes/login.rb

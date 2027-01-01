@@ -1158,6 +1158,17 @@ end
       addon_speech? || controller_v3?
     end
 
+    def indexed_resume_supported?
+      !addon_speech? && controller_v3?
+    end
+
+    def resume_index(sequence_id)
+      state = @controller_index
+      return unless state && state[:id] == sequence_id
+      return state[:first_index] if state[:pending] && state[:value].first.nil?
+      super
+    end
+
     def spelling_supported?
       indexed_supported?
     end
@@ -1235,7 +1246,7 @@ end
         prepare_controller_speech(true)
         return 0 if ssml.empty?
 
-        state = { value: [nil, nil], pending: true, deadline: speech_start_deadline }
+        state = { id: id, first_index: marks.first, value: [nil, nil], pending: true, deadline: speech_start_deadline }
         @controller_index = state
         done = lambda do |_status|
           next unless state[:pending]

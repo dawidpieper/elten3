@@ -587,12 +587,16 @@ if $setkeys.is_a?(Array)
       end
     end
 
+    def interrupt_speech_on_control
+      speech_stop(false)
+    end
+
     def keyprocs
       return if $windowminimized == true
       main_menu_requested = consume_native_main_menu_request
       return if keyprocs_idle_frame? && !main_menu_requested
       if keyboard_modifier_state?(:control, :first_pressed)
-        speech_stop(false)
+        interrupt_speech_on_control
         $speech_wait = false
       end
       if modifier_held?(:control) && modifier_held?(:option) && raw_key_held?(:key_shift) && raw_key_first_pressed?(80)
