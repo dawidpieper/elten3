@@ -450,6 +450,12 @@ module TasksSceneHelpers
             alert(p_("Tasks", "The goal due date cannot be after the task due date"))
             next
           end
+          due_changed = task == nil || !task.due? || task.plantime.to_i != plantime.to_i
+          if plantime != nil && due_changed && plantime.to_i < Time.now.to_i &&
+             !confirm(p_("Tasks", "Are you sure you want to set the task due date to %{date}?") % { date: task_date_label(EltenLink::TimeZones.local(timezone, plantime)) })
+            due_control.focus
+            next
+          end
           frequency = goal ? 0 : repeat_values[lst_repeat.index.to_i]
           if frequency == :custom
             frequency = edt_repeat_days.text.to_i
