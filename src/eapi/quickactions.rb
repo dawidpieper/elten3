@@ -61,7 +61,7 @@ module EltenAPI
         when :latest_notification
           Scene_Notifications.new.open_latest unless GlobalMenu.opened?
         when :restart_developer_mode
-          unless GlobalMenu.developer_mode? || restart_to_developer_mode
+          if !GlobalMenu.developer_mode? && restart_to_developer_mode == false
             alert(p_("MainMenu", "Cannot restart in developer mode."))
           end
         when :restart_normal_mode
@@ -69,16 +69,10 @@ module EltenAPI
             alert(p_("MainMenu", "Cannot restart in normal mode."))
           end
         when :restart
-          return if $resetting==true
-          begin
-            $resetting=true
-            if confirm(p_("EAPI_UI", "Do you want to restart Elten?"))
-              play_sound("logout")
-              $restart=true
-              $scene=Scene_Loading.new
-            end
-          ensure
-            $resetting=false
+          if confirm_restart
+            play_sound("logout")
+            $restart=true
+            $scene=Scene_Loading.new
           end
         when :context
                    $opencontextmenu=true if !GlobalMenu.opened?
