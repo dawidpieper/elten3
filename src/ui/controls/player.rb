@@ -64,12 +64,22 @@ def get_sound
   return @sound if @sound!=nil
   return nil if @closed
   if @file.is_a?(String)
-setsound(@file)
-elsif @file==nil
-  setstream(@stream)
+    setsound(@file)
+  elsif @file==nil
+    setstream(@stream)
   end
-return @sound
+  if @sound && Configuration.rememberplaybackspeed
+    tempo = LocalConfig["PlayerTempo", type: :numeric]
+    @sound.tempo = tempo if tempo.between?(-50, 100) && !tempo.zero?
   end
+  @sound
+end
+
+private def set_tempo(sound, tempo)
+  tempo = tempo.clamp(-50, 100)
+  sound.tempo = tempo
+  LocalConfig["PlayerTempo"] = tempo if Configuration.rememberplaybackspeed && sound.tempo == tempo
+end
 
 def update
 super
@@ -125,16 +135,11 @@ get_sound.volume = 10 if get_sound.volume > 10
 get_sound.volume = 0.05 if get_sound.volume < 0.05
 end
 elsif modifier_held?(:main_modifier) && raw_key_held?(:key_shift)==false
-  if key_pressed?(:key_up, repeat: true)
-                      get_sound.tempo += 2
-get_sound.tempo = 100 if get_sound.tempo > 100
-play_sound("listbox_focus") if get_sound.tempo==0
-      end
-      if key_pressed?(:key_down, repeat: true)
-        get_sound.tempo -= 2
-get_sound.tempo = -50 if get_sound.tempo < -50
-play_sound("listbox_focus") if get_sound.tempo==0
-end
+  up = key_pressed?(:key_up, repeat: true)
+  if (up || key_pressed?(:key_down, repeat: true)) && (sound = get_sound)
+    set_tempo(sound, sound.tempo + (up ? 2 : -2))
+    play_sound("listbox_focus") if sound.tempo == 0
+  end
 elsif raw_key_held?(:key_shift) && !modifier_held?(:main_modifier)
   if key_pressed?(:key_right, repeat: true)
         get_sound.pan += 0.02
@@ -162,7 +167,7 @@ if key_pressed?(0x08) == true
   @volume_before_mute=nil
   get_sound.volume=0.8
   get_sound.pan=0
-  get_sound.tempo=0
+  set_tempo(get_sound, 0)
   get_sound.frequency=@basefrequency
   end
 end
