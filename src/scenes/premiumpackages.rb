@@ -26,7 +26,7 @@ class Scene_PremiumPackages
         loop_update
         @sel.update
         break if key_pressed?(:key_escape)
-        if key_pressed?(:key_enter) and @packages.size>0
+        if key_pressed?(:key_enter) and @offers_loaded and @packages.size>0
           package=@packages[@sel.index]
 show(package)          
 @sel.focus
@@ -97,7 +97,7 @@ end
   ])
 end
 def context(menu)
-    if @packages.size>0
+    if @offers_loaded && @packages.size>0
       package=@packages[@sel.index]
       menu.option(p_("PremiumPackages", "Show benefits")) {
 show(package)
@@ -192,26 +192,29 @@ sactivate=p_("PremiumPackages", "Activate package using code")
     form.wait
     end
   def refresh
-        @packages=[
-    get_courier,
-    get_audiophile,
-    get_scribe,
-    get_director,
-    get_orchestra,
-    get_sponsor
-    ]
+    @offers_loaded = false
     begin
-      active_until=EltenLink::PremiumPackages.active_until(elten_link)
-      active_until.each do |package, totime|
-        for c in @packages
-          c.totime=totime if c.package==package
-          end
-        end
-    rescue EltenLink::Error
+      active_until = EltenLink::PremiumPackages.active_until(elten_link)
+      j = EltenLink::Payments.prices(elten_link)
+    rescue EltenLink::Error, JSON::ParserError
+      alert(p_("PremiumPackages", "Could not load premium package details. Refresh the list before choosing a package."))
+      return
     end
-      begin
-        j=EltenLink::Payments.prices(elten_link)
-        sponsor_only=sponsor_only_offer?(j)
+    selected_id = @packages[@sel.index]&.package if @packages && @sel.index >= 0
+    @packages = [
+      get_courier,
+      get_audiophile,
+      get_scribe,
+      get_director,
+      get_orchestra,
+      get_sponsor
+    ]
+    active_until.each do |package, totime|
+      for c in @packages
+        c.totime=totime if c.package==package
+      end
+    end
+    sponsor_only=sponsor_only_offer?(j)
         for k in j.keys
           for c in @packages
             if c.package==k
@@ -223,7 +226,6 @@ sactivate=p_("PremiumPackages", "Activate package using code")
               c.special=j[k]['special']
             end
           end
-        end
         end
         apply_sponsor_only_offer if sponsor_only
         apply_offer_availability
@@ -246,10 +248,11 @@ sactivate=p_("PremiumPackages", "Activate package using code")
         conversionprice=nil if conversionprice!=nil && conversionprice<=0
         conversionprice=conversionprice.to_s+" "+@currency if conversionprice!=nil
           [c.name, st, price, monthlyprice, conversionprice]
-        }
-        @sel.reload
-      rescue EltenLink::Error, JSON::ParserError
-      end
+    }
+    @sel.index = @packages.index { |item| item.package == selected_id } || 0 if selected_id
+    @sel.reload
+    @offers_loaded = true
+  end
       def sponsor_only_offer?(prices)
         return false if !prices.is_a?(Hash)
         prices.select{|_package, offer|offer.is_a?(Hash) && offer['available']==true}.keys.map(&:to_s).uniq==["sponsor"]
