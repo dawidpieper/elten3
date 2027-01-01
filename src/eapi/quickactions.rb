@@ -417,11 +417,11 @@ end
       return nil if serialized==nil
       [serialized, params.is_a?(Array) ? params : []]
     end
-    def find_action(action, params=[])
+    def find_action(action, params=[], visible_only: false)
       load_actions if @@actions==nil
       identity=action_identity(action, params)
       return nil if identity==nil
-      @@actions.find { |item| action_identity(item.action, item.params)==identity }
+      @@actions.find { |item| (!visible_only || item.show) && action_identity(item.action, item.params)==identity }
     end
     def assign_hotkey(key, action, label="", params=[])
       load_actions if @@actions==nil
@@ -680,6 +680,45 @@ end
       invalidate_hotkey_cache
     end
     private :mutate_actions, :restore_action_snapshot
+    end
+  end
+
+  module UI
+    private
+
+    def quick_action_removal_option(menu, scene, params, text, key="q")
+      action = QuickActions.find_action(scene, params, visible_only: true)
+      return false unless action
+      menu.option(text, nil, key) do
+        case remove_quick_action(action)
+        when :deleted
+          alert(p_("EAPI_QuickActions", "Removed from quick actions"), false)
+        when :hidden
+          alert(p_("EAPI_QuickActions", "Quick action hidden"), false)
+        end
+        yield if block_given?
+      end
+      true
+    end
+
+    def remove_quick_action(action)
+      if action.key == 0 || !action.show
+        return false unless confirm(p_("Main", "Are you sure you want to delete the quick action %{action}?") % {action: action.label})
+        choice = 1
+      else
+        choice = selector([_("Cancel"), p_("Main", "Delete"), p_("Main", "Hide this action")],
+          header: p_("Main", "If you delete the action %{action}, you will also delete the keyboard shortcut assigned to it. If you want to keep the keyboard shortcut, you can hide this action. You can show or remove hidden actions at any time.") % {action: action.label},
+          start_index: 0, cancel_index: 0, flags: 1)
+        return false unless choice == 1 || choice == 2
+      end
+      index = QuickActions.get.index(action)
+      if choice == 2
+        return :hidden if QuickActions.reshow(index, false)
+      else
+        return :deleted if QuickActions.delete(index)
+      end
+      alert(_("Error"))
+      false
     end
   end
   end

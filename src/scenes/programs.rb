@@ -517,13 +517,15 @@ class Scene_Programs
     }
     program_class=program_scene_class(program)
     if program_class!=nil && !program_class.hidden?
-      menu.option(p_("Programs", "Add this program to quick actions"), nil, "q") {
-        if QuickActions.create(program_class, program.name.to_s+" (#{p_("Programs", "Program")})")
-          alert(p_("Programs", "Program added to quick actions"), false)
-        else
-          alert(_("Error"))
-        end
-      }
+      unless quick_action_removal_option(menu, program_class, [], p_("Programs", "Remove this program from quick actions"))
+        menu.option(p_("Programs", "Add this program to quick actions"), nil, "q") {
+          if QuickActions.create(program_class, program.name.to_s+" (#{p_("Programs", "Program")})")
+            alert(p_("Programs", "Program added to quick actions"), false)
+          else
+            alert(_("Error"))
+          end
+        }
+      end
     end
   end
 

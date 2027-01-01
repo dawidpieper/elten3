@@ -376,7 +376,9 @@ else
 end
   end
 }
-menu.submenu(p_("Messages", "Add conversation to quick actions")) {|m|
+menu.submenu(p_("Messages", "Quick actions")) {|m|
+user = @users[@sel_users.index].user
+unless quick_action_removal_option(m, Scene_Messages, [user], p_("Messages", "Remove the conversation list from quick actions"))
 m.option(p_("Messages", "Add list of conversations to quick actions"), nil, "q") {
 if QuickActions.create(Scene_Messages, p_("Messages", "Conversations with %{user}")%{:user=>@users[@sel_users.index].user}, [@users[@sel_users.index].user])
 alert(p_("Messages", "Conversations added to quick actions"))
@@ -384,6 +386,8 @@ else
 alert(_("Error"))
 end
 }
+end
+unless quick_action_removal_option(m, Scene_Messages, [user+":"], p_("Messages", "Remove the shortcut to all messages from quick actions"), "Q")
 m.option(p_("Messages", "Add all messages in this conversation to quick actions"), nil, "Q") {
 if QuickActions.create(Scene_Messages, p_("Messages", "Messages with %{user}")%{:user=>@users[@sel_users.index].user}, [@users[@sel_users.index].user+":"])
 alert(p_("Messages", "Conversation added to quick actions"))
@@ -391,6 +395,7 @@ else
 alert(_("Error"))
 end
 }
+end
 }
 if @users[@sel_users.index].muted==false
   menu.submenu(p_("Messages", "Mute this conversation")) {|m|
