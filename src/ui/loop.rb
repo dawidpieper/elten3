@@ -130,6 +130,7 @@ end
        dispatch_parallel_scene_events
        $input_frame_serial=($input_frame_serial||0)+1
        EltenAPI::Controls::ListBox.tick_audio_players(checkControls) if defined?(EltenAPI::Controls::ListBox)
+       EltenAPI::MediaControls.tick if defined?(EltenAPI::MediaControls)
        Audio.update(cleanup: loop_update_due?(:audio, PERIODIC_SLOW_SECONDS)) if defined?(Audio)
        Programs::NotificationLifecycles.tick if defined?(Programs::NotificationLifecycles) && Thread.current == $mainthread
        dispatch_local_notifications if defined?(Programs::LocalNotifications) && Thread.current == $mainthread
