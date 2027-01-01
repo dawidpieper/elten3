@@ -378,6 +378,7 @@ module EltenWindow
   WM_DISPATCH_ACTIONS = WM_APP + 0x51
   WM_REQUEST_EXIT = WM_APP + 0x52
   WM_JAWS_READING = WM_APP + 0x53
+  WM_MEDIA_BUTTON = WM_APP + 0x54
   RESTORE_HOTKEY_ID = 0x454C
   RESTORE_HOTKEY_MODIFIERS = 0x0001 | 0x0002 | 0x0004 | 0x4000
   VK_T = 0x54
@@ -588,6 +589,9 @@ module EltenWindow
       when WM_DISPATCH_ACTIONS
         service_window_requests(wparam)
         return 0
+      when WM_MEDIA_BUTTON
+        EltenAPI::MediaControls.button(wparam, lparam) if defined?(EltenAPI::MediaControls) && hwnd.to_i == @hwnd.to_i
+        return 0
       when WM_JAWS_READING
         return 0 unless defined?(JAWS) && hwnd.to_i == @hwnd.to_i
 
@@ -599,6 +603,7 @@ module EltenWindow
         end
         return 0
       when WM_DESTROY
+        EltenAPI::MediaControls.shutdown if defined?(EltenAPI::MediaControls) && hwnd.to_i == @hwnd.to_i
         window_state_monitor.synchronize do
           @close_requested = true
           @hwnd = 0 if @hwnd.to_i == hwnd.to_i
