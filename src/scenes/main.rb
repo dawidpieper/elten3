@@ -795,7 +795,7 @@ def set_feed_rows(rows, options, records, selected_id)
     @feedsel = ListBox.new(options, header: p_("Main", "Feed"), keys: ids, index: index)
     @feedsel.add_tip(p_("FeedViewer", "Press Right Arrow to show replies. Press Control+D to open the conversation from a post or a reply."))
     @feedsel.add_tip(p_("FeedViewer", "Use Shift+Right Arrow to show messages that mention you in this conversation and Shift+Left Arrow to hide them."))
-    @feedsel.add_tip(p_("FeedViewer", "Use Control+L to follow or unfollow the conversation on this device."))
+    @feedsel.add_tip(p_("FeedViewer", "Use Control+L to change conversation notifications."))
     @feedsel.bind_context { |menu| feeds_context(menu) }
     @feedsel.on(:move) do
       feed = @feeds[@feedsel.index]

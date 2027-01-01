@@ -10,6 +10,7 @@ module EltenAPI
     @@languages=""
     @feed_mutex = Mutex.new
     @feeds = {}
+    @feed_subscriptions = {}
     $feeds = {}
     @feed_generation = 0
     @feed_revision = 0
@@ -68,6 +69,25 @@ module EltenAPI
 
       def pending_feed_likes
         @feed_mutex.synchronize { @confirmed_feed_likes.dup }
+      end
+
+      def feed_subscription(id)
+        @feed_mutex.synchronize { @feed_subscriptions[id] }
+      end
+
+      def apply_feed_subscriptions(subscriptions, generation:)
+        return if subscriptions.empty?
+        @feed_mutex.synchronize do
+          return unless generation == @feed_generation
+          changed = false
+          subscriptions.each do |id, subscription|
+            previous = @feed_subscriptions[id]
+            next if previous && previous.revision >= subscription.revision
+            @feed_subscriptions[id] = subscription
+            changed = true if previous || @feeds.key?(id)
+          end
+          record_feed_changes(nil) if changed
+        end
       end
 
       def feeds_clear
@@ -149,6 +169,7 @@ module EltenAPI
 
       private def clear_feed_model
         @feeds = {}
+        @feed_subscriptions.clear
         $feeds = {}
         @feed_generation += 1
         @confirmed_feed_likes.clear

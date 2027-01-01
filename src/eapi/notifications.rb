@@ -1227,6 +1227,7 @@ module EltenAPI
         return unless payload.is_a?(Hash) && payload["success"] == true
 
         response_data = payload["data"].is_a?(Hash) ? payload["data"] : {}
+        Session.apply_feed_subscriptions(EltenLink::Feeds.subscriptions(response_data), generation: generation)
         rows = response_data["messages"].is_a?(Array) ? response_data["messages"] : []
         feeds = rows.each_with_object({}) do |row, result|
           feed = EltenLink::Feeds.message_from_row(row, feed_message_class)
