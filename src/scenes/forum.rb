@@ -3875,6 +3875,7 @@ end
 
 class Scene_Forum_Thread
   include ForumSceneClient
+  include ForumThreadPlayback
 
   POST_FIELDS = 5
 
@@ -3933,13 +3934,7 @@ refresh
 return $scene=(@scene || Scene_Forum.new(@thread, @param, @cat, @query, @threadclass, @tag)) if @form==nil
     loop do
       loop_update
-      if @thread_playback_id && @form.index < @posts.size * POST_FIELDS &&
-          keyboard_binding_pressed?([:space, :shift], first: true) &&
-          current_speechsequence&.id == @thread_playback_id &&
-          speech_output.pause_supported? && (speech_actived || speech_output.paused?)
-        speech_togglepause
-        next
-      end
+      finish_thread_control
       @form.update
       if @closed_thread_reply_button != nil && @closed_thread_reply_button.pressed?
         @noteditable = false
@@ -4212,6 +4207,7 @@ loop do
       end
   
   def refresh(after_unconfirmed_reply: false, focus_post_id: nil)
+    @thread_playback = nil
     keep_reply = after_unconfirmed_reply || focus_post_id
     reply_fields = @form.fields.drop(@postscount * POST_FIELDS) if keep_reply
     pretext=""
@@ -4236,7 +4232,7 @@ loop do
     return if @posts == nil
     signature_mode = effective_forum_signature_mode
     like_count_sound = forum_like_count_sound
-    pause_tip = p_("Forum", "Press Shift+Space to pause or resume thread playback.") if @threadclass.forum.type != 2 && speech_output.pause_supported?
+    playback_tip = thread_playback_tip
     for i in 0...@posts.size
       post = @posts[i]
       index = i * POST_FIELDS if index == -1 and @param == -3 and @query.is_a?(Struct_Forum_SearchQuery) and post.post.downcase.include?(@query.phrase.downcase) && @query.phrase_in.include?(:content)
@@ -4251,7 +4247,7 @@ loop do
       label+=" (#{p_("Forum", "Banned")})" if post.banned
       label+=" (#{p_("Forum", "Account archived")})" if post.archived
       post_field = EditBox.new(label, type: flags, text: "", quiet: true)
-      post_field.add_tip(pause_tip) if pause_tip
+      post_field.add_tip(playback_tip) if playback_tip
       update_post_field(post_field, post, signature_mode, post_index: i, like_count_sound: like_count_sound)
       post_field.audio_url = post.audio_url if post.respond_to?(:audio_url) && post.audio_url.to_s != ""
       @fields.push(post_field, nil, nil, question_display_button(post))
@@ -4685,57 +4681,12 @@ if post.edited && !post.locked
       mention(@thread, @posts[@form.index / POST_FIELDS].id)
       }
     end
-    if @form.index < @posts.size * POST_FIELDS
-      if @type!=2
-      menu.option(p_("Forum", "Listen to the thread"), nil, ";") {
-        separator = LocalConfig["ForumThreadPostSeparator", @type != 0, type: :bool]
-        if @type == 0 && speech_indexes_supported?
-          parts = []
-          @posts.drop(@form.index / POST_FIELDS).each do |post|
-            if separator && !parts.empty?
-              parts << EltenAPI::SpeechCommands::SoundCommand.new("signal", immediate: false)
-            end
-            parts << "#{post.author}\r\n#{post.post}\r\n#{post.date}\r\n\r\n"
-          end
-          @thread_playback_id = speak(EltenAPI::SpeechSequence.new(parts), limit: 0)&.id
-        else
-          cur = @form.index / POST_FIELDS - 1
-          started = false
-          while cur < @posts.size
-            loop_update
-            if speech_actived == false and !(speech_output.pause_supported? && speech_output.paused?)
-              cur += 1
-              break if cur >= @posts.size
-              parts = []
-              parts << EltenAPI::SpeechCommands::SoundCommand.new("signal") if separator && started
-              started = true
-              pst = @posts[cur]
-              parts << "#{(cur + 1).to_s}: " + pst.author + ":\r\n" + pst.post
-              speak(EltenAPI::SpeechSequence.new(parts), limit: 0)
-            end
-            if (key_pressed?(:key_right) and !key_held?(0x10))
-              speech_stop
-              cur = @posts.size - 2 if cur > @posts.size - 2
-            end
-            if (key_pressed?(:key_left) and !key_held?(0x10))
-              speech_stop
-              cur -= 2
-              cur = -1 if cur < -1
-            end
-            if key_pressed?(:key_space)
-              speech_togglepause
-            end
-            if key_pressed?(:key_escape)
-              speech_stop
-              break
-            end
-          end
-          loop_update
-          @form.focus
-        end
-      }
+    if @form.index < @posts.size * POST_FIELDS && @type != 2 && !@reading_thread_posts
+      menu.option(p_("Forum", "Listen to the thread"), nil, ForumThreadPlayback::SHORTCUT) do
+        next if toggle_thread_playback
+        listen_to_thread(@form.index / POST_FIELDS)
+      end
     end
-  end
         s = p_("Forum", "Mark this thread")
       s = p_("Forum", "Unmark this thread") if @threadclass.marked== true
             menu.option(s, nil, "h") {

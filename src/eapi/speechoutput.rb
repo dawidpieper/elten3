@@ -161,6 +161,15 @@ class SpeechOutput
       false
     end
 
+    def indexed_resume_supported?
+      false
+    end
+
+    def resume_index(sequence_id)
+      position, id = index
+      position if id == sequence_id
+    end
+
     def spelling_supported?
       false
     end
