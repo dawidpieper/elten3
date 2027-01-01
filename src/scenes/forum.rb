@@ -643,6 +643,8 @@ class Scene_Forum
           @grpindex[0] = @groups.size + 2
           @grpsetindex = @query.id if @query.is_a?(Struct_Forum_Group)
           usequery
+        elsif @preparam == -10
+          @grpindex[0] = 2
         end
         threadsmain(@preparam)
       end
