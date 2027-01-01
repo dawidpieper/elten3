@@ -208,7 +208,9 @@ module EltenLink
         end
 
         unless files.empty?
-          ids = files.map { |key| pending[:uploads][key] ||= Attachments.send_file(client, key.first) }
+          ids = files.map do |key|
+            pending[:uploads][key] ||= (block_given? ? yield(key.first) : Attachments.send_file(client, key.first))
+          end
           params = params.merge("attachments" => ids.join(","))
         end
         headers = { Client::OPERATION_ID_HEADER => pending[:operation_id] }
@@ -431,10 +433,10 @@ module EltenLink
         true
       end
 
-      def send_text(client, to:, subject:, text:, attachments: [], polls: [], admin: false, submission: Submission.new)
+      def send_text(client, to:, subject:, text:, attachments: [], polls: [], admin: false, submission: Submission.new, &upload)
         params = { "to" => to, "subject" => subject, "text" => text.to_s }
         params["admin"] = "1" if admin
-        submission.post(client, params, attachments: attachments, polls: polls)
+        submission.post(client, params, attachments: attachments, polls: polls, &upload)
       end
 
       def quick_last_id(client, timeout: Client::DEFAULT_TIMEOUT)
@@ -462,9 +464,9 @@ module EltenLink
         )
       end
 
-      def send_audio(client, to:, subject:, data:, attachments: [], polls: [], submission: Submission.new)
+      def send_audio(client, to:, subject:, data:, attachments: [], polls: [], submission: Submission.new, &upload)
         params = { "to" => to, "subject" => subject, "audio" => 1, "datasize" => data.bytesize }
-        submission.post(client, params, attachments: attachments, polls: polls, audio: data)
+        submission.post(client, params, attachments: attachments, polls: polls, audio: data, &upload)
       end
 
       private

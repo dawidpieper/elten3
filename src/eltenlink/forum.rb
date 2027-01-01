@@ -88,7 +88,7 @@ module EltenLink
         return nil if files.empty?
         files.map do |file|
           stat = File.stat(file)
-          @uploads[[file, stat.size, stat.mtime]] ||= Attachments.send_file(client, file)
+          @uploads[[file, stat.size, stat.mtime]] ||= (block_given? ? yield(file) : Attachments.send_file(client, file))
         end
       end
 
