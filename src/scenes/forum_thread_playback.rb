@@ -126,8 +126,6 @@ module ForumThreadPlayback
     super
   end
 
-  # Windows can report left/right Control one frame after the generic key
-  # event, even after the semicolon has already toggled playback.
   def delayed_control_side?
     return false unless current_platform_os == "windows"
     keys = EltenAPI::KeyboardState
