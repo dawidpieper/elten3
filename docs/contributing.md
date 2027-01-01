@@ -139,6 +139,24 @@ Report an ordinary defect in the beta-testing group linked under [Planning a cha
 
 Do not include tokens, credentials or private message content in a public report. If the defect may have a security impact, stop and use the [private security process](security.md) instead.
 
+### Reporting from the Help menu
+
+The Help menu prepares reports for problems, changes to existing behaviour and new features. Its fields follow the beta-testing group's reporting instructions: a defect describes the steps, actual and expected behaviour, while a proposal explains the need and the suggested improvement. The controls use the interface language; the report's headings and category tags are English.
+
+A bug report must include at least one non-empty log from the current or previous start. Logs remain optional for changes and new features. The user can review and redact each selected log separately, but removing all log content prevents completing a bug report. A missing, unreadable or empty log is not silently replaced by the description or system information. Adding another log preserves the edits already made to the first one.
+
+The form adds the reporting username from the captured login session, the Elten version and build, operating system and Ruby version. The username is shown separately from the editable description. Selected logs are read as complete snapshots. The export removes the current session token and recognised authentication query parameters, but does not anonymise arbitrary application messages or personal information.
+
+Google Translate is used only after the user selects translation. It receives the title and descriptive answers, not the username, technical-details field, logs or automatically collected system information. Users who write in English can skip translation. The English preview remains editable; changes to the report or either log clear the user's approval. Editing only a log does not require retranslating the description or discard English corrections. The complete preview contains the username and the selected, reviewed logs.
+
+#### Server integration required
+
+Publication is intended to be performed by the Elten service account used by the beta-testing automation, with the reporting user's name included in the report. The user does not need posting rights or membership in the beta-testing group. The client therefore does not fetch forum permissions or group rules, and the forum destination and publishing account are server responsibilities.
+
+The current client API does not provide this publication contract. The older `System.bug_report` accepts diagnostic information but does not guarantee a forum thread or author. This draft stops at the complete preview: it has no Send action, does not call either the diagnostic-report or forum-posting endpoint, and never announces that the report was published. Reports remain in memory and are not automatically uploaded as drafts.
+
+Before enabling publication, agree an authenticated submission contract which publishes through the Elten account, derives the reporting identity from the authenticated user, requires logs for bugs, returns a verifiable result and supports safe retries. These are integration requirements, not existing endpoint guarantees. Group access checks in the client must not be reintroduced as a substitute for that service.
+
 ## Linking ELTEN issues
 
 Link an existing forum issue when a change addresses or relates to it. Put declarations on separate lines in the pull request description:
