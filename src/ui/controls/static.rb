@@ -14,7 +14,7 @@ module EltenAPI
         end
                 def focus(index=nil,count=nil)
           speak(@label)
-          NVDA.braille(@label) if defined?(NVDA) && NVDA.check
+          control_braille_output&.braille(@label)
         end
         end
 

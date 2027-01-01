@@ -37,7 +37,7 @@ class Scene_Main
       $scene=Scene_Loading.new
       return
     end
-    NVDA.braille("") if defined?(NVDA) && NVDA.check
+    control_braille_output&.braille("")
     if $restart==true
       $restart=false
       $scene=Scene_Loading.new
