@@ -124,7 +124,7 @@ module EltenLink
         SystemUpdateInfo.new(client: ClientUpdateInfo.new(build_id: nil, current_build_id: nil, version_string: "", update: false), apps: [])
       end
 
-      def updates_from_response(data, apps)
+      def updates_from_response(data, apps, &display_name)
         client_data = data["client"].is_a?(Hash) ? data["client"] : {}
         installed = apps.to_h { |app| [app["id"].downcase, app] }
         data["branch_changes"].to_a.each do |change|
@@ -142,7 +142,7 @@ module EltenLink
           AppUpdateInfo.new(
             id: row["id"].to_s,
             path: row["path"].to_s,
-            name: row["name"].to_s,
+            name: (display_name&.call(row) || row["name"]).to_s,
             version: row["version"].to_s,
             build_id: normalize_build_id(row["build_id"]),
             current_build_id: current,

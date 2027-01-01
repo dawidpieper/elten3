@@ -1075,6 +1075,9 @@ module EltenAPI
               )
               notification["group_call"] = call
             end
+          elsif notification["cat"] == "new_programs"
+            title = NotificationGroups.new_program_alert(notification)
+            notification = notification.merge("alert" => title) if title
           elsif notification["cat"] == "noteshare"
             title = NotificationGroups.note_share_title(notification["payload"])
             notification = notification.merge("alert" => title) if title
@@ -1205,7 +1208,12 @@ module EltenAPI
 
         response_data = payload["data"].is_a?(Hash) ? payload["data"] : {}
         changes = response_data["branch_changes"].to_a.to_h { |row| [row["id"].to_s.downcase, row["from"]] }
-        updates = EltenLink::System.updates_from_response(response_data, NotificationGroups.installed_program_update_payload)
+        # Reuse the current installation snapshot without sending display names to the server.
+        installed = {}
+        apps = NotificationGroups.installed_program_update_payload { |entry| installed[entry.id.to_s.downcase] = entry }
+        updates = EltenLink::System.updates_from_response(response_data, apps) do |row|
+          NotificationGroups.program_notification_name(row, installed[row["id"].to_s.downcase])
+        end
         NotificationGroups.refresh_virtual_notifications(updates)
         if !updates.apps.empty? || !changes.empty?
           enqueue_event("func" => "program_updates", "session_key" => key, "branch_changes" => changes, "updates" => !updates.apps.empty?)
