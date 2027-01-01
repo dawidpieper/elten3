@@ -659,20 +659,13 @@ qacdown
     acsel_load
   }
   menu.option(p_("Main", "Delete"), nil, :del) {
-  ac=0
-  if @actions[qacindex].key==0 || @actions[qacindex].show==false
-      ac=confirm(p_("Main", "Are you sure you want to delete the quick action %{action}?")%{ :action => @actions[qacindex].label}) ? 1 : 0
-    else
-      ac=selector([_("Cancel"), p_("Main", "Delete"), p_("Main", "Hide this action")], header: p_("Main", "If you delete the action %{action}, you will also delete the keyboard shortcut assigned to it. If you want to keep the keyboard shortcut, you can hide this action. You can show or remove hidden actions at any time.")%{ :action => @actions[qacindex].label}, start_index: 0, cancel_index: 0, flags: 1)
-      end
-      if ac==1
-          QuickActions.delete(qacindex)
-  acsel_load(false)
-  @acsel.say_option
-elsif ac==2
-  QuickActions.reshow(qacindex, false)
-    acsel_load
-          end
+    case remove_quick_action(@actions[qacindex])
+    when :deleted
+      acsel_load(false)
+      @acsel.say_option
+    when :hidden
+      acsel_load
+    end
   }
 end
 s=p_("Main", "Show hidden actions")

@@ -1409,13 +1409,15 @@ elsif blog.library && (blog.library_user==Session.name)
   @sel.focus
   }
   end
-menu.option(p_("Blog", "Add this blog to quick actions"), nil, "q") {
-if QuickActions.create(Scene_Blog_Main, @blogs[@sel.index].name+" (#{p_("Blog", "Blog")})", [@blogs[@sel.index].id])
-alert(p_("Blog", "Blog added to quick actions"), false)
-else
-alert(_("Error"))
+unless quick_action_removal_option(menu, Scene_Blog_Main, [blog.id], p_("Blog", "Remove this blog from quick actions"))
+  menu.option(p_("Blog", "Add this blog to quick actions"), nil, "q") {
+    if QuickActions.create(Scene_Blog_Main, blog.name+" (#{p_("Blog", "Blog")})", [blog.id])
+      alert(p_("Blog", "Blog added to quick actions"), false)
+    else
+      alert(_("Error"))
+    end
+  }
 end
-}
 menu.option(p_("Blog", "Copy blog URL"), nil, "c") {
 Clipboard.text=@blogs[@sel.index].url
 alert(p_("Blog", "Blog URL copied to clipboard"))

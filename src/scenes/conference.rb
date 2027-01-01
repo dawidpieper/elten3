@@ -477,12 +477,17 @@ end
   lst_channels.focus
     }
   end
-    menu.option(p_("Conference", "Add channel to quick actions"), nil, "q") {
-      if QuickActions.create(Scene_Conference, ch.name+" (#{p_("Conference", "Channel")})", [nil, 0, Scene_Conference.channel_target(ch.id)])
-        alert(p_("Conference", "Channel added to quick actions"), false)
-      end
-      lst_channels.focus
-    }
+    params = [nil, 0, Scene_Conference.channel_target(ch.id)]
+    unless quick_action_removal_option(menu, Scene_Conference, params, p_("Conference", "Remove channel from quick actions")) { lst_channels.focus }
+      menu.option(p_("Conference", "Add channel to quick actions"), nil, "q") {
+        if QuickActions.create(Scene_Conference, ch.name+" (#{p_("Conference", "Channel")})", params)
+          alert(p_("Conference", "Channel added to quick actions"), false)
+        else
+          alert(_("Error"))
+        end
+        lst_channels.focus
+      }
+    end
   if ch.passworded==false
     if ch.followed==false
       menu.option(p_("Conference", "Follow"), nil, "l") {

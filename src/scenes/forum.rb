@@ -1158,13 +1158,16 @@ return result
       end
     end
     if @grpsel.index == @grpheadindex + @sgroups.size + 9
-      menu.option(p_("Forum", "Add received mentions to quick actions"), nil, "q") {
-        if QuickActions.create(Scene_Forum, p_("Forum", "Received mentions"), [nil, Scene_Forum.mentions_target])
-          alert(p_("Forum", "Received mentions added to quick actions"), false)
-        else
-          alert(_("Error"))
-        end
-      }
+      params = [nil, Scene_Forum.mentions_target]
+      unless quick_action_removal_option(menu, Scene_Forum, params, p_("Forum", "Remove received mentions from quick actions"))
+        menu.option(p_("Forum", "Add received mentions to quick actions"), nil, "q") {
+          if QuickActions.create(Scene_Forum, p_("Forum", "Received mentions"), params)
+            alert(p_("Forum", "Received mentions added to quick actions"), false)
+          else
+            alert(_("Error"))
+          end
+        }
+      end
     end
     if @grpsel.index >= @grpheadindex and @grpsel.index < @grpheadindex + @sgroups.size
       g = @sgroups[@grpsel.index - @grpheadindex]
@@ -1354,13 +1357,15 @@ if (((@sgroups[@grpsel.index - @grpheadindex].role==1 || (@sgroups[@grpsel.index
         }
       end
       if @sgroups[@grpsel.index - @grpheadindex].role == 1 or @sgroups[@grpsel.index - @grpheadindex].role == 2 or @sgroups[@grpsel.index-@grpheadindex].public or @sgroups[@grpsel.index-@grpheadindex].open
-        menu.option(p_("Forum", "Add this group to quick actions"), nil, "q") {
-        if QuickActions.create(Scene_Forum, @sgroups[@grpsel.index-@grpheadindex].name+" (#{p_("Forum", "Group")})", [nil, @sgroups[@grpsel.index-@grpheadindex].id])
-          alert(p_("Forum", "Group added to quick actions"), false)
-        else
-          alert(_("Error"))
+        unless quick_action_removal_option(menu, Scene_Forum, [nil, g.id], p_("Forum", "Remove this group from quick actions"))
+          menu.option(p_("Forum", "Add this group to quick actions"), nil, "q") {
+            if QuickActions.create(Scene_Forum, g.name+" (#{p_("Forum", "Group")})", [nil, g.id])
+              alert(p_("Forum", "Group added to quick actions"), false)
+            else
+              alert(_("Error"))
+            end
+          }
         end
-        }
         end
       s = ""
       s = p_("Forum", "Leave") if (@sgroups[@grpsel.index - @grpheadindex].role == 1 or @sgroups[@grpsel.index - @grpheadindex].role == 2 or @sgroups[@grpsel.index - @grpheadindex].role == 4) and @sgroups[@grpsel.index - @grpheadindex].founder != Session.name
@@ -2618,13 +2623,17 @@ form.focus
           end
         end
       }
-      menu.option(p_("Forum", "Add this forum to quick actions"), nil, "q") {
-        if QuickActions.create(Scene_Forum, @sforums[@frmsel.index].fullname+" (#{p_("Forum", "Forum")})", [nil, Scene_Forum.forum_target(@sforums[@frmsel.index].id)])
-          alert(p_("Forum", "Forum added to quick actions"), false)
-        else
-          alert(_("Error"))
-        end
+      forum = @sforums[@frmsel.index]
+      params = [nil, Scene_Forum.forum_target(forum.id)]
+      unless quick_action_removal_option(menu, Scene_Forum, params, p_("Forum", "Remove this forum from quick actions"))
+        menu.option(p_("Forum", "Add this forum to quick actions"), nil, "q") {
+          if QuickActions.create(Scene_Forum, forum.fullname+" (#{p_("Forum", "Forum")})", params)
+            alert(p_("Forum", "Forum added to quick actions"), false)
+          else
+            alert(_("Error"))
+          end
         }
+      end
     end
     groupclass = Struct_Forum_Group.new
     @groups.each { |g| groupclass = g if g.id == @group }
