@@ -17,6 +17,14 @@ end
 def process_url(url)
   Log.debug("Opening URL #{url}")
   return if !url.is_a?(String)
+  if (target = %r{\Ahttps://elten\.link/(?:[a-z]{2}/)?forum/(group|forum|thread)/([1-9][0-9]*)/?\z}i.match(url))
+    action = select_action({
+      elten: p_("EAPI_Common", "Open in Elten"),
+      browser: p_("EAPI_Common", "Open in a web browser")
+    }, header: p_("EAPI_Common", "Open forum link"))
+    return false if action == nil
+    url = "elten://forum/#{target[1].downcase}/#{target[2]}" if action == :elten
+  end
   if url[0...8].downcase!="elten://"
     platform_open_url(url)
   return true
