@@ -49,7 +49,12 @@ module EltenAPI
         elsif gender == 1
           text += "#{p_("EAPI_Common", "Gender")}: #{_("male")}\r\n"
         end
-        age = visitingcard_age(pr.birthdate)
+        if card.birthday
+          text += p_("EAPI_Common", "Birthday: %{month} %{day}") % {
+            month: localized_date_months[card.birthday.month - 1], day: localized_date_day(card.birthday.day)
+          } + "\r\n"
+        end
+        age = card.age || visitingcard_age(pr.birthdate)
         if age != nil
           text += "#{p_("EAPI_Common", "Age")}: #{age.to_s}\r\n"
         end
