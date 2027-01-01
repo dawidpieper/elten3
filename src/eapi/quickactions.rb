@@ -404,7 +404,11 @@ end
       action
     end
     def create(scene, label="", params=[], key=0, show=true)
-      load_actions if @@actions==nil
+      existing=find_action(scene, params)
+      if existing
+        return false if !show || key!=0 || existing.show || find_action(scene, params, visible_only: true)
+        return reshow(@@actions.index(existing), true)
+      end
       action=register(scene, label, params, key, show)
       return false if action==nil
       return true if save_actions
@@ -417,11 +421,11 @@ end
       return nil if serialized==nil
       [serialized, params.is_a?(Array) ? params : []]
     end
-    def find_action(action, params=[])
+    def find_action(action, params=[], visible_only: false)
       load_actions if @@actions==nil
       identity=action_identity(action, params)
       return nil if identity==nil
-      @@actions.find { |item| action_identity(item.action, item.params)==identity }
+      @@actions.find { |item| (!visible_only || item.show) && action_identity(item.action, item.params)==identity }
     end
     def assign_hotkey(key, action, label="", params=[])
       load_actions if @@actions==nil
