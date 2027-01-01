@@ -791,11 +791,12 @@ module EltenLink
         data["reports"].to_a.map { |row| build_report(row) }
       end
 
-      def resolve_report(client, group_id:, report_id:, status:, reason: nil, use_suggestion: false)
+      def resolve_report(client, group_id:, report_id:, status:, reason: nil, use_suggestion: false, thread_name: nil)
         client.api_data("PATCH", "/api/v1/forum/group/#{group_id.to_i}/reports/#{report_id.to_i}", clean_hash(
           "status" => status,
           "reason" => reason,
-          "use_suggestion" => use_suggestion ? 1 : nil
+          "use_suggestion" => use_suggestion ? 1 : nil,
+          "thread_name" => thread_name
         ))
         true
       end
