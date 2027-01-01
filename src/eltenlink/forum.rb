@@ -160,14 +160,14 @@ module EltenLink
 
     class << self
       def structure(client, last_ident: nil, last_cache: nil, old_groups: [], old_forums: [], old_threads: [],
-        previous: nil, session_auth: nil)
+        previous: nil, session_auth: nil, cancellation_token: nil)
         auth = session_auth && { "name" => session_auth["name"].to_s.dup, "token" => session_auth["token"].to_s.dup }
         params = auth ? auth.dup : {}
         if last_ident.to_s != "" && last_cache.to_s != ""
           params["ident"] = last_ident.to_s
           params["increment"] = 1
         end
-        data = client.api_data("GET", "/api/v1/forum", params)
+        data = client.api_data("GET", "/api/v1/forum", params, cancellation_token: cancellation_token)
         if truthy?(data["unchanged"])
           response_ident = data["ident"].to_s
           if params["ident"] && (response_ident.empty? || response_ident == params["ident"])
@@ -189,7 +189,7 @@ module EltenLink
         restored = build_structure(data, from_cache: true) if data
         return restored if restored
 
-        data = auth ? client.api_data("GET", "/api/v1/forum", auth) : client.api_data("GET", "/api/v1/forum")
+        data = client.api_data("GET", "/api/v1/forum", auth, cancellation_token: cancellation_token)
         if truthy?(data["unchanged"]) || truthy?(data["incremental"])
           raise Error.new("Expected a full forum structure", code: "invalid_response")
         end

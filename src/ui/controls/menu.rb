@@ -35,6 +35,21 @@ class Menu
   def scene(opt, scene, *args)
     @options.push([opt, :scene, [scene]+args])
   end
+  def refresh_quick_action_activity(list, entries)
+    groups = entries.each_with_index.select do |entry, index|
+      entry.is_a?(Array) && entry[1] == :quickaction && entry[2].forum_group_id
+    end
+    return if groups.empty?
+    unread = QuickActions.forum_activity.update
+    status = ListBox.item_status("listbox_itemnew", p_("Forum", "New")+":", p_("Forum", "New"))
+    groups.each do |entry, index|
+      action = entry[2]
+      label = action.activity_label(entry[0], unread)
+      list.replace_option(index, label) if list.options[index] != label
+      list.set_item_state(index, status, unread[action.forum_group_id].to_i > 0)
+    end
+  end
+
   def quickaction(opt, action)
     @options.push([opt, :quickaction, action])
     end
@@ -106,6 +121,7 @@ class Menu
         inds.push(nil)
         o=c
         o=c[0] if c.is_a?(Array)
+        o=c[2].activity_label(o, QuickActions.forum_activity.update) if c.is_a?(Array) && c[1]==:quickaction && c[2].forum_group_id
         if c.is_a?(Array) and c[3]!="" and c[3]!=nil
           if c[3].is_a?(EltenAPI::KeyboardScheme::Action)
             o+=" ("+keyboard_action_label(c[3].name)+")"
@@ -146,6 +162,7 @@ class Menu
     }
     loop {
     loop_update
+    refresh_quick_action_activity(sel, acs)
     return if depth==1 and @type==:menubar and sel.index==0 and key_pressed?(:key_up)
     sel.update if !@closing
         return -1 if key_pressed?(:key_left) and @type==:menubar and depth==1
