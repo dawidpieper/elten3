@@ -713,7 +713,11 @@ def action_add
             params=action[1..-1]
       action=action[0]
       end
-    alert(_("Error")) if !QuickActions.create(action, actionlabels[ind], params)
+    if QuickActions.find_action(action, params, visible_only: true)
+      alert(p_("Main", "This action is already in quick actions."))
+    elsif !QuickActions.create(action, actionlabels[ind], params)
+      alert(_("Error"))
+    end
     acsel_load
   else
   @acsel.focus
