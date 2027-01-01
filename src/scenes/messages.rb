@@ -343,6 +343,17 @@ def update_users
   end
   $scene=Scene_Main.new if key_pressed?(:key_escape)
 end
+def message_quick_action_label(contact, all_messages: false)
+  if contact.user.start_with?("[")
+    return contact.name.to_s.strip.empty? ? p_("Messages", "Group conversation") : contact.name
+  end
+  if all_messages
+    p_("Messages", "Messages with %{user}") % {user: contact.user}
+  else
+    p_("Messages", "Conversations with %{user}") % {user: contact.user}
+  end
+end
+
 def context_users(menu)
   if @users.size >0 and @sel_users.index<@users.size
 menu.useroption(@users[@sel_users.index].user) if @users[@sel_users.index].is_user
@@ -378,14 +389,16 @@ end
 }
 menu.submenu(p_("Messages", "Add conversation to quick actions")) {|m|
 m.option(p_("Messages", "Add list of conversations to quick actions"), nil, "q") {
-if QuickActions.create(Scene_Messages, p_("Messages", "Conversations with %{user}")%{:user=>@users[@sel_users.index].user}, [@users[@sel_users.index].user])
+contact = @users[@sel_users.index]
+if QuickActions.create(Scene_Messages, message_quick_action_label(contact), [contact.user])
 alert(p_("Messages", "Conversations added to quick actions"))
 else
 alert(_("Error"))
 end
 }
 m.option(p_("Messages", "Add all messages in this conversation to quick actions"), nil, "Q") {
-if QuickActions.create(Scene_Messages, p_("Messages", "Messages with %{user}")%{:user=>@users[@sel_users.index].user}, [@users[@sel_users.index].user+":"])
+contact = @users[@sel_users.index]
+if QuickActions.create(Scene_Messages, message_quick_action_label(contact, all_messages: true), [contact.user+":"])
 alert(p_("Messages", "Conversation added to quick actions"))
 else
 alert(_("Error"))
