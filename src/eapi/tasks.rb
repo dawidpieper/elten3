@@ -138,7 +138,9 @@ module EltenAPI
 
       def self.start(runtime, owner, key, registries, timeout, &task)
         scope = runtime == nil ? nil : runtime.manifest.id.downcase
-        MUTEX.synchronize do
+        previous = nil
+        cancellation = nil
+        handle = MUTEX.synchronize do
           WORKERS.reject! { |entry| !entry[1].alive? }
           raise Busy, "Too many background tasks" if WORKERS.count { |entry| entry[0] == scope } >= 4
           handle = new(owner, key, registries, timeout)
@@ -157,11 +159,13 @@ module EltenAPI
           if key != nil
             generation = [owner.__id__, key]
             previous = GENERATIONS[generation]
-            previous.__send__(:discard) if previous != nil
+            cancellation = previous.__send__(:discard) if previous != nil
             GENERATIONS[generation] = handle
           end
           handle
         end
+        previous.__send__(:cancel_work, cancellation) if cancellation != nil
+        handle
       end
 
       private_class_method :start
@@ -178,10 +182,7 @@ module EltenAPI
       end
 
       def state
-        MUTEX.synchronize do
-          refresh
-          @state
-        end
+        with_current_state { @state }
       end
 
       def done?
@@ -189,8 +190,7 @@ module EltenAPI
       end
 
       def take
-        MUTEX.synchronize do
-          refresh
+        with_current_state do
           outcome = @outcome
           @outcome = nil
           detach if outcome != nil
@@ -199,40 +199,58 @@ module EltenAPI
       end
 
       def cancel
-        error = MUTEX.synchronize do
-          refresh
+        error = with_current_state do
           return false if @state != :running
           @state = :cancelled
           @outcome = Outcome.new(nil, Cancelled.new("Task cancelled"))
           @outcome.error
         end
-        @token.cancel(error)
+        cancel_work(error)
         true
       end
 
       def close
-        MUTEX.synchronize do
+        cancellation = MUTEX.synchronize do
           return false if @state == :closed
           discard
-          true
         end
+        cancel_work(cancellation)
+        true
       end
 
       private
+
+      def with_current_state
+        cancellation = nil
+        MUTEX.synchronize do
+          cancellation = refresh
+          yield
+        end
+      ensure
+        cancel_work(cancellation)
+      end
+
+      def cancel_work(reason)
+        @token.cancel(reason) if reason != nil
+      end
 
       def refresh
         if @registries.any?(&:closed?)
           discard
         elsif @state == :running && @deadline != nil && Tasks.__send__(:monotonic_time) >= @deadline
           @state = :timed_out
-          @outcome = Outcome.new(nil, TimedOut.new("Task timed out after #{@timeout} seconds"))
+          error = TimedOut.new("Task timed out after #{@timeout} seconds")
+          @outcome = Outcome.new(nil, error)
+          error
         end
       end
 
       def discard
+        cancellation = Cancelled.new("Task closed") if @state == :running
         @state = :closed
         @outcome = nil
         detach
+        cancellation
       end
 
       def detach
@@ -244,7 +262,7 @@ module EltenAPI
       end
 
       def perform(runtime, &task)
-        return if MUTEX.synchronize { refresh; @state != :running }
+        return if with_current_state { @state != :running }
         begin
           value = Tasks.__send__(:with_runtime, runtime) do
             @token.raise_if_cancelled!
@@ -252,8 +270,7 @@ module EltenAPI
           end
         rescue Exception => error
         end
-        MUTEX.synchronize do
-          refresh
+        with_current_state do
           if @state == :running
             @state = error == nil ? :succeeded : :failed
             @outcome = Outcome.new(value, error)
