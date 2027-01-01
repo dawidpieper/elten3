@@ -119,11 +119,12 @@ class Scene_Notifications
   end
 
   def context(menu)
-    return if current_group == nil
+    group = current_group
+    return if group == nil
 
     menu.option(p_("Notifications", "Open")) { open_current }
-    if !current_group.revoked && (current_group.ids.size > 0 || current_group.virtual?)
-      menu.option(p_("Notifications", "Mark as read"), nil, "w") { revoke_current }
+    if !group.revoked && (group.ids.size > 0 || group.virtual?)
+      notification_read_options(menu, group) { |read_content| revoke_current(group, read_content) }
     end
     if revocable_notification_groups?(@groups)
       menu.option(p_("Notifications", "Mark all as read"), nil, "W") { revoke_all }
@@ -163,12 +164,11 @@ class Scene_Notifications
     end
   end
 
-  def revoke_current
-    group = current_group
-    return if group == nil
+  def revoke_current(group, read_content)
+    return unless group.equal?(current_group)
 
     old_index = @list.index
-    if revoke_notification_group(group)
+    if revoke_notification_group(group, read_content: read_content)
       reload_groups(old_index)
     end
   end
