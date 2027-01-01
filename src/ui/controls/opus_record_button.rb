@@ -295,7 +295,8 @@ def get_tags(default=true)
     end
 def edit_tags
   return unless requires_premiumpackage("audiophile")
-  tgs = get_tags.deep_dup
+  original_tags = get_tags
+  tgs = original_tags.deep_dup
   editable_tags = ["TITLE", "ARTIST", "ALBUM", "TRACKNUMBER", "COPYRIGHT"]
   form = Form.new([
   lst_tags = ListBox.new([], header: p_("EAPI_Form", "Tags")),
@@ -334,13 +335,12 @@ lst_chapters.options = opts
 time = tgs["CHAPTER#{sprintf("%03d", i)}"]
   name = tgs["CHAPTER#{sprintf("%03d", i)}NAME"]||""
   chaps.push([time,name])
-  tgs.delete("CHAPTER#{sprintf("%03d", i)}")
-  tgs.delete("CHAPTER#{sprintf("%03d", i)}NAME")
   end
-chaps
+  chaps
   }
   setchaps = Proc.new{|chaps|
-chaps=chaps.sort_by{|c|c[0]}
+  tgs.delete_if { |key, _| key.to_s.match?(/\ACHAPTER\d{3}(?:NAME)?\z/) }
+  chaps=chaps.sort_by{|c|c[0]}
   for i in 0...chaps.size
 tgs["CHAPTER#{sprintf("%03d", i)}"]=chaps[i][0]
 tgs["CHAPTER#{sprintf("%03d", i)}NAME"] = chaps[i][1]||""
@@ -400,16 +400,16 @@ lst_chapters.focus
   frm.bind_context{|menu|
   menu.option(p_("EAPI_Form", "Add chapter here"), nil, :n) {
   paused=fpl.paused?
+  seconds, milliseconds = (fpl.position * 1000).round.divmod(1000)
   if !paused
     fpl.stop
   end
   name = input_text(p_("EAPI_Form", "Chapter name"), flags: 0, text: "", escapable: true)
-  time = fpl.position
-  time = sprintf("%02d:%02d:%02d.%03d", time/3600, (time/60)%60, time%60, time-time.to_i)
    if !paused
     fpl.play
   end
   if name!=nil
+    time = sprintf("%02d:%02d:%02d.%03d", seconds/3600, (seconds/60)%60, seconds%60, milliseconds)
     chaps=getchaps.call
     chaps.push([time, name])
     setchaps.call(chaps)
@@ -433,10 +433,12 @@ lst_chapters.focus
  tbld.call
 lst_tags.trigger(:move)
 btn_save.on(:press) {
-@tags = tgs
-@source_changed = true
-@source_needs_upload = true
-@uploaded_source = nil
+  if tgs != original_tags
+    @tags = tgs
+    @source_changed = true
+    @source_needs_upload = true
+    @uploaded_source = nil
+  end
 alert(_("Saved"))
 form.resume
 }
