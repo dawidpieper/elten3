@@ -112,6 +112,7 @@ module ForumThreadPlayback
 
   def interrupt_speech_on_control
     if EltenAPI::KeyboardScheme.main_modifier == :control && current_thread_playback? && @thread_playback.output == speech_output
+      return if delayed_control_side?
       if @thread_playback.remaining || speech_output.paused?
         @thread_playback.control = :resume
         return
@@ -125,6 +126,23 @@ module ForumThreadPlayback
     super
   end
 
+  # Windows can report left/right Control one frame after the generic key
+  # event, even after the semicolon has already toggled playback.
+  def delayed_control_side?
+    return false unless current_platform_os == "windows"
+    keys = EltenAPI::KeyboardState
+    control = EltenAPI::KeyboardScheme.key_code(:control)
+    return false if keys.first_pressed?(control) || keys.state_when_pressed(control)
+    keys.held?(control) || keys.released?(control)
+  end
+
+  def thread_control_held?
+    if current_platform_os == "windows" && raw_key_released?(:control)
+      return EltenAPI::KeyboardState.held?(EltenAPI::KeyboardScheme.key_code(:control))
+    end
+    physical_control_held?
+  end
+
   def finish_thread_control
     return unless @thread_playback
     unless current_thread_playback?
@@ -132,7 +150,7 @@ module ForumThreadPlayback
       return
     end
     return unless @thread_playback.control
-    return if physical_control_held? && (!key_any_pressed? || keyboard_modifier_state?(:control, :first_pressed))
+    return if thread_control_held? && (!key_any_pressed? || keyboard_modifier_state?(:control, :first_pressed))
     speech_stop(false) unless @thread_playback.remaining
     @thread_playback = nil
     :stopped
