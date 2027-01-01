@@ -57,6 +57,8 @@ class Scene_Notifications
     @list.focus
     loop do
       loop_update
+      break if $scene != self
+
       notifications_changed = whatsnew? && Session.notifications_updated?
       if whatsnew? && ($main_notifications_changed == true || notifications_changed)
         $main_notifications_changed = false
@@ -65,10 +67,12 @@ class Scene_Notifications
         break if $scene != self
       end
       @list.update
+      break if $scene != self
+
       if key_pressed?(:key_escape) || @list.collapsed?
         $scene = Scene_Main.new
       elsif @list.selected? || @list.expanded?
-        open_current
+        open_current(show_mention_on_open: keyboard_binding_pressed?(SHOW_FORUM_MENTION_BINDING, first: true))
       end
       break if $scene != self
     end
@@ -119,10 +123,13 @@ class Scene_Notifications
   end
 
   def context(menu)
-    return if current_group == nil
+    group = current_group
+    return if group == nil
 
-    menu.option(p_("Notifications", "Open")) { open_current }
-    if !current_group.revoked && (current_group.ids.size > 0 || current_group.virtual?)
+    notification_open_options(menu, group) do |show_mention|
+      open_current(show_mention_on_open: show_mention)
+    end
+    if !group.revoked && (group.ids.size > 0 || group.virtual?)
       menu.option(p_("Notifications", "Mark as read"), nil, "w") { revoke_current }
     end
     if revocable_notification_groups?(@groups)
@@ -152,12 +159,12 @@ class Scene_Notifications
     end
   end
 
-  def open_current
+  def open_current(show_mention_on_open: false)
     group = current_group
     return if group == nil
 
     old_index = @list.index
-    opened = open_notification_group(group)
+    opened = open_notification_group(group, show_mention_on_open: show_mention_on_open)
     if opened && $scene == self
       reload_groups(old_index)
     end
