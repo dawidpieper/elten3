@@ -108,20 +108,11 @@ navupdate
 def editupdate
   return readupdate if (@flags&Flags::ReadOnly)!=0
       if (c=getkeychar)!="" and (c.to_i.to_s==c or (@flags&Flags::Numbers)==0) and (@flags&Flags::ReadOnly)==0
-                speech_stop if Configuration.typingecho!=:characters and !(speech_output_nvda? and defined?(NVDA) && NVDA.check)
-        einsert(c)
-                               if ((wordendings=" ,./;'\\\[\]-=<>?:\"|\{\}_+`!@\#$%^&*()_+").include?(c)) and ((Configuration.typingecho == :words or Configuration.typingecho == :characters_and_words))
-                 s=text_range_exclusive((@index>50?@index-50:0), @index)
-                                  w=(s[(0 ... s.length).find_all { |i| wordendings.include?(s[i..i]) or s[i..i]=="\n"}.sort[-2]||0..(s.length-1)])
-if (w=~/([a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+)/)!=nil
-  espeech(w)
-  play_sound("editbox_space") if c==" "
-else
-  espeech(c) if @interface_typingecho!=1
-  end
-elsif Configuration.typingecho==:characters or Configuration.typingecho==:characters_and_words
-         espeech(c)
-      end
+      echo = Configuration.typingecho
+      speech_stop if echo != :characters and !(speech_output_nvda? and defined?(NVDA) && NVDA.check)
+      before = @text_generation
+      einsert(c)
+      echo_typed_character(c, echo) if @text_generation != before
     elsif c!=""
             play_sound("border") if c!=" "
       end
@@ -1296,6 +1287,33 @@ trigger(:delete, from, to)
 trigger(:change)
 @check=@index
   end
+  private def echo_typed_character(character, echo)
+    return if echo == :none
+    if (@flags&Flags::Password) != 0
+      play_sound("editbox_passwordchar")
+      return
+    end
+
+    if echo == :words || echo == :characters_and_words
+      if character.match?(/[[:space:][:punct:]]/)
+        # Look only to the left of the delimiter, including when editing in the middle.
+        finish = @index - 1
+        word = text_range_exclusive([finish - 50, 0].max, finish)[/[\p{L}\p{M}\p{N}]+\z/]
+        if word
+          espeech(word)
+          play_sound("editbox_space") if character == " "
+          return
+        end
+      end
+      if echo == :words
+        # The theme's short key click gives feedback without spelling the character.
+        play_sound("editbox_passwordchar") if Configuration.controlspresentation != :voice_only
+        return
+      end
+    end
+    espeech(character)
+  end
+
   def espeech(text)
   @tosay=text
   end
