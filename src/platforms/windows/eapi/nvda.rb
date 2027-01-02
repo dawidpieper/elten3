@@ -1010,8 +1010,10 @@ end
     end
 
     private def native_speech_preferred?
+      # The controller's speech-state probe does not test SSML spelling or marks.
+      # Keep a responsive add-on on the same speech path as "Always use".
       mode = addon_mode
-      mode == :disabled || (mode == :auto && controller_v3?)
+      mode == :disabled || (mode == :auto && !check && controller_v3?)
     end
 
     private def addon_speech?
