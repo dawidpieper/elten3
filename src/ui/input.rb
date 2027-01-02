@@ -6,20 +6,32 @@
 
 module EltenAPI
   module UI
+    DO_NOT_DISTURB_MODES = %i[off notifications calls all].freeze
+
     def self.do_not_disturb_mode
-      @do_not_disturb_mode.to_i
+      @do_not_disturb_mode || :off
+    end
+
+    def self.do_not_disturb_mode=(mode)
+      unless DO_NOT_DISTURB_MODES.include?(mode)
+        raise ArgumentError, "Do Not Disturb mode must be one of #{DO_NOT_DISTURB_MODES.inspect}"
+      end
+      @do_not_disturb_mode = mode
     end
 
     def self.cycle_do_not_disturb
-      @do_not_disturb_mode = (do_not_disturb_mode + 1) % 4
+      index = (DO_NOT_DISTURB_MODES.index(do_not_disturb_mode) + 1) % DO_NOT_DISTURB_MODES.size
+      self.do_not_disturb_mode = DO_NOT_DISTURB_MODES[index]
     end
 
     def self.notifications_muted?
-      (do_not_disturb_mode & 1) != 0
+      mode = do_not_disturb_mode
+      mode == :notifications || mode == :all
     end
 
     def self.calls_muted?
-      (do_not_disturb_mode & 2) != 0
+      mode = do_not_disturb_mode
+      mode == :calls || mode == :all
     end
 
     @@altdowntime=0

@@ -54,10 +54,9 @@ class Scene_Blog
     if key_pressed?(:key_enter) or key_pressed?(:key_right)
       @index = @sel.index
       case @index
-      when 0
-        $scene = Scene_Blog_List.new(Session.name, self).enter_from_blog_tree
-      when 1..5
-        $scene = Scene_Blog_List.new(@index - 1, self).enter_from_blog_tree
+      when 0..5
+        type = @index.zero? ? Session.name : @index - 1
+        $scene = Scene_Blog_List.new(type, self, list_name: @sel.options[@index]).enter_from_blog_tree
       when 6
         address = input_text(p_("Blog", "Type blog address"), flags: 0, text: "", escapable: true)
         if address
@@ -292,8 +291,84 @@ end
   end
 end
 
+module BlogPostMentions
+  private
+
+  def add_mention_option(menu, post, return_to)
+    return if post.scheduled?
+
+    menu.option(p_("Blog", "Mention post"), nil, "w") { mention_post(post, return_to) }
+  end
+
+  def mention_post(post, return_to)
+    begin
+      users = EltenLink::Contacts.added_me(elten_link)
+    rescue EltenLink::Error => error
+      return report_mention_error(error, loading: true)
+    end
+    return alert(p_("Blog", "Nobody added you to their contact list.")) if users.empty?
+
+    recipients = ListBox.new(users, header: p_("Blog", "Users to mention"), flags: ListBox::Flags::MultiSelection)
+    message = EditBox.new(p_("Blog", "Message"), type: 0, text: "", quiet: true)
+    submit = Button.new(p_("Blog", "Mention post"))
+    cancel = Button.new(_("Cancel"))
+    form = Form.new([recipients, message, submit, cancel])
+    form.cancel_button = cancel
+    form.hide(submit)
+    recipients.on(:multiselection_changed) do
+      recipients.multiselections.empty? ? form.hide(submit) : form.show(submit)
+    end
+
+    loop do
+      loop_update
+      form.update
+      if cancel.pressed?
+        loop_update
+        return_to.focus
+        return
+      end
+      next unless submit.pressed? || main_shortcut_pressed?(:enter)
+
+      selected = users.values_at(*recipients.multiselections)
+      next if selected.empty?
+      begin
+        EltenLink::Blog.send_mentions(elten_link, users: selected, message: message.text, blog: post.owner, post_id: post.id)
+      rescue EltenLink::Error => error
+        report_mention_error(error)
+      else
+        return_to.focus
+        alert(np_("Blog", "The mention has been sent.", "The mentions have been sent.", selected.size))
+        return
+      end
+    end
+  end
+
+  def report_mention_error(error, loading: false)
+    return if error.code == "cancelled"
+
+    action = loading ? "recipient list" : "send"
+    Log.warning("Blog mention #{action} failed: code=#{error.code}, status=#{error.status || 'unknown'}")
+    if loading
+      return alert(p_("Blog", "Could not load the list of users to mention. Please try again later."))
+    end
+
+    message = case error.code
+              when "blogs.post_not_found"
+                p_("Blog", "This post is unavailable for mentions. It may not be published yet.")
+              when "blogs.mention_not_allowed"
+                p_("Blog", "A selected user cannot receive this mention. All recipients must have you in their contacts.")
+              when "network_error", "timeout"
+                p_("Blog", "Could not confirm whether the mention was sent. Check your connection before trying again.")
+              else
+                p_("Blog", "Could not send the mention. Please try again later.")
+              end
+    alert(message)
+  end
+end
+
 class Scene_Blog_Posts
   include BlogTreeNavigation
+  include BlogPostMentions
 
   SORT_POSTS_BY_BLOG = "blog"
   SORT_POSTS_BY_DATE = "date"
@@ -493,7 +568,7 @@ tmp+=s.name
 if s.mention!=nil
   tmp += " . #{p_("Blog", "Mentioned by")}: #{s.mention.author} (#{s.mention.message})"
 end
-tmp = EltenAPI::SpeechSequence.new(tmp, EltenAPI::SpeechCommands::SoundCommand.new("listbox_itemfuture", " "+p_("EAPI_Speech", "Future")+" ", "", immediate: true)) if s.date>Time.now.to_i
+tmp = EltenAPI::SpeechSequence.new(tmp, EltenAPI::SpeechCommands::SoundCommand.new("listbox_itemfuture", " "+p_("EAPI_Speech", "Future")+" ", "", immediate: true)) if s.scheduled?
 [tmp,
 s.author,
 s.comments.to_s
@@ -595,52 +670,8 @@ end
     alert(info)
     }
     end # if @id=="NEWFOLLOWEDBLOGS"
-  menu.option(p_("Blog", "Mention post"), nil, "w") {
-        users = []
-        begin
-          users = EltenLink::Contacts.added_me(elten_link)
-        rescue EltenLink::Error
-          alert(_("Error"))
-          next
-        end
-        if users.size == 0
-          alert(p_("Blog", "Nobody added you to their contact list."))
-          next
-        end
-        form = Form.new([lst_users = ListBox.new(users, header: p_("Blog", "Users to mention"), index: 0, flags: ListBox::Flags::MultiSelection), EditBox.new(p_("Blog", "Message"), type: 0, text: "", quiet: true), btn_mentionOK = Button.new(p_("Blog", "Mention post")), Button.new(_("Cancel"))])
-        form.hide(btn_mentionOK)
-        lst_users.on(:multiselection_changed) {
-          if lst_users.multiselections.size <= 0
-            form.hide(btn_mentionOK)
-          else
-            form.show(btn_mentionOK)
-          end
-        }
-        loop do
-          loop_update
-          form.update
-          if key_pressed?(:key_escape) or ((key_pressed?(:key_enter) or key_pressed?(:key_space)) and form.index == 3)
-            loop_update
-            @sel.focus
-            break
-          end
-          if btn_mentionOK.pressed? || main_shortcut_pressed?(:enter)
-            selections = lst_users.multiselections
-            next if selections.empty?
-            begin
-              selected_users = selections.map { |index| users[index] }
-              EltenLink::Blog.send_mentions(elten_link, users: selected_users, message: form.fields[1].text, blog: @post[@sel.index].owner, post_id: @post[@sel.index].id)
-            rescue EltenLink::Error
-              alert(_("Error"))
-            else
-              @sel.focus
-              alert(np_("Blog", "The mention has been sent.", "The mentions have been sent.", selections.size))
-              break
-            end
-          end
-        end
-      }
   post = @post[@sel.index]
+  add_mention_option(menu, post, @sel)
   if Session.logged? && (post.followed==true || !post.owner.to_s.start_with?("[*"))
     opt=post.followed==true ? p_("Blog", "Unfollow this post") : p_("Blog", "Follow this post")
     menu.option(opt, nil, "l") {
@@ -678,6 +709,8 @@ end
 end
   
 class Scene_Blog_Read
+  include BlogPostMentions
+
   def self.draft_key(blog, post_id)
     Digest::SHA256.hexdigest(JSON.generate([blog.to_s.downcase, post_id.to_i]))
   end
@@ -694,17 +727,13 @@ class Scene_Blog_Read
     @isowner=(blogowners(post.owner)||"").include?(Session.name)
           end
   def main
-begin
-blogtemp = EltenLink::Blog.read_post(elten_link, blog: @post.owner, post_id: @post.id)
-rescue EltenLink::Error => e
-  if e.code == "blogs.post_not_found"
-    alert(p_("Blog", "The blog post is unavailable. It may have been deleted or you may not have access to it."))
-  else
-    alert(_("Error"))
+  begin
+    blogtemp = EltenLink::Blog.read_post(elten_link, blog: @post.owner, post_id: @post.id)
+  rescue EltenLink::Error => error
+    report_post_load_error(error)
+    $scene = @scene || Scene_Blog_Main.new(@post.owner)
+    return
   end
-  $scene = @scene || Scene_Blog_Main.new(@post.owner)
-  return
-end
 if @post.mention!=nil
   EltenLink::Blog.read_mention(elten_link, mention_id: @post.mention.id)
   end
@@ -732,6 +761,7 @@ blogtemp.entries.each_with_index do |source, i|
   @posts[i].excerpt = source.excerpt
   @posts[i].text = source.text
 end
+@post.date = @posts.first.date if @posts.first&.date.to_i > 0
 @postcur = 0
 @fields = []
 fdate=""
@@ -855,6 +885,27 @@ if @scene == nil
     end
   end
 end
+private def report_post_load_error(error)
+  return if error.code == "cancelled"
+
+  Log.warning("Blog post load failed: #{error.code}, status=#{error.status || 'unknown'}")
+  message = case error.code
+            when "blogs.post_not_found"
+              p_("Blog", "The blog post is unavailable. It may have been deleted or you may not have access to it.")
+            when "network_error"
+              p_("Blog", "Could not load this blog post. Check your internet connection and try again.")
+            when "timeout"
+              p_("Blog", "The server took too long to respond. Try opening the blog post again.")
+            when "invalid_json"
+              p_("Blog", "Could not load this blog post. The server returned an invalid response.")
+            when "auth.unauthorized"
+              p_("Blog", "Please sign in again to open this blog post.")
+            else
+              p_("Blog", "Could not load this blog post. Please try again later.")
+            end
+  alert(message)
+end
+
 def first_unread_comment_field
   entry_index = [@knownposts, 1].max
   entry_index + 2 if entry_index < @posts.size
@@ -905,11 +956,7 @@ def context(menu)
       end
       }
     end
-    if @iseltenblog && Session.logged?
-      menu.option(p_("Blog", "Mention post"), nil, "w") {
-        mention
-      }
-    end
+    add_mention_option(menu, @post, @form) if @iseltenblog && Session.logged?
     if Session.logged? && (@post.followed==true || (@iseltenblog && @post.followed==false))
       opt=@post.followed==true ? p_("Blog", "Unfollow this post") : p_("Blog", "Follow this post")
       menu.option(opt, nil, "l") {
@@ -1009,65 +1056,17 @@ def context(menu)
       end
     end
   end
-  def mention
-    users = []
-    begin
-      users = EltenLink::Contacts.added_me(elten_link)
-    rescue EltenLink::Error
-      alert(_("Error"))
-      return
-    end
-    if users.size == 0
-      alert(p_("Blog", "Nobody added you to their contact list."))
-      return
-    end
-    form = Form.new([lst_users = ListBox.new(users, header: p_("Blog", "Users to mention"), index: 0, flags: ListBox::Flags::MultiSelection), EditBox.new(p_("Blog", "Message"), type: 0, text: "", quiet: true), btn_mentionOK = Button.new(p_("Blog", "Mention post")), Button.new(_("Cancel"))])
-    form.hide(btn_mentionOK)
-    lst_users.on(:multiselection_changed) {
-      if lst_users.multiselections.size <= 0
-        form.hide(btn_mentionOK)
-      else
-        form.show(btn_mentionOK)
-      end
-    }
-    loop do
-      loop_update
-      form.update
-      if key_pressed?(:key_escape) or ((key_pressed?(:key_enter) or key_pressed?(:key_space)) and form.index == 3)
-        loop_update
-        @form.focus
-        break
-      end
-      if btn_mentionOK.pressed? || main_shortcut_pressed?(:enter)
-        selections = lst_users.multiselections
-        next if selections.empty?
-        begin
-          selected_users = selections.map { |index| users[index] }
-          EltenLink::Blog.send_mentions(elten_link, users: selected_users, message: form.fields[1].text, blog: @post.owner, post_id: @post.id)
-        rescue EltenLink::Error
-          alert(_("Error"))
-        else
-          @form.focus
-          alert(np_("Blog", "The mention has been sent.", "The mentions have been sent.", selections.size))
-          break
-        end
-      end
-    end
-  end
 end
-  
-
-
-
 
 class Scene_Blog_List
   include BlogTreeNavigation
 
-  def initialize(type=0, scene=nil, blog=nil)
-    @type=type
-    @scene=scene
-    @blog=blog
-    end
+  def initialize(type=0, scene=nil, blog=nil, list_name: nil)
+    @type = type
+    @scene = scene
+    @blog = blog
+    @list_name = list_name
+  end
   def main
 index = @sel&.index || 0
 @sel = TableBox.new([nil,nil,p_("Blog", "Author"), p_("Blog", "Posts"), p_("Blog", "Comments"), p_("Blog", "Last post")],[],index: 0,header: p_("Blog", "Blogs list"))
@@ -1082,10 +1081,14 @@ loop do
   break if $scene != self
   end
 end
+private def leave_blog_list
+  parent = @scene || Scene_Blog.new(@type.is_a?(Integer) ? @type + 1 : 0)
+  return_to_blog_parent(parent)
+end
+
 def update
   if key_pressed?(:key_escape) or (!key_held?(0x10)&&key_pressed?(:key_left))
-    parent = @scene || Scene_Blog.new(@type.is_a?(Integer) ? @type + 1 : 0)
-    return return_to_blog_parent(parent)
+    return leave_blog_list
   end
   if (key_pressed?(:key_enter) || key_pressed?(:key_right)) && !key_held?(0x10) && !@blogs.empty?
     open_blog
@@ -1201,20 +1204,14 @@ sel.push([b.name, b.description, b.id[2..-2], nil, nil, nil])
   @blogs.push(b)
     sel.push([b.name, b.description, @blog[2..-2], nil, nil, nil])
     else
-          owner = nil
-          orderby = nil
-    if @type.is_a?(String)
-      owner=@type
-    else
-      orderby=@type
+    owner = @type if @type.is_a?(String)
+    orderby = @type unless owner
+    begin
+      blogtemp = EltenLink::Blog.list(elten_link, owner: owner, orderby: orderby)
+    rescue EltenLink::Error => error
+      report_blog_list_error(error, orderby) unless error.code == "cancelled"
+      return leave_blog_list
     end
-          begin
-          blogtemp = EltenLink::Blog.list(elten_link, owner: owner, orderby: orderby)
-          rescue EltenLink::Error
-     alert(_("Error"))
-     $scene = Scene_Blog.new
-     return
-   end
    knownlanguages = Session.languages.split(",").map{|lg|lg.upcase}
 items=blogtemp.size
 if @scene && !@scene.is_a?(Scene_Blog) && items==0
@@ -1254,6 +1251,23 @@ if selected
 end
 @sel.index = index.clamp(0, [@blogs.size - 1, 0].max)
 end
+private def report_blog_list_error(error, orderby)
+  Log.warning("Blog list load failed: orderby=#{orderby || 'owner'}, code=#{error.code}, status=#{error.status || 'unknown'}")
+  message = case error.code
+            when "network_error"
+              p_("Blog", "Could not load %{list}. Check your internet connection and try again.")
+            when "timeout"
+              p_("Blog", "The server took too long to respond. Try loading %{list} again.")
+            when "invalid_json"
+              p_("Blog", "Could not load %{list}. The server returned an invalid response.")
+            when "auth.unauthorized"
+              p_("Blog", "Please sign in again to load %{list}.")
+            else
+              p_("Blog", "Could not load %{list}. Please try again later.")
+            end
+  alert(message % { list: @list_name || p_("Blog", "Blogs list") })
+end
+
 def addlib(blog)
     langs=[]
   langsmapping=[]
@@ -1438,13 +1452,13 @@ if Session.languages.size>0
       menu.option(s) {
       LocalConfig['BlogShowUnknownLanguages'] = !LocalConfig['BlogShowUnknownLanguages', true, type: :bool]
 refresh
-@sel.focus
+@sel.focus if $scene == self
       }
     end
     end
 menu.option(_("Refresh"), nil, "r") {
 refresh
-@sel.focus
+@sel.focus if $scene == self
 }
 end
 end
@@ -2045,6 +2059,11 @@ class Struct_Blog_Post
   attr_accessor :followed
   attr_accessor :mention
   attr_accessor :iseltenuser
+
+  def scheduled?
+    @date > Time.now.to_i
+  end
+
   def initialize(id=0)
     @id=id
     @audio=false
@@ -2401,7 +2420,7 @@ loop do
   end
   end
   if btn_send.pressed? || (key_held?(0x11) && key_pressed?(:key_enter))
-    date=0
+    scheduled_at = nil
     suc=true
     if chk_schedule.checked
       if btn_scheduledate.year==0
@@ -2409,16 +2428,15 @@ loop do
         suc=false
         @form.index=btn_scheduledate
         btn_scheduledate.focus
-        else
-            tim=Time.local(btn_scheduledate.year, btn_scheduledate.month, btn_scheduledate.day, btn_scheduledate.hour, btn_scheduledate.min, btn_scheduledate.sec)
-            if tim.to_i<=Time.now.to_i
-              alert(p_("Blog", "The selected publication date is in the past"))
-              suc=false
-            else
-             date=tim.to_i 
-              end
-            end
-end
+      else
+        scheduled_at = Time.local(btn_scheduledate.year, btn_scheduledate.month, btn_scheduledate.day,
+                                  btn_scheduledate.hour, btn_scheduledate.min, btn_scheduledate.sec)
+        if scheduled_at.to_i <= Time.now.to_i
+          alert(p_("Blog", "The selected publication date is in the past"))
+          suc=false
+        end
+      end
+    end
     case lst_editor.index
     when 0
       text = edt_post.text_html
@@ -2434,9 +2452,8 @@ for i in 0...@tags.size
   tagids.push(@tags[i].id) if lst_tags.selected[i] == true
 end
 if suc
-  date_value = nil
-  date_value=date if date!=0
-  date_value=Time.now.to_i if date_value==nil && resetdate
+  date_value = scheduled_at&.to_i
+  date_value = Time.now.to_i if resetdate && scheduled_at.nil?
   excerpt = nil
   excerpt = edt_excerpt.text if edt_excerpt.text!="" || @post>0
   audio_url = btn_audio.uploaded_source
@@ -2516,11 +2533,7 @@ if suc
     next
   end
         draft_deleted = @draft == nil || @draft.sent(show_error: false)
-        if draft_deleted
-          alert(p_("Blog", "The post has been published."))
-        else
-          alert(p_("Blog", "The post has been published, but its saved draft could not be deleted. If the old draft appears again, discard it instead of publishing it a second time."))
-        end
+        alert(publication_message(scheduled_at, draft_deleted: draft_deleted))
         btn_audio.delete_audio(true)
         break
       end
@@ -2530,7 +2543,24 @@ if suc
   ensure
     @draft&.detach
   end
+
+  private
+
+  def publication_message(scheduled_at, draft_deleted:)
+    if scheduled_at
+      message = if draft_deleted
+                  p_("Blog", "Post scheduled for %{date} at %{time}.")
+                else
+                  p_("Blog", "Post scheduled for %{date} at %{time}. The saved draft could not be deleted. If it appears again, discard it to avoid a duplicate.")
+                end
+      message % { date: format_localized_date(scheduled_at, include_weekday: false), time: scheduled_at.strftime("%H:%M:%S") }
+    elsif draft_deleted
+      p_("Blog", "The post has been published.")
+    else
+      p_("Blog", "The post has been published, but its saved draft could not be deleted. If the old draft appears again, discard it instead of publishing it a second time.")
+    end
   end
+end
   
   class Struct_Blog_Category
     attr_accessor :id

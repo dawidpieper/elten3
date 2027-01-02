@@ -161,13 +161,13 @@ module EltenAPI
   play_sound("listbox_focus")
   when :donotdisturb
     message = case EltenAPI::UI.cycle_do_not_disturb
-              when 0
+              when :off
                 p_("EAPI_Common", "Do not disturb is off")
-              when 1
+              when :notifications
                 p_("EAPI_Common", "Do not disturb: notifications muted")
-              when 2
+              when :calls
                 p_("EAPI_Common", "Do not disturb: calls muted")
-              when 3
+              when :all
                 p_("EAPI_Common", "Do not disturb: all muted")
               end
     alert(message)

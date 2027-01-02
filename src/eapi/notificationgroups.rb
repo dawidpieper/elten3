@@ -13,6 +13,7 @@ module NotificationGroups
     forumpostreportresolved
     friend
     birthday
+    annual_statistics
     noteshare
     calendar
     tasks
@@ -32,6 +33,7 @@ module NotificationGroups
     "followedforumpost" => "followedforum"
   }.freeze
   NOTIFICATION_HISTORY_LIMIT = 100
+  MISSED_CALL_KEY_PREFIX = "virtual:missed_call:".freeze
 
   NotificationGroup = Struct.new(:key, :cat, :label, :category, :date, :revoked, :ids, :payload, :payloads, :fallback_text, :event_count, :virtual, :action, :program_class, :app_notification, :presentation, keyword_init: true) do
     def virtual?
@@ -115,7 +117,7 @@ module NotificationGroups
   def self.add_missed_call(caller)
     return if caller.to_s.empty?
     helper = Object.new.extend(NotificationGroups)
-    key = "virtual:missed_call:#{caller.to_s.downcase}"
+    key = "#{MISSED_CALL_KEY_PREFIX}#{caller.to_s.downcase}"
     @@virtual_notification_mutex.synchronize do
       previous = @@missed_call_groups.delete(key)
       count = if previous && !@@virtual_notification_revoked[key]
@@ -165,7 +167,7 @@ module NotificationGroups
   def self.refresh_program_notifications
     store_virtual_notification_groups do
       yield if block_given?
-      @@virtual_notification_groups.reject { |group| group.cat == "program_updates" }
+      @@virtual_notification_groups
     end
   end
 
@@ -203,12 +205,13 @@ module NotificationGroups
     end
   end
 
-  def self.store_virtual_notification_groups
+  def self.store_virtual_notification_groups(groups = nil)
     now = Time.now.to_i
     changed = false
     helper = Object.new.extend(NotificationGroups)
     @@virtual_notification_mutex.synchronize do
-      groups = yield(helper)
+      groups ||= yield(helper)
+      groups = groups.reject { |group| group.cat == "program_updates" || group.key.to_s.start_with?(MISSED_CALL_KEY_PREFIX) }
       automatic = load_configuration_boolean("Updates", "AutoUpdatePrograms", false)
       apps = automatic ? @@failed_program_updates.values : @@program_updates.values
       programs_group = helper.program_updates_notification(apps, failed: automatic)
@@ -633,6 +636,8 @@ module NotificationGroups
       ["blog", payload["blog"], payload["postid"].to_i].join(":")
     when "blogfollower"
       ["blog", payload["blog"]].join(":")
+    when "annual_statistics"
+      [cat, payload["year"]].join(":")
     when "friend", "mtr"
       [cat, payload["user"]].join(":")
     else
@@ -683,6 +688,8 @@ module NotificationGroups
       p_("Notifications", "Contacts")
     when "birthday"
       p_("Notifications", "Birthdays")
+    when "annual_statistics"
+      p_("AccountStatistics", "Activity statistics")
     when "noteshare"
       p_("Notifications", "Shared notes")
     when "calendar"
@@ -752,6 +759,8 @@ module NotificationGroups
       contact_title(payload, payloads: payloads)
     when "birthday"
       birthday_title(payload, payloads: payloads)
+    when "annual_statistics"
+      p_("Notifications", "Your activity statistics for %{year} are now available.") % { year: payload["year"] }
     when "noteshare"
       NotificationGroups.note_share_title(payload)
     when "calendar"
@@ -1135,6 +1144,8 @@ module NotificationGroups
       Proc.new { insert_scene(Scene_Users_AddedMeToContacts.new(true, Scene_Main.new), true, return_to_main: true) }
     when "birthday"
       Proc.new { open_birthday(payload) }
+    when "annual_statistics"
+      Proc.new { insert_scene(Scene_Account_Statistics.new(year: payload["year"].to_i), true, return_to_main: true) }
     when "noteshare"
       note_id = payload["noteid"].to_i
       Proc.new { insert_scene(Scene_Notes.new(note_id: note_id), true, return_to_main: true) } if note_id.positive?
@@ -1309,9 +1320,8 @@ module NotificationGroups
     $main_notifications_changed = true
     Session.notifications_update if defined?(Session)
     true
-  rescue EltenLink::Error => e
-    Log.warning("Notification revoke failed: #{e.message}")
-    alert(_("Error"))
+  rescue EltenLink::Error => error
+    report_notification_read_error(error, :group)
     false
   end
 
@@ -1330,9 +1340,29 @@ module NotificationGroups
     $main_notifications_changed = true
     Session.notifications_update if defined?(Session)
     true
-  rescue EltenLink::Error => e
-    Log.warning("Notification revoke all failed: #{e.message}")
-    alert(_("Error"))
+  rescue EltenLink::Error => error
+    report_notification_read_error(error, :all)
     false
+  end
+
+  private
+
+  def report_notification_read_error(error, scope)
+    return if error.code == "cancelled"
+
+    Log.warning("Marking notifications as read failed: scope=#{scope}, code=#{error.code}, status=#{error.status || 'unknown'}")
+    message = case error.code
+              when "network_error"
+                p_("Notifications", "Could not mark notifications as read. Check your internet connection and try again.")
+              when "timeout"
+                p_("Notifications", "The server took too long to confirm whether notifications were marked as read. Refresh the list to check.")
+              when "invalid_json"
+                p_("Notifications", "The server returned an invalid response. Refresh the list to check which notifications were marked as read.")
+              when "auth.unauthorized"
+                p_("Notifications", "Please sign in again to mark notifications as read.")
+              else
+                p_("Notifications", "Could not mark notifications as read. Please try again later.")
+              end
+    alert(message)
   end
 end
